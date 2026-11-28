@@ -328,6 +328,17 @@ pub struct VmOptions {
     pub node: Option<String>,
     /// `VmSpec::device_nodes`, from the caller's grants.
     pub device_nodes: Option<Vec<String>>,
+    /// A fork of a checkpoint (spec/33-agent-sandboxes.md §5.4): its root
+    /// and data disks are clones of the checkpoint's, made with it.
+    pub fork: Option<NewFork>,
+}
+
+/// What makes a new VM a fork: its lineage (D23), and the checkpoint's
+/// disks it gets a clone of, each with its snapshot, the root disk first.
+#[derive(Debug, Clone)]
+pub struct NewFork {
+    pub of: crate::models::ForkOf,
+    pub disks: Vec<(Disk, crate::sandbox::checkpoint::CheckpointDisk)>,
 }
 
 /// `PATCH /vms/{id}`: a JSON merge patch of `spec` (§12.1). Immutable
@@ -2848,6 +2859,7 @@ impl VmManager {
             !config.rootfs_path.is_empty(),
             sel.image.is_some(),
             sel.root_disk.is_some(),
+            opts.fork.is_some(),
         ];
         if roots.iter().filter(|b| **b).count() != 1 {
             return Err(invalid(
@@ -2976,7 +2988,7 @@ impl VmManager {
         check_kernel_args(&config.kernel_args)?;
         // A cloud image's root is on a partition: the default `root=/dev/vda`
         // won't find it, and a command line without `root=` may not either.
-        let managed_root = sel.image.is_some() || sel.root_disk.is_some();
+        let managed_root = sel.image.is_some() || sel.root_disk.is_some() || opts.fork.is_some();
         let no_root_arg = firmware.is_none()
             && config.firmware_path.is_none()
             && managed_root
@@ -3056,7 +3068,13 @@ impl VmManager {
             vms: 1,
             vcpus: config.vcpu_count as u64,
             memory_mib: config.mem_size_mib as u64,
-            disk_gib: sel.root_disk_size_gib.unwrap_or(0),
+            disk_gib: sel.root_disk_size_gib.unwrap_or(0)
+                + opts
+                    .fork
+                    .iter()
+                    .flat_map(|f| &f.disks)
+                    .map(|(d, _)| gib_ceil(d.size_bytes))
+                    .sum::<u64>(),
             running_vms: u64::from(power != PowerState::Stopped),
             devices: pool_counts(&config.devices),
             tenant_pools: tenant_pool_counts(&config.devices),
@@ -3183,6 +3201,60 @@ impl VmManager {
             created = Some(d.clone());
             disks.push(d);
         }
+        // A fork's disks: a clone of each of its checkpoint's, on the same
+        // datastore, deleted with it (spec/33-agent-sandboxes.md §5.4).
+        let mut forked = Vec::new();
+        if let Some(f) = &opts.fork {
+            let root = root_disk_name(&vm.name);
+            for (i, (origin, snap)) in f.disks.iter().enumerate() {
+                let base = if i == 0 {
+                    root.clone()
+                } else {
+                    format!("{}-data{i}", root.trim_end_matches("-root"))
+                };
+                let name =
+                    if self
+                        .images
+                        .disk_name_taken_in(&base, self.tenant_scope(&vm.project), None)
+                    {
+                        format!("{}-{}", base, &vm.id[..8])
+                    } else {
+                        base
+                    };
+                let mut d = Disk::new(
+                    uuid::Uuid::new_v4().to_string(),
+                    name,
+                    project.to_string(),
+                    origin.format,
+                    0,
+                    images::DiskOrigin::Fork {
+                        checkpoint: f.of.checkpoint.clone(),
+                        disk: origin.id.clone(),
+                        volume: snap.volume.clone(),
+                        epoch: snap.epoch,
+                    },
+                );
+                d.phase = images::DiskPhase::Pending;
+                d.create = Some(images::DiskCreateSpec {
+                    size_bytes: Some(origin.size_bytes),
+                    extend_root: None,
+                });
+                d.datastore = origin.datastore.clone();
+                d.owner = Some(vm.id.clone());
+                if i == 0 {
+                    vm.spec.config.root_disk = Some(d.id.clone());
+                    vm.spec.config.owns_root_disk = true;
+                    vm.spec.config.rootfs_path =
+                        self.images.disk_path(&d).to_string_lossy().into_owned();
+                } else {
+                    vm.spec.config.data_disks.push(d.id.clone());
+                }
+                forked.push(d.id.clone());
+                disks.push(d);
+            }
+            vm.spec.fork_of = Some(f.of.clone());
+            vm.status.restore_pending = true;
+        }
         for d in &mut disks {
             d.attached_to = Some(vm.id.clone());
             if Some(&d.id) == vm.spec.config.root_disk.as_ref()
@@ -3287,8 +3359,8 @@ impl VmManager {
         }
         vms.insert(vm.id.clone(), vm.clone());
         self.notify_changed();
-        if let Some(d) = &created {
-            self.queue.add(Key::Disk(d.id.clone()));
+        for id in created.iter().map(|d| &d.id).chain(&forked) {
+            self.queue.add(Key::Disk(id.clone()));
         }
         self.queue.add(Key::Vm(vm.id.clone()));
         Ok((vm, warnings, bypassed))

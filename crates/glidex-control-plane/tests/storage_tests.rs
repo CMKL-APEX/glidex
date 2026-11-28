@@ -796,3 +796,191 @@ async fn a_forks_mapping_covers_its_checkpoints_devices() {
         written.contains(&tap) && !written.contains(PARENT) && !written.contains(PARENT_VOLUME)
     );
 }
+
+/// Forks of a checkpoint (spec/33-agent-sandboxes.md §5.4, task 5d): each
+/// is named under its family's root (D23), pinned to the checkpoint's node
+/// (D15), with a clone of each of the checkpoint's disks (the root first)
+/// that is its own; a fork's forks are the root's family too, and the
+/// family's limit holds (D13). A checkpoint not ready, or whose VM's disks
+/// changed since, is refused. Deleting a fork deletes its clones.
+#[tokio::test(flavor = "multi_thread")]
+async fn forks_are_named_under_their_root_and_own_their_clones() {
+    use glidex_control_plane::controller::checkpoint::ForkError;
+    use glidex_control_plane::images::qemu_img::DiskFormat;
+    use glidex_control_plane::images::{Disk, DiskOrigin};
+    use glidex_control_plane::models::{DiskSelection, VmConfig};
+    use glidex_control_plane::sandbox::checkpoint::{
+        self, Checkpoint, CheckpointDisk, CheckpointPhase,
+    };
+    use glidex_control_plane::store::{Origin, TableId};
+    use glidex_control_plane::tenancy::QuotaMode;
+    let dir = TempDir::new().unwrap();
+    let manager = common::with_db_path(dir.path().join("glidex.db")).unwrap();
+    let db = manager.database();
+    let project = manager.default_project_id();
+    let me = manager.local_node_id();
+    for (id, gib) in [("d-root", 2u64), ("d-data", 1)] {
+        let d = Disk::new(
+            id.into(),
+            id.into(),
+            project.clone(),
+            DiskFormat::Raw,
+            gib << 30,
+            DiskOrigin::Blank,
+        );
+        db.write(
+            Origin::Api,
+            |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                tx.open_table(TableId::Disks.definition())?
+                    .insert(id, serde_json::to_vec(&d).unwrap().as_slice())?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        manager
+            .images()
+            .sync_keys(TableId::Disks, &[id.to_string()]);
+    }
+    let config: VmConfig = serde_json::from_value(json!({
+        "vcpu_count": 1, "mem_size_mib": 1024, "kernel_args": "console=ttyS0 root=/dev/vda1",
+        "kernel_image_path": "/tmp/vmlinux", "rootfs_path": "",
+    }))
+    .unwrap();
+    let (parent, _) = manager
+        .create_vm_with_disks(
+            "labkit".into(),
+            config,
+            DiskSelection {
+                root_disk: Some("d-root".into()),
+                data_disks: vec!["d-data".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let snap = |disk: &str, volume: &str| CheckpointDisk {
+        disk: disk.into(),
+        volume: volume.into(),
+        epoch: 7,
+    };
+    let mut c = Checkpoint::new(
+        "c1".into(),
+        parent.id.clone(),
+        project.clone(),
+        me.clone(),
+        1,
+    );
+    c.disks = vec![snap("d-root", "vol-root"), snap("d-data", "vol-data")];
+    checkpoint::create(&db, &c).unwrap();
+    let refused = |r: Result<_, ForkError>| match r {
+        Err(ForkError::Refused(why)) => why,
+        Err(ForkError::Manager(e)) => panic!("{e}"),
+        Ok(_) => panic!("made"),
+    };
+    let why = refused(manager.create_forks(&c, 1, QuotaMode::MayExceed, "t").await);
+    assert!(why.contains("isn't ready"), "{why}");
+    c.phase = CheckpointPhase::Ready;
+    checkpoint::put_status(&db, &c).unwrap();
+
+    let (forks, _) = manager
+        .create_forks(&c, 2, QuotaMode::MayExceed, "t")
+        .await
+        .unwrap();
+    let names: Vec<&str> = forks.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["labkit-fork-1", "labkit-fork-2"]);
+    for f in &forks {
+        let of = f.spec.fork_of.as_ref().unwrap();
+        assert_eq!(
+            (&*of.checkpoint, &*of.vm, &*of.root),
+            ("c1", &*parent.id, &*parent.id)
+        );
+        assert!(f.status.restore_pending);
+        assert_eq!(
+            f.status.placement.as_ref().map(|p| p.node.as_str()),
+            Some(me.as_str())
+        );
+        let cfg = f.config();
+        assert!(cfg.owns_root_disk);
+        let disks: Vec<Disk> = cfg
+            .root_disk
+            .iter()
+            .chain(&cfg.data_disks)
+            .map(|id| manager.images().get_disk(id).unwrap())
+            .collect();
+        assert_eq!(disks.len(), 2);
+        for (d, (origin, volume)) in disks
+            .iter()
+            .zip([("d-root", "vol-root"), ("d-data", "vol-data")])
+        {
+            assert_eq!(d.owner.as_deref(), Some(f.id.as_str()));
+            assert_eq!(d.attached_to.as_deref(), Some(f.id.as_str()));
+            assert_eq!(
+                d.origin,
+                DiskOrigin::Fork {
+                    checkpoint: "c1".into(),
+                    disk: origin.into(),
+                    volume: volume.into(),
+                    epoch: 7,
+                }
+            );
+        }
+        assert_eq!(disks[0].name, format!("{}-root", f.name));
+        assert_eq!(disks[0].create.as_ref().unwrap().size_bytes, Some(2 << 30));
+    }
+
+    // A fork of a fork is named under the root, and counts in its family.
+    let f1 = &forks[0];
+    let f1c = f1.config();
+    let mut c2 = Checkpoint::new("c2".into(), f1.id.clone(), project.clone(), me.clone(), 2);
+    c2.phase = CheckpointPhase::Ready;
+    c2.disks = vec![
+        snap(f1c.root_disk.as_ref().unwrap(), "vol-f1-root"),
+        snap(&f1c.data_disks[0], "vol-f1-data"),
+    ];
+    checkpoint::create(&db, &c2).unwrap();
+    let (deeper, _) = manager
+        .create_forks(&c2, 1, QuotaMode::MayExceed, "t")
+        .await
+        .unwrap();
+    assert_eq!(deeper[0].name, "labkit-fork-3");
+    assert_eq!(deeper[0].spec.fork_of.as_ref().unwrap().root, parent.id);
+    let why = refused(
+        manager
+            .create_forks(&c, 14, QuotaMode::MayExceed, "t")
+            .await,
+    );
+    assert!(why.contains("has 3 forks"), "{why}");
+
+    // The VM's disks are no longer the checkpoint's.
+    let mut stale = c.clone();
+    stale.id = "c3".into();
+    stale.disks.pop();
+    checkpoint::create(&db, &stale).unwrap();
+    let why = refused(
+        manager
+            .create_forks(&stale, 1, QuotaMode::MayExceed, "t")
+            .await,
+    );
+    assert!(why.contains("disks changed"), "{why}");
+
+    assert_eq!(
+        manager.forks_of("c1").await,
+        ["labkit-fork-1", "labkit-fork-2"]
+    );
+    // A deleted fork takes its clones with it.
+    let gone = &deeper[0];
+    let clones: Vec<String> = gone
+        .config()
+        .root_disk
+        .iter()
+        .chain(&gone.config().data_disks)
+        .cloned()
+        .collect();
+    manager.delete_vm(&gone.id).await.unwrap();
+    let _ = manager.reconcile_vm(&gone.id).await;
+    assert!(manager.get_vm(&gone.id).await.is_err());
+    for id in &clones {
+        assert!(manager.images().get_disk(id).is_err(), "{id} left behind");
+    }
+    assert!(manager.forks_of("c2").await.is_empty());
+}
