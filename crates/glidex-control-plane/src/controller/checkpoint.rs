@@ -256,6 +256,132 @@ impl VmManager {
         Ok(None)
     }
 
+    /// What fork `vm` uses in place of its parent's devices, for the
+    /// bindings `config` has now, and its checkpoint's directory (D18):
+    /// the parent's volumes onto its clones, the parent's seed onto its own,
+    /// each NIC onto its own tap or socket and MAC. Blocks.
+    pub fn fork_mapping(
+        &self,
+        vm: &Vm,
+        config: &crate::models::VmConfig,
+    ) -> Result<(std::path::PathBuf, crate::sandbox::fork_dir::ForkMapping), String> {
+        use crate::sandbox::fork_dir::{ForkMapping, ForkNic, NicBackend};
+        let f = vm
+            .spec
+            .fork_of
+            .as_ref()
+            .ok_or_else(|| format!("VM {} isn't a fork", vm.name))?;
+        let c = checkpoint::find(&self.database(), &f.checkpoint)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("its checkpoint {} is gone", f.checkpoint))?;
+        if c.phase != CheckpointPhase::Ready || c.node != self.local_node_id() {
+            return Err(format!("its checkpoint {} isn't ready on this node", c.id));
+        }
+        let data = self.db_path().parent().unwrap_or(std::path::Path::new("/"));
+        let ck_dir = checkpoint::dir_of(data, &c.id);
+        // The parent's seed, as its snapshot names it: the disk that isn't
+        // a hyperstor volume.
+        let saved: serde_json::Value = std::fs::read_to_string(ck_dir.join("config.json"))
+            .map_err(|e| format!("its checkpoint's config.json: {e}"))
+            .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))?;
+        let parent_seed = saved["disks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|d| d.get("vhost_socket").is_none_or(|s| s.is_null()))
+            .and_then(|d| d["path"].as_str())
+            .map(String::from);
+        let mut volumes = std::collections::BTreeMap::new();
+        for id in config.root_disk.iter().chain(&config.data_disks) {
+            let disk = self.images.get_disk(id).map_err(|e| e.to_string())?;
+            let crate::images::DiskOrigin::Fork { volume, .. } = &disk.origin else {
+                return Err(format!("disk {} isn't a fork's", disk.name));
+            };
+            volumes.insert(
+                volume.clone(),
+                crate::datastore::hyperstor::volume_id(&disk),
+            );
+        }
+        let mut nics = std::collections::BTreeMap::new();
+        for nic in &config.nic_bindings {
+            let backend = match &nic.binding {
+                glidex_ovs::vm_port::VmPortBinding::Tap { ifname } => {
+                    NicBackend::Tap(ifname.clone())
+                }
+                glidex_ovs::vm_port::VmPortBinding::VhostUser { socket } => {
+                    NicBackend::VhostUser(socket.to_string_lossy().into_owned())
+                }
+                glidex_ovs::vm_port::VmPortBinding::Vfio { .. } => {
+                    return Err("a fork has no passed-through NICs (D10)".into());
+                }
+            };
+            nics.insert(
+                nic.id.clone(),
+                ForkNic {
+                    backend,
+                    mac: parse_mac(&nic.mac)?,
+                },
+            );
+        }
+        let mapping = ForkMapping {
+            parent_vm: c.vm.clone(),
+            fork_vm: vm.id.clone(),
+            volumes,
+            seed: parent_seed.zip(config.cloud_init_path.clone()),
+            nics,
+        };
+        Ok((ck_dir, mapping))
+    }
+
+    /// A fork's first launch (spec/33-agent-sandboxes.md §5.4, task 5b):
+    /// its restore directory written from its checkpoint for the bindings
+    /// `config` has now (its clones' volumes, its seed, its NICs and
+    /// MACs), and the bare VMM that restores from it. `None` for any other
+    /// launch. Blocks.
+    pub(crate) fn fork_restore(
+        &self,
+        vm: &Vm,
+        config: &crate::models::VmConfig,
+        api_socket: &str,
+    ) -> Result<
+        Option<(
+            crate::hypervisor::LaunchArgs,
+            glidex_vm_shim::launch::Restore,
+        )>,
+        String,
+    > {
+        if !(vm.spec.fork_of.is_some() && vm.status.restore_pending) {
+            return Ok(None);
+        }
+        let (ck_dir, mapping) = self.fork_mapping(vm, config)?;
+        let data = self.db_path().parent().unwrap_or(std::path::Path::new("/"));
+        let dir = checkpoint::fork_dir_of(data, &vm.id);
+        // One left by a launch that didn't get as far as running.
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        crate::sandbox::fork_dir::write_fork_dir(&ck_dir, &dir, &mapping)
+            .map_err(|e| e.to_string())?;
+        let args = crate::hypervisor::driver(vm.hypervisor())
+            .restore_args(api_socket)
+            .map_err(|e| e.to_string())?;
+        // A copy restore reads the whole memory file: give it time.
+        let timeout_secs = 300.max(u64::from(config.mem_size_mib) / 100);
+        Ok(Some((
+            args,
+            glidex_vm_shim::launch::Restore {
+                source: dir.to_string_lossy().into_owned(),
+                mode: glidex_hv_client::ch::MemoryRestoreMode::Copy,
+                timeout_secs,
+            },
+        )))
+    }
+
     /// This node's checkpoints, for the controllers' first round.
     pub(crate) fn local_checkpoint_keys(&self) -> Vec<Key> {
         let me = self.local_node_id();
@@ -266,4 +392,14 @@ impl VmManager {
             .map(|c| Key::Checkpoint(c.id))
             .collect()
     }
+}
+
+/// `02:ab:…` as bytes.
+fn parse_mac(mac: &str) -> Result<[u8; 6], String> {
+    let parts: Vec<u8> = mac
+        .split(':')
+        .map(|p| u8::from_str_radix(p, 16))
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("bad MAC {mac}"))?;
+    parts.try_into().map_err(|_| format!("bad MAC {mac}"))
 }

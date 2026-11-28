@@ -335,6 +335,10 @@ pub struct Vm {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VmSpec {
     pub config: VmConfig,
+    /// A fork's lineage (spec/33-agent-sandboxes.md D23): set when it is
+    /// made, never changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_of: Option<ForkOf>,
     #[serde(default)]
     pub power: PowerState,
     #[serde(default)]
@@ -504,6 +508,17 @@ pub fn hugepage_size_name(kib: u64) -> String {
     }
 }
 
+/// Where a fork comes from (spec/33-agent-sandboxes.md D23).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkOf {
+    /// The checkpoint it was restored from.
+    pub checkpoint: String,
+    /// The VM that checkpoint is of.
+    pub vm: String,
+    /// The first VM of its lineage: its parent, or its parent's root.
+    pub root: String,
+}
+
 /// `status`: written only by the VM controller.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VmStatus {
@@ -516,6 +531,11 @@ pub struct VmStatus {
     /// (spec/24-storage.md S23); cleared once it has started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub takeover_disks: bool,
+    /// A fork not yet restored: its next launch restores it from its
+    /// checkpoint (spec/33-agent-sandboxes.md §5.4); cleared once its guest
+    /// runs, after which it boots from its disks like any VM (D12).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore_pending: bool,
     /// Its hyperstor disks, attached on its node for it: detached once it
     /// has stopped (spec/24-storage.md §11.2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -863,6 +883,7 @@ impl Vm {
             finalizers: Vec::new(),
             spec: VmSpec {
                 config,
+                fork_of: None,
                 power: PowerState::Stopped,
                 restart_policy: RestartPolicy::OnFailure,
                 on_host_boot: HostBootPolicy::Resume,
