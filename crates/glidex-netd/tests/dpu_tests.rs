@@ -158,6 +158,7 @@ fn spec(nic: u8, backend: PortBackend) -> VmPortSpec {
         port_security: true,
         allowed_addresses: vec![],
         backend,
+        down: None,
     }
 }
 

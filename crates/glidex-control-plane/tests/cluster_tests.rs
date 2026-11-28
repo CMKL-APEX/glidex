@@ -4741,6 +4741,7 @@ async fn cluster_networks_get_a_subnet_and_vms_get_addresses_that_go_when_they_d
                 queue_pairs: None,
                 port_security: true,
                 allowed_addresses: vec![],
+                down: false,
             },
         )
         .await
@@ -4840,6 +4841,7 @@ async fn cluster_networks_get_a_subnet_and_vms_get_addresses_that_go_when_they_d
                 metadata_index: None,
                 backend: None,
                 vfio: None,
+                down: false,
             },
         )
         .collect();
@@ -4860,6 +4862,7 @@ async fn cluster_networks_get_a_subnet_and_vms_get_addresses_that_go_when_they_d
                 queue_pairs: None,
                 port_security: true,
                 allowed_addresses: vec![],
+                down: false,
             },
         )
         .await
@@ -8318,6 +8321,7 @@ async fn an_agents_metadata_tokens_come_from_the_leader() {
         metadata_index: Some(3),
         backend: None,
         vfio: None,
+        down: false,
     }];
     let ws = glidex_control_plane::store::WriteSet {
         format: 1,

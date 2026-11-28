@@ -280,6 +280,10 @@ pub struct NetworkAttachment {
     /// (spec/09-networking.md decision 20); empty: none given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_addresses: Vec<String>,
+    /// Held down: its port is plugged in but carries nothing until it is
+    /// brought up (a fork's NIC; spec/33-agent-sandboxes.md D14).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub down: bool,
 }
 
 fn default_true() -> bool {
@@ -298,6 +302,7 @@ impl Default for NetworkAttachment {
             queue_pairs: None,
             port_security: true,
             allowed_addresses: Vec::new(),
+            down: false,
         }
     }
 }
@@ -851,6 +856,10 @@ pub struct NicStatus {
     /// the VM like a VFIO device (spec/31-dpu.md §12.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vfio: Option<String>,
+    /// Its port is held down as `NetworkAttachment::down` last asked
+    /// (spec/33-agent-sandboxes.md D14): a change re-attaches it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub down: bool,
 }
 
 impl Vm {
