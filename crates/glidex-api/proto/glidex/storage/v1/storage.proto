@@ -609,7 +609,18 @@ message DiskOrigin {
   oneof origin {
     Blank blank = 1;
     ImageOrigin image = 2;
+    ForkOrigin fork = 3;
   }
+}
+// A fork's disk (spec/33-agent-sandboxes.md §6): a copy-on-write clone of a
+// checkpoint's snapshot of another disk.
+message ForkOrigin {
+  string checkpoint = 1;
+  // The disk it was forked from, and that disk's hyperstor volume and
+  // snapshot epoch.
+  string disk = 2;
+  string volume = 3;
+  uint64 epoch = 4;
 }
 message Blank {}
 message ImageOrigin {

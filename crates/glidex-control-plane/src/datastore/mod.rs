@@ -113,14 +113,19 @@ pub enum VolumeSource<'a> {
         size_bytes: u64,
         linked: bool,
     },
+    /// A copy-on-write clone of hyperstor volume `volume`'s snapshot at
+    /// `epoch`: a fork's disk (spec/33-agent-sandboxes.md §6). Only
+    /// hyperstor makes it (D1).
+    Snapshot {
+        volume: &'a str,
+        epoch: u64,
+    },
 }
 
 /// Called on a volume before it becomes the disk's: a failure leaves the
 /// disk as it was.
 pub type Prepare<'a> = &'a mut dyn FnMut(&VolumeBinding) -> Result<(), ImageError>;
 
-/// A datastore's driver. Its methods follow CSI's (spec/24-storage.md §7, §12)
-/// so that a CSI adapter can be one more driver.
 /// Snapshots of several volumes taken at one moment (a hyperstor
 /// consistency group; spec/33-agent-sandboxes.md D2): the group's id, and
 /// each volume's snapshot epoch, by the volume's id.
@@ -141,6 +146,8 @@ fn not_forkable(disk: Option<&Disk>) -> ImageError {
     })
 }
 
+/// A datastore's driver. Its methods follow CSI's (spec/24-storage.md §7, §12)
+/// so that a CSI adapter can be one more driver.
 pub trait StorageDriver: Send + Sync + std::fmt::Debug {
     fn capabilities(&self) -> Caps;
 
