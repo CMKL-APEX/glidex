@@ -403,7 +403,19 @@ pub enum CloneMode {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum DiskOrigin {
     Blank,
-    Image { image_id: String, mode: CloneMode },
+    Image {
+        image_id: String,
+        mode: CloneMode,
+    },
+    /// A fork's disk (spec/33-agent-sandboxes.md §6): a copy-on-write clone
+    /// of checkpoint `checkpoint`'s snapshot of disk `disk`, which is
+    /// hyperstor volume `volume` at `epoch`.
+    Fork {
+        checkpoint: String,
+        disk: String,
+        volume: String,
+        epoch: u64,
+    },
 }
 
 /// Where a disk is in its life (spec/12-reconciliation.md §10.1).

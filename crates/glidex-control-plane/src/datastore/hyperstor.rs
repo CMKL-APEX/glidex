@@ -1283,6 +1283,14 @@ impl StorageDriver for HyperstorDriver {
         self.free_id(&id)?;
         let made = match source {
             VolumeSource::Blank => self.create(&id, &disk.name, size, project_of(disk)),
+            VolumeSource::Snapshot { volume, epoch } => {
+                let req = clone_request(volume, epoch, &disk.name, &id, project_of(disk));
+                self.call(|c| {
+                    let req = req.clone();
+                    async move { c.clone_volume(req).await.map(|_| ()) }
+                })
+                .map_err(unlinked_waits)
+            }
             VolumeSource::Image {
                 path,
                 size_bytes,
@@ -2049,6 +2057,37 @@ mod tests {
         );
         d.phase = DiskPhase::Pending;
         d
+    }
+
+    /// A fork's disk is stored with its checkpoint, origin disk, volume and
+    /// epoch, and cloned from that volume's snapshot into the fork's own
+    /// project (spec/33-agent-sandboxes.md §6).
+    #[test]
+    fn a_fork_disk_is_a_clone_of_its_origins_snapshot() {
+        let origin = DiskOrigin::Fork {
+            checkpoint: "c1".into(),
+            disk: "d-parent".into(),
+            volume: "vol-parent".into(),
+            epoch: 4,
+        };
+        let v = serde_json::to_value(&origin).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "kind": "fork", "checkpoint": "c1", "disk": "d-parent", "volume": "vol-parent", "epoch": 4 })
+        );
+        assert_eq!(serde_json::from_value::<DiskOrigin>(v).unwrap(), origin);
+        let mut fork = disk("d-fork");
+        fork.project = "p-sandbox".into();
+        let req = clone_request(
+            "vol-parent",
+            4,
+            &fork.name,
+            &volume_id(&fork),
+            project_of(&fork),
+        );
+        assert_eq!((req.id.as_str(), req.epoch), ("vol-parent", 4));
+        assert_eq!(req.new_id, volume_id(&fork));
+        assert_eq!(req.directory_project, "p-sandbox");
     }
 
     /// A checkpoint's group names each disk's volume; hyperstor's answer
