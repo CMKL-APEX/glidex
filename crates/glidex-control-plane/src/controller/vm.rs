@@ -2524,7 +2524,7 @@ impl VmManager {
         }
         // Disks: what staging held let go first (a hyperstor volume can't
         // be deleted while attached), then claims cleared, the owned root
-        // disk deleted (unless kept).
+        // disk (and a fork's clones) deleted (unless kept).
         if has(FINALIZER_DISKS) && !vm.status.staged_disks.is_empty() {
             let left = self.unstage_disks(&vm.id, &vm.status.staged_disks).await;
             if !left.is_empty() {
@@ -2554,7 +2554,7 @@ impl VmManager {
             }
         }
         let mut detach = Vec::new();
-        let mut owned = None;
+        let mut owned = Vec::new();
         if has(FINALIZER_DISKS) {
             let c = vm.config();
             let mut ids: Vec<&String> = c.root_disk.iter().chain(c.data_disks.iter()).collect();
@@ -2571,12 +2571,16 @@ impl VmManager {
                 let Ok(mut d) = self.images.get_disk(id) else {
                     continue;
                 };
-                let own = c.owns_root_disk
-                    && has(FINALIZER_OWNED_DISK)
-                    && Some(id) == c.root_disk.as_ref();
+                // A fork's clones, data disks too, are its own: left
+                // behind, they would keep its checkpoint's snapshots.
+                let fork_clone = vm.spec.fork_of.is_some()
+                    && d.owner.as_deref() == Some(vm.id.as_str())
+                    && matches!(d.origin, crate::images::DiskOrigin::Fork { .. });
+                let own = has(FINALIZER_OWNED_DISK)
+                    && (fork_clone || (c.owns_root_disk && Some(id) == c.root_disk.as_ref()));
                 let works_on = self.is_local_disk(&d);
                 match disk_on_vm_delete(&mut d, &vm.id, own, works_on) {
-                    DiskOnDelete::Delete => owned = Some(d),
+                    DiskOnDelete::Delete => owned.push(d),
                     DiskOnDelete::Put => detach.push(d),
                     DiskOnDelete::Untouched => {}
                 }
@@ -2597,7 +2601,7 @@ impl VmManager {
         for d in &detach {
             self.images.cache_disk(d);
         }
-        if let Some(d) = &owned {
+        for d in &owned {
             self.images.uncache_disk(&d.id);
             self.images.remove_disk_file(d);
         }

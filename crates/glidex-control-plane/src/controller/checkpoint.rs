@@ -9,10 +9,29 @@ use crate::hypervisor::HypervisorType;
 use crate::images::Disk;
 use crate::models::{Vm, VmPhase};
 use crate::sandbox::checkpoint::{self, Checkpoint, CheckpointDisk, CheckpointPhase};
-use crate::state::{VmManager, VmManagerError};
+use crate::state::{NewFork, VmManager, VmManagerError, VmOptions};
+use crate::tenancy::{QuotaMode, QuotaOverrun};
 use std::time::{Duration, Instant};
 
 type Next = Result<Option<Duration>, VmManagerError>;
+
+/// The most forks a family may have, and a node (D13).
+pub const FORKS_PER_FAMILY: usize = 16;
+pub const FORKS_PER_NODE: usize = 64;
+
+/// Why forks weren't made.
+#[derive(Debug)]
+pub enum ForkError {
+    /// Not now, for this checkpoint (`409`).
+    Refused(String),
+    Manager(VmManagerError),
+}
+
+impl From<VmManagerError> for ForkError {
+    fn from(e: VmManagerError) -> Self {
+        ForkError::Manager(e)
+    }
+}
 
 impl VmManager {
     /// Why `vm` can't be checkpointed now, if it can't (D1, D10, D15): it
@@ -380,6 +399,180 @@ impl VmManager {
                 timeout_secs,
             },
         )))
+    }
+
+    /// `count` forks of checkpoint `c` (spec/33-agent-sandboxes.md §5.4,
+    /// task 5d): VMs in its VM's project, through the usual create path
+    /// (quotas, MACs, addresses), named `<root>-fork-<n>` with the next free
+    /// numbers (D23), pinned to the checkpoint's node (D15), each with
+    /// clones of the checkpoint's disks, its NICs held down (D14) and a
+    /// seed of its own, running, so that it launches by restore. All or
+    /// none: forks made before one is refused are deleted again.
+    pub async fn create_forks(
+        &self,
+        c: &Checkpoint,
+        count: usize,
+        quota: QuotaMode,
+        actor: &str,
+    ) -> Result<(Vec<Vm>, Vec<QuotaOverrun>), ForkError> {
+        use crate::models::{DiskSelection, ForkOf, PowerState};
+        let refused = |why: String| Err(ForkError::Refused(why));
+        if c.deletion_requested_at.is_some() {
+            return refused(format!("checkpoint {} is being deleted", c.id));
+        }
+        if c.phase != CheckpointPhase::Ready {
+            return refused(format!("checkpoint {} isn't ready ({:?})", c.id, c.phase));
+        }
+        // Taken checkpoints hold every disk; a fork needs a root to clone.
+        if c.disks.is_empty() {
+            return refused(format!("checkpoint {} holds no disks", c.id));
+        }
+        let parent = self.get_vm(&c.vm).await?;
+        let root = parent
+            .spec
+            .fork_of
+            .as_ref()
+            .map_or(parent.id.clone(), |f| f.root.clone());
+        let vms = self.list_vms().await;
+        let root_name = vms
+            .iter()
+            .find(|v| v.id == root)
+            .map_or(parent.name.clone(), |v| v.name.clone());
+        let family = vms
+            .iter()
+            .filter(|v| v.spec.fork_of.as_ref().is_some_and(|f| f.root == root))
+            .count();
+        if family + count > FORKS_PER_FAMILY {
+            return refused(format!(
+                "VM {root_name} has {family} forks; {count} more would be over {FORKS_PER_FAMILY}"
+            ));
+        }
+        let on_node = vms
+            .iter()
+            .filter(|v| {
+                v.spec.fork_of.is_some()
+                    && v.status
+                        .placement
+                        .as_ref()
+                        .map(|p| &p.node)
+                        .or(v.spec.node.as_ref())
+                        == Some(&c.node)
+            })
+            .count();
+        if on_node + count > FORKS_PER_NODE {
+            return refused(format!(
+                "checkpoint {}'s node runs {on_node} forks; {count} more would be over {FORKS_PER_NODE}",
+                c.id
+            ));
+        }
+        // The fork is the parent as it is now, so its disks must still be
+        // the checkpoint's, the root first.
+        let pc = parent.config();
+        let now: Vec<&String> = pc.root_disk.iter().chain(&pc.data_disks).collect();
+        let took: Vec<&String> = c.disks.iter().map(|d| &d.disk).collect();
+        if now != took {
+            return refused(format!(
+                "VM {}'s disks changed since checkpoint {}",
+                parent.name, c.id
+            ));
+        }
+        let mut disks = Vec::new();
+        for cd in &c.disks {
+            let d = self
+                .images
+                .get_disk(&cd.disk)
+                .map_err(VmManagerError::from)?;
+            disks.push((d, cd.clone()));
+        }
+        let mut config = pc.clone();
+        config.rootfs_path.clear();
+        config.root_disk = None;
+        config.data_disks.clear();
+        config.owns_root_disk = false;
+        config.root_disk_binding = None;
+        config.data_disk_bindings.clear();
+        config.nic_bindings.clear();
+        config.firmware_vars_path = None;
+        config.host_numa_node = None;
+        config.host_numa.clear();
+        config.vcpu_pins.clear();
+        for n in &mut config.networks {
+            n.mac = None;
+            n.down = true;
+        }
+        let prefix = format!("{root_name}-fork-");
+        let taken: std::collections::BTreeSet<u64> = vms
+            .iter()
+            .filter(|v| v.project == parent.project)
+            .filter_map(|v| v.name.strip_prefix(&prefix)?.parse().ok())
+            .collect();
+        let names: Vec<String> = (1u64..)
+            .filter(|n| !taken.contains(n))
+            .take(count)
+            .map(|n| format!("{prefix}{n}"))
+            .collect();
+        let opts = VmOptions {
+            power: Some(PowerState::Running),
+            restart_policy: Some(parent.spec.restart_policy),
+            on_host_boot: Some(parent.spec.on_host_boot),
+            stop_grace_secs: Some(parent.spec.stop_grace_secs),
+            // A standalone host runs it where the checkpoint is anyway.
+            node: self.cluster().is_some().then(|| c.node.clone()),
+            device_nodes: parent.spec.device_nodes.clone(),
+            fork: Some(NewFork {
+                of: ForkOf {
+                    checkpoint: c.id.clone(),
+                    vm: parent.id.clone(),
+                    root,
+                },
+                disks,
+            }),
+        };
+        let mut made = Vec::new();
+        let mut over = Vec::new();
+        for name in names {
+            match self
+                .create_vm_with(
+                    &parent.project,
+                    name,
+                    config.clone(),
+                    DiskSelection::default(),
+                    opts.clone(),
+                    quota,
+                    actor,
+                )
+                .await
+            {
+                Ok((vm, _, o)) => {
+                    over.extend(o);
+                    made.push(vm);
+                }
+                Err(e) => {
+                    for vm in &made {
+                        if let Err(e) = self.delete_vm(&vm.id).await {
+                            tracing::warn!(vm_id = %vm.id, "deleting a fork made before one was refused: {e}");
+                        }
+                    }
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok((made, over))
+    }
+
+    /// The forks made from checkpoint `id` (D21: it can't go while any is
+    /// left), by name.
+    pub async fn forks_of(&self, id: &str) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .vms
+            .read()
+            .await
+            .values()
+            .filter(|v| v.spec.fork_of.as_ref().is_some_and(|f| f.checkpoint == id))
+            .map(|v| v.name.clone())
+            .collect();
+        v.sort();
+        v
     }
 
     /// This node's checkpoints, for the controllers' first round.
