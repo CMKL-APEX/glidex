@@ -626,3 +626,52 @@ async fn the_checkpoint_controller_fails_cleans_up_and_keeps_to_its_node() {
         CheckpointPhase::Pending
     );
 }
+
+/// A fork's disk on a datastore other than hyperstor fails for good, saying
+/// why, rather than being made blank (spec/33-agent-sandboxes.md D1, §6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_disk_off_hyperstor_fails_saying_why() {
+    use glidex_control_plane::images::qemu_img::DiskFormat;
+    use glidex_control_plane::images::{Disk, DiskOrigin, DiskPhase};
+    use glidex_control_plane::store::{Origin, TableId};
+    let dir = TempDir::new().unwrap();
+    let manager = common::with_db_path(dir.path().join("glidex.db")).unwrap();
+    let mut d = Disk::new(
+        "d-fork".into(),
+        "fork-root".into(),
+        manager.default_project_id(),
+        DiskFormat::Raw,
+        1 << 30,
+        DiskOrigin::Fork {
+            checkpoint: "c1".into(),
+            disk: "d-parent".into(),
+            volume: "vol-parent".into(),
+            epoch: 1,
+        },
+    );
+    d.phase = DiskPhase::Pending;
+    manager
+        .database()
+        .write(
+            Origin::Api,
+            |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                tx.open_table(TableId::Disks.definition())?
+                    .insert("d-fork", serde_json::to_vec(&d).unwrap().as_slice())?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    manager
+        .images()
+        .sync_keys(TableId::Disks, &["d-fork".to_string()]);
+    manager.reconcile_disk("d-fork").await.unwrap();
+    let d = manager.images().get_disk("d-fork").unwrap();
+    assert_eq!(d.phase, DiskPhase::Failed, "{d:?}");
+    assert!(
+        d.conditions
+            .iter()
+            .any(|c| c.message.contains("only a hyperstor datastore")),
+        "{:?}",
+        d.conditions
+    );
+}
