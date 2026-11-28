@@ -121,6 +121,12 @@ pub fn dir_of(data_dir: &Path, id: &str) -> PathBuf {
     data_dir.join("checkpoints").join(id)
 }
 
+/// Where a fork's restore directory is written (D18): beside the
+/// checkpoints, on the same filesystem, so the memory file is linked.
+pub fn fork_dir_of(data_dir: &Path, fork_vm: &str) -> PathBuf {
+    data_dir.join("checkpoints").join("forks").join(fork_vm)
+}
+
 pub fn list(db: &Db) -> Result<Vec<Checkpoint>, CheckpointError> {
     let tx = db.begin_read()?;
     let t = tx.open_table(TableId::Checkpoints.definition())?;
