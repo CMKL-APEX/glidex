@@ -203,6 +203,15 @@ service VmService {
       rest: "DELETE /vms/{id}/networks/{network}"
     };
   }
+  // Bring a NIC held down up (a fork's NIC; spec/33-agent-sandboxes.md
+  // D14): its node plugs its port in. One already up is left as it is.
+  rpc BringNicUp(BringNicUpRequest) returns (BringNicUpResponse) {
+    option (glidex.api.v1.op) = {
+      action: "updateVm"
+      kind: KIND_WRITE
+      rest: "POST /vms/{id}/nics/{index}/up"
+    };
+  }
   // Take a checkpoint of a running VM (spec/33-agent-sandboxes.md §5.1):
   // its node pauses it, snapshots its memory and its hyperstor volumes, and
   // resumes it. Answers the checkpoint, pending: its phase says when it is
@@ -368,6 +377,9 @@ message Nic {
   // Whether the NIC's port is checked (spec/09-networking.md decision 19).
   optional bool port_security = 6 [json_name = "port_security"];
   repeated string allowed_addresses = 7 [json_name = "allowed_addresses"];
+  // Held down: its port carries nothing until it is brought up (a fork's
+  // NIC; spec/33-agent-sandboxes.md D14).
+  bool down = 8;
 }
 
 message Vm {
@@ -1007,4 +1019,13 @@ message DeleteCheckpointRequest {
 }
 message DeleteCheckpointResponse {
   Checkpoint checkpoint = 1;
+}
+message BringNicUpRequest {
+  // The VM, by id or name.
+  string id = 1;
+  // The NIC, from 0 in NIC order.
+  uint32 index = 2;
+}
+message BringNicUpResponse {
+  Vm vm = 1;
 }

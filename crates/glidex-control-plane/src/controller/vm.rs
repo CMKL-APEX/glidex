@@ -163,7 +163,16 @@ fn launch_relevant(spec: &VmSpec) -> serde_json::Value {
         "credential": c.credential,
         "hugepages": c.hugepages,
         "data_disks": c.data_disks,
-        "networks": c.networks,
+        // Held down or brought up applies live, through the port (spec/33
+        // D14): not a reason to restart.
+        "networks": c
+            .networks
+            .iter()
+            .map(|a| crate::models::NetworkAttachment {
+                down: false,
+                ..a.clone()
+            })
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -262,6 +271,8 @@ pub(crate) fn port_spec(
         } else {
             glidex_ovs::vm_port::PortBackend::Host
         },
+        // A fork's NIC until brought up (spec/33 D14).
+        down: att.down.then_some(true),
     }
 }
 
@@ -1720,6 +1731,7 @@ impl VmManager {
                     metadata_index: None,
                     backend: None,
                     vfio: None,
+                    down: false,
                 });
                 if let Some(stored) = self
                     .write_status(&vm.id, vm.generation, st.clone(), vec![])
@@ -1743,6 +1755,7 @@ impl VmManager {
                 n.ipv4 = res.ipv4;
                 n.metadata_index = res.metadata_index;
                 n.port_ok = true;
+                n.down = att.down;
                 // Where it landed: the leader moves `requested-chassis` to
                 // match a fallback (spec/31-dpu.md §8.4).
                 n.backend =
@@ -2367,7 +2380,16 @@ impl VmManager {
             else {
                 continue;
             };
-            if live.ports.contains(&port) {
+            // There, and held down or up as asked: nothing to do. A NIC
+            // brought up (or held down) since is attached again: netd sets
+            // its port's state (spec/33 D14).
+            let wanted_down = vm
+                .config()
+                .networks
+                .get(nic.nic_index as usize)
+                .is_some_and(|a| a.down);
+            let present = live.ports.contains(&port);
+            if present && nic.down == wanted_down {
                 st.nics[i].port_ok = true;
                 continue;
             }
@@ -2389,18 +2411,33 @@ impl VmManager {
                 att,
                 false,
             );
+            // Held down until now and asked up: bring its port up.
+            let mut spec = spec;
+            if nic.down && !wanted_down {
+                spec.down = Some(false);
+            }
             let _ports = self.ports_lock.lock().await;
             let netd = self.netd.clone();
             match blocking(move || netd.call::<AttachResult>(Op::AttachVmPort(spec))).await? {
                 Ok(r) => {
                     st.nics[i].port_ok = true;
                     st.nics[i].metadata_index = r.metadata_index;
-                    events.push(Event::new(
-                        "controller",
-                        EventKind::Warning,
-                        "PortRestored",
-                        format!("re-added {} to {}", port, net.bridge),
-                    ));
+                    st.nics[i].down = wanted_down;
+                    events.push(if present {
+                        Event::new(
+                            "controller",
+                            EventKind::Normal,
+                            if wanted_down { "NicHeldDown" } else { "NicUp" },
+                            format!("NIC {} ({port})", nic.nic_index),
+                        )
+                    } else {
+                        Event::new(
+                            "controller",
+                            EventKind::Warning,
+                            "PortRestored",
+                            format!("re-added {} to {}", port, net.bridge),
+                        )
+                    });
                 }
                 Err(e) => {
                     st.nics[i].port_ok = false;
@@ -2885,6 +2922,27 @@ mod tests {
         let mut follow = spec.clone();
         follow.config.kernel_from_disk = true;
         assert_ne!(launch_relevant(&spec), launch_relevant(&follow));
+    }
+
+    /// A NIC held down or brought up applies live, through its port: no
+    /// restart for it; another network change still needs one (spec/33
+    /// D14).
+    #[test]
+    fn a_nic_held_down_or_up_needs_no_restart() {
+        let spec: VmSpec = serde_json::from_value(serde_json::json!({
+            "config": {
+                "vcpu_count": 1, "mem_size_mib": 512, "rootfs_path": "/r", "kernel_args": "",
+                "networks": [{ "network": "lab", "down": true }],
+            }
+        }))
+        .unwrap();
+        assert!(spec.config.networks[0].down);
+        let mut up = spec.clone();
+        up.config.networks[0].down = false;
+        assert_eq!(launch_relevant(&spec), launch_relevant(&up));
+        let mut moved = spec.clone();
+        moved.config.networks[0].network = "other".into();
+        assert_ne!(launch_relevant(&spec), launch_relevant(&moved));
     }
 
     #[test]
