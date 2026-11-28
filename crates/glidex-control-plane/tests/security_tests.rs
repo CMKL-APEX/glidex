@@ -3185,3 +3185,94 @@ async fn migrating_takes_migrate_vm() {
         assert!(v.get("check").is_none(), "{v}");
     }
 }
+
+/// Checkpoints (spec/33-agent-sandboxes.md SB1) are authorized on their
+/// VM (D20): its operators take and delete them (`checkpointVm`, D19), its
+/// readers see them, anyone else doesn't learn they exist. A VM must be
+/// running to be checkpointed, and can't be deleted while it has
+/// checkpoints (D21).
+#[tokio::test(flavor = "multi_thread")]
+async fn checkpoints_are_their_vms_operators() {
+    use glidex_control_plane::sandbox::checkpoint::{self, Checkpoint};
+    let h = harness();
+    let pa = h.project("pa");
+    let owner = h.user("owner");
+    let viewer = h.user("viewer");
+    let stranger = h.user("stranger");
+    h.link(
+        "role.owner",
+        Ent::User(owner.clone()),
+        Ent::Project(pa.clone()),
+    );
+    h.link("grant.host-paths", Ent::User(owner.clone()), Ent::Cluster);
+    h.link(
+        "role.viewer",
+        Ent::User(viewer.clone()),
+        Ent::Project(pa.clone()),
+    );
+    let (o, v, x) = (
+        As::Bearer(h.token(&owner)),
+        As::Bearer(h.token(&viewer)),
+        As::Bearer(h.token(&stranger)),
+    );
+    let (s, vm, _) = h.call("POST", "/vms", Some(vm_body("v1", "pa")), &o).await;
+    assert_eq!(s, StatusCode::CREATED, "{vm}");
+    let id = vm_of(&vm)["id"].as_str().unwrap().to_string();
+    let take = format!("/vms/{id}/checkpoints");
+
+    // A stopped VM can't be checkpointed; a viewer may not try.
+    let (s, e, _) = h.call("POST", &take, None, &o).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("not running"),
+        "{e}"
+    );
+    let (s, _, _) = h.call("POST", &take, None, &v).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = h.call("POST", &take, None, &x).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // One its node took (the store as the controller leaves it).
+    let c = Checkpoint::new("c1".into(), id.clone(), pa.clone(), "local".into(), 1);
+    checkpoint::create(&h.app.manager.database(), &c).unwrap();
+    let (s, l, _) = h.call("GET", &take, None, &v).await;
+    assert_eq!(s, StatusCode::OK, "{l}");
+    assert_eq!(l["checkpoints"][0]["id"], "c1", "{l}");
+    assert_eq!(
+        l["checkpoints"][0]["phase"], "CHECKPOINT_PHASE_PENDING",
+        "{l}"
+    );
+    let (s, g, _) = h.call("GET", "/checkpoints/c1", None, &v).await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert_eq!(g["checkpoint"]["vm_name"], "v1", "{g}");
+    let (s, _, _) = h.call("GET", "/checkpoints/c1", None, &x).await;
+    assert_eq!(
+        s,
+        StatusCode::NOT_FOUND,
+        "a stranger doesn't learn it exists"
+    );
+    let (s, _, _) = h.call("GET", "/checkpoints/nope", None, &o).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Its VM stays while it does.
+    let (s, e, _) = h.call("DELETE", &format!("/vms/{id}"), None, &o).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("checkpoints: c1"),
+        "{e}"
+    );
+
+    // Deleting is its operators': asked, its node removes it.
+    let (s, _, _) = h.call("DELETE", "/checkpoints/c1", None, &v).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, d, _) = h.call("DELETE", "/checkpoints/c1", None, &o).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{d}");
+    assert_eq!(d["checkpoint"]["deleting"], true, "{d}");
+    assert!(
+        checkpoint::find(&h.app.manager.database(), "c1")
+            .unwrap()
+            .unwrap()
+            .deletion_requested_at
+            .is_some()
+    );
+}

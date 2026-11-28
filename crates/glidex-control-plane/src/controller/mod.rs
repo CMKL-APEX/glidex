@@ -6,6 +6,7 @@
 //! shim), and a periodic resync of every object, so a missed event only
 //! delays convergence until the next resync.
 
+pub mod checkpoint;
 pub mod disk;
 pub mod extract;
 pub mod image;
@@ -247,6 +248,7 @@ impl VmManager {
                     .map(|n| Key::Network(n.id)),
             );
         }
+        keys.extend(self.local_checkpoint_keys());
         keys
     }
 
@@ -273,6 +275,7 @@ impl VmManager {
                 Key::Disk(id) => self.reconcile_disk(id).await,
                 Key::Image(id) => self.reconcile_image(id).await,
                 Key::Network(id) => self.reconcile_network(id).await,
+                Key::Checkpoint(id) => self.reconcile_checkpoint(id).await,
             };
             match result {
                 Ok(next) => {

@@ -1586,8 +1586,26 @@ pub async fn update_vm(call: &Call, req: pb::UpdateVmRequest) -> ServiceResult<V
 /// `None` once the VM is gone: at once (nothing ran), or with `wait` when
 /// the controller finished in time.
 pub async fn delete_vm(call: &Call, req: pb::DeleteVmRequest) -> ServiceResult<Option<pb::Vm>> {
-    visible_vm(call, &req.id).await?;
+    let (vm, _, _) = visible_vm(call, &req.id).await?;
     let m = call.manager();
+    // Its checkpoints' snapshots are of its volumes (spec/33 D21).
+    let held = crate::sandbox::checkpoint::of_vm(&m.database(), &vm.id).map_err(|e| {
+        ServiceError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string())
+    })?;
+    if !held.is_empty() {
+        return Err(ServiceError::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            format!(
+                "VM {} has checkpoints: {}; delete them first",
+                vm.name,
+                held.iter()
+                    .map(|c| c.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    }
     if m.delete_vm_as(&req.id, req.keep_disk.unwrap_or(false), &call.actor())
         .await
         .map_err(manager_err)?
@@ -1608,6 +1626,167 @@ pub async fn delete_vm(call: &Call, req: pb::DeleteVmRequest) -> ServiceResult<O
             Waited::Decided(vm) | Waited::TimedOut(Some(vm)) => Some(vm_pb(call, &vm)),
         },
     )
+}
+
+// ---- checkpoints (spec/33-agent-sandboxes.md SB1) -------------------------
+
+fn checkpoint_pb(
+    call: &Call,
+    c: &crate::sandbox::checkpoint::Checkpoint,
+    vm_name: &str,
+) -> pb::Checkpoint {
+    use crate::sandbox::checkpoint::CheckpointPhase as P;
+    let phase = match c.phase {
+        P::Pending => pb::CheckpointPhase::CHECKPOINT_PHASE_PENDING,
+        P::Taking => pb::CheckpointPhase::CHECKPOINT_PHASE_TAKING,
+        P::Ready => pb::CheckpointPhase::CHECKPOINT_PHASE_READY,
+        P::Failed => pb::CheckpointPhase::CHECKPOINT_PHASE_FAILED,
+    };
+    pb::Checkpoint {
+        id: c.id.clone(),
+        vm: c.vm.clone(),
+        vm_name: vm_name.to_string(),
+        node: c.node.clone(),
+        node_name: call
+            .manager()
+            .nodes()
+            .get(&c.node)
+            .ok()
+            .flatten()
+            .map(|n| n.spec.name)
+            .unwrap_or_default(),
+        phase: phase.into(),
+        message: c.message.clone().unwrap_or_default(),
+        stall_ms: c.stall_ms.unwrap_or_default(),
+        disks: c
+            .disks
+            .iter()
+            .map(|d| pb::CheckpointDisk {
+                disk: d.disk.clone(),
+                volume: d.volume.clone(),
+                epoch: d.epoch,
+                ..Default::default()
+            })
+            .collect(),
+        created_at: ts_opt(c.created_at).into(),
+        taken_at: c.taken_at.and_then(ts_opt).into(),
+        deleting: c.deletion_requested_at.is_some(),
+        ..Default::default()
+    }
+}
+
+fn store_err(e: impl std::fmt::Display) -> ServiceError {
+    ServiceError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string())
+}
+
+/// A checkpoint the caller may see, with its VM: authorized on the VM
+/// (D20), the call's own action included.
+async fn visible_checkpoint(
+    call: &Call,
+    id: &str,
+) -> ServiceResult<(crate::sandbox::checkpoint::Checkpoint, Vm)> {
+    let not_found =
+        || ServiceError::new(StatusCode::NOT_FOUND, "not_found", "checkpoint not found");
+    let c = crate::sandbox::checkpoint::find(&call.manager().database(), id)
+        .map_err(store_err)?
+        .ok_or_else(not_found)?;
+    // Not to see its VM is not to see it; may see but not act stays a 403.
+    let (vm, _, _) = visible_vm(call, &c.vm).await.map_err(|e| {
+        if e.status == StatusCode::NOT_FOUND {
+            not_found()
+        } else {
+            e
+        }
+    })?;
+    call.set_target(format!("checkpoint:{}", c.id));
+    Ok((c, vm))
+}
+
+/// `POST /vms/{id}/checkpoints`: the checkpoint, pending; the VM's node
+/// takes it (§5.1).
+pub async fn create_checkpoint(
+    call: &Call,
+    req: pb::CreateCheckpointRequest,
+) -> ServiceResult<pb::CreateCheckpointResponse> {
+    use crate::sandbox::checkpoint;
+    let (vm, _, _) = visible_vm(call, &req.id).await?;
+    let m = call.manager();
+    let conflict = |why: String| ServiceError::new(StatusCode::CONFLICT, "conflict", why);
+    if !m.checkpoints_supported() {
+        return Err(conflict(format!(
+            "not every server of the cluster supports checkpoints yet (feature level {})",
+            checkpoint::CHECKPOINT_FEATURE_LEVEL
+        )));
+    }
+    m.checkpoint_refusal(&vm).map_err(conflict)?;
+    let node = vm
+        .status
+        .placement
+        .as_ref()
+        .map(|p| p.node.clone())
+        .unwrap_or_else(|| m.local_node_id());
+    let c = checkpoint::Checkpoint::new(
+        uuid::Uuid::new_v4().to_string(),
+        vm.id.clone(),
+        vm.project.clone(),
+        node,
+        crate::tenancy::now(),
+    );
+    checkpoint::create(&m.database(), &c).map_err(store_err)?;
+    call.set_target(format!("checkpoint:{}", c.id));
+    call.audit_always();
+    Ok(pb::CreateCheckpointResponse {
+        checkpoint: checkpoint_pb(call, &c, &vm.name).into(),
+        ..Default::default()
+    })
+}
+
+pub async fn list_checkpoints(
+    call: &Call,
+    req: pb::ListCheckpointsRequest,
+) -> ServiceResult<pb::ListCheckpointsResponse> {
+    let (vm, _, _) = visible_vm(call, &req.id).await?;
+    let all =
+        crate::sandbox::checkpoint::of_vm(&call.manager().database(), &vm.id).map_err(store_err)?;
+    Ok(pb::ListCheckpointsResponse {
+        checkpoints: all
+            .iter()
+            .map(|c| checkpoint_pb(call, c, &vm.name))
+            .collect(),
+        ..Default::default()
+    })
+}
+
+pub async fn get_checkpoint(
+    call: &Call,
+    req: pb::GetCheckpointRequest,
+) -> ServiceResult<pb::GetCheckpointResponse> {
+    let (c, vm) = visible_checkpoint(call, &req.id).await?;
+    Ok(pb::GetCheckpointResponse {
+        checkpoint: checkpoint_pb(call, &c, &vm.name).into(),
+        ..Default::default()
+    })
+}
+
+/// `DELETE /checkpoints/{id}`: asks its node to remove it (its files, its
+/// hyperstor snapshots, then the record).
+pub async fn delete_checkpoint(
+    call: &Call,
+    req: pb::DeleteCheckpointRequest,
+) -> ServiceResult<pb::DeleteCheckpointResponse> {
+    let (c, vm) = visible_checkpoint(call, &req.id).await?;
+    let asked = crate::sandbox::checkpoint::request_delete(
+        &call.manager().database(),
+        &c.id,
+        crate::tenancy::now(),
+    )
+    .map_err(store_err)?
+    .unwrap_or(c);
+    call.audit_always();
+    Ok(pb::DeleteCheckpointResponse {
+        checkpoint: checkpoint_pb(call, &asked, &vm.name).into(),
+        ..Default::default()
+    })
 }
 
 // ---- console --------------------------------------------------------------

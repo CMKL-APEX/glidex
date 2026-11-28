@@ -278,6 +278,10 @@ same ids and names.
 |  | `DetachDisk` | `DELETE /vms/{id}/disks/{disk}` |
 |  | `AttachNetwork` | `POST /vms/{id}/networks` |
 |  | `DetachNetwork` | `DELETE /vms/{id}/networks/{network}` |
+|  | `CreateCheckpoint` | `POST /vms/{id}/checkpoints` |
+|  | `ListCheckpoints` | `GET /vms/{id}/checkpoints` |
+|  | `GetCheckpoint` | `GET /checkpoints/{id}` |
+|  | `DeleteCheckpoint` | `DELETE /checkpoints/{id}` |
 
 ### `glidex.storage.v1`
 
