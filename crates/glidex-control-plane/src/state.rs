@@ -1339,6 +1339,15 @@ impl VmManager {
 
     /// Whether datastores may be written: on a standalone host, or once
     /// every server of the cluster supports them (spec/14-clustering.md §6.6).
+    /// Whether every server keeps checkpoints (spec/33-agent-sandboxes.md
+    /// SB1; spec/14-clustering.md §6.6).
+    pub fn checkpoints_supported(&self) -> bool {
+        match self.cluster() {
+            None => true,
+            Some(c) => c.feature_level() >= crate::sandbox::checkpoint::CHECKPOINT_FEATURE_LEVEL,
+        }
+    }
+
     pub fn datastores_supported(&self) -> bool {
         match self.cluster() {
             None => true,
@@ -1995,6 +2004,17 @@ impl VmManager {
                             self.queue
                                 .add(crate::controller::queue::Key::Image(image.to_string()));
                         }
+                    }
+                    // A checkpoint asked for or asked to go: its node's
+                    // controller takes it from there (spec/33 §5.1).
+                    for (_, k) in a
+                        .keys
+                        .iter()
+                        .filter(|(t, _)| *t == crate::store::TableId::Checkpoints)
+                    {
+                        self.queue.add(crate::controller::queue::Key::Checkpoint(
+                            String::from_utf8_lossy(k).into_owned(),
+                        ));
                     }
                     if a.tables.contains(&crate::store::TableId::Images)
                         || a.tables.contains(&crate::store::TableId::Disks)

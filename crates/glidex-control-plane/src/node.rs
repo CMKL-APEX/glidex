@@ -241,8 +241,9 @@ pub struct BridgeAddr {
 
 /// What this build supports. A new write-set format, schema migration or
 /// table raises it, and is used only once the cluster's level (the minimum
-/// over its servers) has reached it. 2: datastores (spec/24-storage.md S2).
-pub const FEATURE_LEVEL: u32 = 2;
+/// over its servers) has reached it. 2: datastores (spec/24-storage.md S2);
+/// 3: checkpoints (spec/33-agent-sandboxes.md SB1).
+pub const FEATURE_LEVEL: u32 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Versions {

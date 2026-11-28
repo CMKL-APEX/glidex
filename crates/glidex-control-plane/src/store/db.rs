@@ -138,6 +138,9 @@ tables! {
     // The default cap of the admissions of each directory trusted as a
     // whole (spec/19-tenancy.md D96).
     TrustedDirectoryCaps = 66 => "trusted_directory_caps",
+    // Checkpoints of running VMs, for agent sandboxes' forks
+    // (spec/33-agent-sandboxes.md §5.1).
+    Checkpoints = 67 => "checkpoints",
 }
 
 /// Whose a table's records are (spec/19-tenancy.md §4): a directory's (they
