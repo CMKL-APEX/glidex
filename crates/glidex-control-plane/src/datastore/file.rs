@@ -100,6 +100,12 @@ impl StorageDriver for FileDriver {
         let tmp = self.temp(disk, "create");
         match source {
             VolumeSource::Blank => qemu_img::create(tmp.path(), disk.format, size, None)?,
+            VolumeSource::Snapshot { .. } => {
+                return Err(ImageError::invalid_disk(format!(
+                    "disk {} is a fork's, which only a hyperstor datastore makes",
+                    disk.name
+                )));
+            }
             VolumeSource::Image {
                 path, linked: true, ..
             } => {

@@ -295,7 +295,8 @@ impl ImageManager {
     pub fn estimated_size(&self, d: &Disk) -> u64 {
         let requested = d.create.as_ref().and_then(|c| c.size_bytes);
         match &d.origin {
-            DiskOrigin::Blank => requested.unwrap_or(d.size_bytes),
+            // A fork's disk is its origin's size, recorded on it.
+            DiskOrigin::Blank | DiskOrigin::Fork { .. } => requested.unwrap_or(d.size_bytes),
             DiskOrigin::Image { image_id, .. } => {
                 let image_size = self
                     .get_image(image_id)
@@ -341,12 +342,27 @@ impl ImageManager {
         }
         let mut hold = None;
         let image_path;
+        let fork_volume;
         let (size, image_size, source) = match disk.origin.clone() {
             DiskOrigin::Blank => {
                 let size = spec
                     .size_bytes
                     .ok_or_else(|| ImageError::invalid_disk("a blank disk needs a size"))?;
                 (size, None, VolumeSource::Blank)
+            }
+            // A clone of a checkpoint's snapshot: its origin's size, and
+            // nothing to extend (spec/33-agent-sandboxes.md §6).
+            DiskOrigin::Fork { volume, epoch, .. } => {
+                fork_volume = volume;
+                let size = spec.size_bytes.unwrap_or(disk.size_bytes);
+                (
+                    size,
+                    None,
+                    VolumeSource::Snapshot {
+                        volume: &fork_volume,
+                        epoch,
+                    },
+                )
             }
             DiskOrigin::Image { image_id, mode } => {
                 let img = self.get_image(&image_id)?;
