@@ -102,7 +102,8 @@ pub fn rekey_node(
             }
             false
         })?;
-        for t in [TableId::Disks, TableId::Networks] {
+        // A checkpoint is its VM's node's (spec/33-agent-sandboxes.md D15).
+        for t in [TableId::Disks, TableId::Networks, TableId::Checkpoints] {
             fix(t, &|j| {
                 // A standalone host's disk with no node is its own.
                 if j["node"] == from

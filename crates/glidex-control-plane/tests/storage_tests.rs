@@ -556,3 +556,73 @@ async fn a_disk_that_cant_be_made_yet_waits_between_attempts() {
         "no writes while it waits"
     );
 }
+
+/// The checkpoint controller on its node (spec/33-agent-sandboxes.md §5.1):
+/// one whose VM is gone fails, saying so; one still `taking` when a round
+/// starts (the control plane stopped meanwhile) fails, saying why; one
+/// asked to go has its directory removed, then its record; another node's
+/// is left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_checkpoint_controller_fails_cleans_up_and_keeps_to_its_node() {
+    use glidex_control_plane::sandbox::checkpoint::{self, Checkpoint, CheckpointPhase};
+    let dir = TempDir::new().unwrap();
+    let manager = common::with_db_path(dir.path().join("glidex.db")).unwrap();
+    let db = manager.database();
+    let me = manager.local_node_id();
+
+    let gone = Checkpoint::new(
+        "c-gone".into(),
+        "no-such-vm".into(),
+        "p".into(),
+        me.clone(),
+        1,
+    );
+    checkpoint::create(&db, &gone).unwrap();
+    manager.reconcile_checkpoint("c-gone").await.unwrap();
+    let c = checkpoint::find(&db, "c-gone").unwrap().unwrap();
+    assert_eq!(c.phase, CheckpointPhase::Failed);
+    assert!(
+        c.message.as_deref().unwrap().contains("VM is gone"),
+        "{c:?}"
+    );
+
+    let mut taking = Checkpoint::new(
+        "c-taking".into(),
+        "no-such-vm".into(),
+        "p".into(),
+        me.clone(),
+        1,
+    );
+    taking.phase = CheckpointPhase::Taking;
+    checkpoint::create(&db, &taking).unwrap();
+    manager.reconcile_checkpoint("c-taking").await.unwrap();
+    let c = checkpoint::find(&db, "c-taking").unwrap().unwrap();
+    assert_eq!(c.phase, CheckpointPhase::Failed);
+    assert!(
+        c.message.as_deref().unwrap().contains("stopped while"),
+        "{c:?}"
+    );
+
+    // Asked to go: its directory, then its record.
+    let files = checkpoint::dir_of(dir.path(), "c-gone");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("state.json"), "{}").unwrap();
+    checkpoint::request_delete(&db, "c-gone", 2).unwrap();
+    manager.reconcile_checkpoint("c-gone").await.unwrap();
+    assert!(checkpoint::find(&db, "c-gone").unwrap().is_none());
+    assert!(!files.exists());
+
+    let theirs = Checkpoint::new(
+        "c-theirs".into(),
+        "no-such-vm".into(),
+        "p".into(),
+        "another-node".into(),
+        1,
+    );
+    checkpoint::create(&db, &theirs).unwrap();
+    manager.reconcile_checkpoint("c-theirs").await.unwrap();
+    assert_eq!(
+        checkpoint::find(&db, "c-theirs").unwrap().unwrap().phase,
+        CheckpointPhase::Pending
+    );
+}
