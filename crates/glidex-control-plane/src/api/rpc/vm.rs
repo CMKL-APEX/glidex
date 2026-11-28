@@ -200,6 +200,18 @@ impl VmService for Svc {
         .await
     }
 
+    async fn bring_nic_up(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, BringNicUpRequest>,
+    ) -> ServiceResult<BringNicUpResponse> {
+        let req = req.to_owned_message();
+        unary(&self.app, &ctx, |c| async move {
+            svc::bring_nic_up(&c.expect("authenticated operation"), req).await
+        })
+        .await
+    }
+
     async fn create_checkpoint(
         &self,
         ctx: RequestContext,

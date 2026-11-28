@@ -3276,3 +3276,34 @@ async fn checkpoints_are_their_vms_operators() {
             .is_some()
     );
 }
+
+/// Bringing a fork's NIC up (spec/33-agent-sandboxes.md D14) changes the
+/// VM: an editor's (`updateVm`), not a viewer's; a NIC the VM doesn't have
+/// is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn bringing_a_nic_up_takes_update_vm() {
+    let h = harness();
+    let pa = h.project("pa");
+    let owner = h.user("owner");
+    let viewer = h.user("viewer");
+    h.link(
+        "role.owner",
+        Ent::User(owner.clone()),
+        Ent::Project(pa.clone()),
+    );
+    h.link("grant.host-paths", Ent::User(owner.clone()), Ent::Cluster);
+    h.link("role.viewer", Ent::User(viewer.clone()), Ent::Project(pa));
+    let (o, v) = (As::Bearer(h.token(&owner)), As::Bearer(h.token(&viewer)));
+    let (s, vm, _) = h.call("POST", "/vms", Some(vm_body("v1", "pa")), &o).await;
+    assert_eq!(s, StatusCode::CREATED, "{vm}");
+    let id = vm_of(&vm)["id"].as_str().unwrap().to_string();
+    let up = format!("/vms/{id}/nics/0/up");
+    let (s, _, _) = h.call("POST", &up, None, &v).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, e, _) = h.call("POST", &up, None, &o).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("has no NIC 0"),
+        "{e}"
+    );
+}

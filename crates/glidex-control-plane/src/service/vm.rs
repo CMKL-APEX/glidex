@@ -161,6 +161,8 @@ fn attachment_of(a: &pb::NetworkAttachment) -> m::NetworkAttachment {
         queue_pairs: a.queue_pairs.map(|q| q.min(u32::from(u8::MAX)) as u8),
         port_security: a.port_security.unwrap_or(true),
         allowed_addresses: a.allowed_addresses.clone(),
+        // Only a fork's NICs start down (spec/33 D14), never one asked for.
+        down: false,
     }
 }
 
@@ -239,6 +241,7 @@ pub fn vm_pb_plain(vm: &Vm) -> pb::Vm {
                     ipv4: live.and_then(|n| n.ipv4).map(|ip| ip.to_string()),
                     port_security: Some(a.port_security),
                     allowed_addresses: a.allowed_addresses.clone(),
+                    down: a.down,
                     ..Default::default()
                 }
             })
@@ -1628,6 +1631,24 @@ pub async fn delete_vm(call: &Call, req: pb::DeleteVmRequest) -> ServiceResult<O
     )
 }
 
+/// `POST /vms/{id}/nics/{index}/up` (spec/33-agent-sandboxes.md D14): a
+/// NIC held down, brought up.
+pub async fn bring_nic_up(
+    call: &Call,
+    req: pb::BringNicUpRequest,
+) -> ServiceResult<pb::BringNicUpResponse> {
+    let (vm, _, _) = visible_vm(call, &req.id).await?;
+    let vm = call
+        .manager()
+        .bring_nic_up(&vm.id, req.index as usize)
+        .await
+        .map_err(manager_err)?;
+    Ok(pb::BringNicUpResponse {
+        vm: vm_pb(call, &vm).into(),
+        ..Default::default()
+    })
+}
+
 // ---- checkpoints (spec/33-agent-sandboxes.md SB1) -------------------------
 
 fn checkpoint_pb(
@@ -2061,6 +2082,7 @@ pub async fn attach_network(call: &Call, req: pb::AttachNetworkRequest) -> Servi
         queue_pairs: req.queue_pairs.map(|q| q.min(u32::from(u8::MAX)) as u8),
         port_security: req.port_security.unwrap_or(true),
         allowed_addresses: req.allowed_addresses,
+        down: false,
     };
     let vm = call
         .manager()
