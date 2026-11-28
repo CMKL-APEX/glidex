@@ -50,6 +50,7 @@
 - [Clustering UI](16-clustering-ui.md)
 - [Migration](32-live-migration.md)
 - [Agent sandboxes](33-agent-sandboxes.md)
+- [Long operations](34-operations.md)
 - [Host page and the UI on agents](28-host-page.md)
 - [Host topology](22-host-topology.md)
 - [GPU VMs](27-gpu-vms.md)
