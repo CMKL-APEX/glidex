@@ -1109,6 +1109,7 @@ mod tests {
             metadata_index: None,
             backend: None,
             vfio: None,
+            down: false,
         });
         db.write(Origin::System, |tx| -> Result<(), PersistenceError> {
             let mut vms = tx.open_table(TableId::Vms.definition())?;
