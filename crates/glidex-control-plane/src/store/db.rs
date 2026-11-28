@@ -141,6 +141,9 @@ tables! {
     // Long operations (spec/34-operations.md D2), written only once every
     // server has `OPERATIONS_FEATURE_LEVEL` (D15).
     Operations = 67 => "operations",
+    // Checkpoints of running VMs, for agent sandboxes' forks
+    // (spec/33-agent-sandboxes.md §5.1).
+    Checkpoints = 68 => "checkpoints",
 }
 
 /// Whose a table's records are (spec/19-tenancy.md §4): a directory's (they

@@ -16,6 +16,8 @@ pub enum Key {
     Disk(String),
     Image(String),
     Network(String),
+    /// A checkpoint on this node (spec/33-agent-sandboxes.md §5.1).
+    Checkpoint(String),
 }
 
 impl Key {
@@ -25,12 +27,13 @@ impl Key {
             Key::Disk(_) => "disk",
             Key::Image(_) => "image",
             Key::Network(_) => "network",
+            Key::Checkpoint(_) => "checkpoint",
         }
     }
 
     pub fn id(&self) -> &str {
         match self {
-            Key::Vm(s) | Key::Disk(s) | Key::Image(s) | Key::Network(s) => s,
+            Key::Vm(s) | Key::Disk(s) | Key::Image(s) | Key::Network(s) | Key::Checkpoint(s) => s,
         }
     }
 }

@@ -246,6 +246,32 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
         post(vms::cancel_migration),
     )
     .add("POST", "/vms/{id}/stop", "stopVm", post(vms::stop))
+    // Checkpoints (spec/33-agent-sandboxes.md SB1), authorized on their VM
+    // (D20).
+    .add(
+        "POST",
+        "/vms/{id}/checkpoints",
+        "checkpointVm",
+        post(vms::create_checkpoint),
+    )
+    .add(
+        "GET",
+        "/vms/{id}/checkpoints",
+        "readVm",
+        get(vms::list_checkpoints),
+    )
+    .add(
+        "GET",
+        "/checkpoints/{id}",
+        "readVm",
+        get(vms::get_checkpoint),
+    )
+    .add(
+        "DELETE",
+        "/checkpoints/{id}",
+        "checkpointVm",
+        delete(vms::delete_checkpoint),
+    )
     .add("POST", "/vms/{id}/pause", "pauseVm", post(vms::pause))
     .add(
         "POST",

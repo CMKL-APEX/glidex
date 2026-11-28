@@ -609,6 +609,9 @@ namespace Glidex {
     appliesTo { principal: [User, Token], resource: [Project], context: Ctx };
   action startVm, stopVm, pauseVm in ["vm.operate"]
     appliesTo { principal: [User, Token], resource: [Vm], context: Ctx };
+  // Checkpoints and forks, on the VM (33-agent-sandboxes.md D19, D20).
+  action checkpointVm, forkCheckpoint in ["vm.operate"]
+    appliesTo { principal: [User, Token], resource: [Vm], context: Ctx };
   // updateVm: PATCH of spec fields other than power, devices, disks and
   // networks (12-reconciliation.md §12.1). An editor's since 2026-11-04:
   // an operator runs VMs, an editor changes them.
