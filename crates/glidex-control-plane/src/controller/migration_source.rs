@@ -22,6 +22,65 @@ pub const SEND_TIMEOUT_SECS: u64 = 900;
 /// After the relay ends, how long the source waits for its Cloud
 /// Hypervisor to exit before it takes the send as failed.
 const EXIT_AFTER_SEND_SECS: u64 = 10;
+/// The source writes a send's progress into the record at most this often
+/// (§14): each write goes through the leader and Raft.
+pub const PROGRESS_EVERY_MS: u64 = 2_000;
+
+/// A send's progress as the source last wrote it (§14): the bytes the
+/// relay has carried to the target and the pass Cloud Hypervisor's events
+/// name, written when they change, at most every [`PROGRESS_EVERY_MS`].
+#[derive(Debug, Default)]
+pub struct ProgressWrites {
+    /// When it last wrote (Unix ms); `None` before the first.
+    at: Option<u64>,
+    bytes: u64,
+    iteration: u64,
+}
+
+impl ProgressWrites {
+    /// Whether to write `bytes` and `iteration` at `now` (Unix ms): they
+    /// changed since the last write, and that was long enough ago, or this
+    /// is the send's `end`. A `true` counts as written.
+    pub fn due(&mut self, now: u64, bytes: u64, iteration: u64, end: bool) -> bool {
+        if (bytes, iteration) == (self.bytes, self.iteration) {
+            return false;
+        }
+        let waited = self
+            .at
+            .is_none_or(|at| now.saturating_sub(at) >= PROGRESS_EVERY_MS);
+        if !(waited || end) {
+            return false;
+        }
+        *self = ProgressWrites {
+            at: Some(now),
+            bytes,
+            iteration,
+        };
+        true
+    }
+
+    /// Whether a write could be due at `now`: reading the events can wait
+    /// until then.
+    pub fn may_write(&self, now: u64) -> bool {
+        self.at
+            .is_none_or(|at| now.saturating_sub(at) >= PROGRESS_EVERY_MS)
+    }
+}
+
+/// The pass that Cloud Hypervisor's events since byte `from` of the file
+/// at `path` name (`glidex_hv_client::events`); 0 without a file (a guest
+/// launched before glidex asked for one) or a send's start in it.
+fn pass_since(path: &std::path::Path, from: u64) -> u64 {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return 0;
+    };
+    let mut buf = Vec::new();
+    if f.seek(SeekFrom::Start(from)).is_err() || f.read_to_end(&mut buf).is_err() {
+        return 0;
+    }
+    glidex_hv_client::events::migration_pass(&String::from_utf8_lossy(&buf)).unwrap_or(0)
+}
 
 /// What this node is doing for the migrations it sends, in memory: a
 /// restart forgets it, and the steps carry on from the record.
@@ -307,7 +366,13 @@ impl VmManager {
             tokio::net::UnixListener::bind(&sock).map_err(|e| format!("binding {sock}: {e}"))?;
         let me = self.arc();
         let id = vm.id.clone();
-        let relay = tokio::spawn(async move { me.relay_migration(&id, listener).await });
+        let carried = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counter = carried.clone();
+        let relay = tokio::spawn(async move { me.relay_migration(&id, listener, counter).await });
+        // Only this send's events: the file holds those since its hypervisor
+        // started, which may include an earlier send that failed.
+        let events_from = std::fs::metadata(&paths.ch_events).map_or(0, |m| m.len());
+        let mut progress = ProgressWrites::default();
         let api = paths.api_socket.clone();
         let url = format!("unix:{sock}");
         let downtime = m.downtime_ms;
@@ -332,6 +397,14 @@ impl VmManager {
                 Some(v) => self.source_guest(v).await == Guest::Gone,
                 None => false,
             };
+            let now = crate::metering::now_ms();
+            if progress.may_write(now) || gone {
+                let bytes = carried.load(std::sync::atomic::Ordering::Relaxed);
+                let pass = pass_since(&paths.ch_events, events_from);
+                if progress.due(now, bytes, pass, gone) {
+                    self.send_progress(vm, bytes, pass).await;
+                }
+            }
             if gone {
                 relay.abort();
                 let _ = std::fs::remove_file(&sock);
@@ -355,6 +428,28 @@ impl VmManager {
                 return Err(why.clone());
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Writes a send's progress (§14): what the relay has carried and the
+    /// pass, only forwards, and only while the send may run, so a write
+    /// that comes after the source's next step is nothing. Best-effort: a
+    /// write that fails is logged, and the next carries the count on.
+    async fn send_progress(&self, vm: &Vm, bytes: u64, iteration: u64) {
+        let r = self
+            .source_writes(vm, |m| {
+                if matches!(
+                    m.phase,
+                    MigrationPhase::Copying | MigrationPhase::Cancelling
+                ) && !m.moved()
+                {
+                    m.bytes = m.bytes.max(bytes);
+                    m.iteration = m.iteration.max(iteration);
+                }
+            })
+            .await;
+        if let Err(e) = r {
+            tracing::debug!(vm = %vm.name, "writing a send's progress: {}", e);
         }
     }
 
@@ -398,6 +493,58 @@ mod tests {
             phase,
             ..Default::default()
         }
+    }
+
+    /// §14: a send's progress is written when it changes, at most every
+    /// 2 s, and at the send's end whenever it comes.
+    #[test]
+    fn progress_is_written_when_it_changes_at_most_every_two_seconds() {
+        let mut p = ProgressWrites::default();
+        assert!(p.may_write(0));
+        // Nothing sent yet: nothing to write.
+        assert!(!p.due(1_000, 0, 0, false));
+        assert!(p.due(1_000, 10, 1, false));
+        assert!(!p.may_write(2_999));
+        assert!(!p.due(2_999, 20, 1, false), "too soon");
+        assert!(p.may_write(3_000));
+        assert!(p.due(3_000, 20, 1, false));
+        assert!(!p.due(9_000, 20, 1, false), "unchanged");
+        assert!(p.due(9_000, 20, 2, false), "a new pass");
+        // The end is written at once, if it says anything new.
+        assert!(p.due(9_001, 30, 2, true));
+        assert!(!p.due(9_002, 30, 2, true));
+    }
+
+    /// The pass from the events file, from where this send began: an
+    /// earlier send's events before it, a missing file, or a read inside an
+    /// event say no more than they know.
+    #[test]
+    fn the_pass_is_read_from_this_sends_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ch-events.json");
+        assert_eq!(pass_since(&path, 0), 0);
+        let ev = |event: &str, id: Option<u64>| {
+            let props = id.map(|i| serde_json::json!({ "id": i.to_string() }));
+            let v = serde_json::json!({
+                "timestamp": { "secs": 1, "nanos": 0 },
+                "source": "vm", "event": event, "properties": props,
+            });
+            format!("{}\n\n", serde_json::to_string_pretty(&v).unwrap())
+        };
+        let earlier = ev("booted", None)
+            + &ev("migration-started", None)
+            + &ev("migration-memory-iteration", Some(4));
+        std::fs::write(&path, &earlier).unwrap();
+        assert_eq!(pass_since(&path, 0), 6);
+        let from = earlier.len() as u64;
+        assert_eq!(pass_since(&path, from), 0, "this send hasn't started");
+        let now = earlier.clone()
+            + &ev("migration-started", None)
+            + &ev("migration-memory-iteration", Some(0));
+        std::fs::write(&path, &now).unwrap();
+        assert_eq!(pass_since(&path, from), 2);
+        std::fs::write(&path, &now[..now.len() - 10]).unwrap();
+        assert_eq!(pass_since(&path, from), 1);
     }
 
     /// §4 on the source: delegates first, then the send; the guest gone is

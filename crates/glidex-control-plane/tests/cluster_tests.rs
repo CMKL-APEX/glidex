@@ -4515,7 +4515,7 @@ async fn a_migrations_stream_is_relayed_to_its_target_while_copying() {
     // Not migrating: neither end relays.
     let err = server
         .manager
-        .relay_migration(&id, listen())
+        .relay_migration(&id, listen(), Default::default())
         .await
         .unwrap_err();
     assert!(err.contains("isn't migrating"), "{err}");
@@ -4534,7 +4534,7 @@ async fn a_migrations_stream_is_relayed_to_its_target_while_copying() {
     .await;
     let err = server
         .manager
-        .relay_migration(&id, listen())
+        .relay_migration(&id, listen(), Default::default())
         .await
         .unwrap_err();
     assert!(err.contains("isn't copying"), "{err}");
@@ -4567,9 +4567,15 @@ async fn a_migrations_stream_is_relayed_to_its_target_while_copying() {
         c.shutdown().await.unwrap();
         got
     });
+    let carried = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let relay = {
-        let (m, id, l) = (server.manager.clone(), id.clone(), listen());
-        tokio::spawn(async move { m.relay_migration(&id, l).await })
+        let (m, id, l, c) = (
+            server.manager.clone(),
+            id.clone(),
+            listen(),
+            carried.clone(),
+        );
+        tokio::spawn(async move { m.relay_migration(&id, l, c).await })
     };
     let mut sender = tokio::net::UnixStream::connect(&source_sock).await.unwrap();
     sender.write_all(b"memory pages").await.unwrap();
@@ -4580,6 +4586,9 @@ async fn a_migrations_stream_is_relayed_to_its_target_while_copying() {
     assert_eq!(received.await.unwrap(), b"memory pages");
     let relayed = relay.await.unwrap().unwrap();
     assert_eq!((relayed.to_target, relayed.from_target), (12, 2));
+    // The send's progress (spec/32-live-migration.md §14): what it carried
+    // to the target, counted as it went.
+    assert_eq!(carried.load(std::sync::atomic::Ordering::Relaxed), 12);
     let _ = std::fs::remove_file(&target_sock);
 }
 

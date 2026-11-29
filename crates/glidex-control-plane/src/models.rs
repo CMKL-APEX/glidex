@@ -583,13 +583,19 @@ pub struct Migration {
     pub phase: MigrationPhase,
     pub started_at: u64,
     pub updated_at: u64,
-    /// Memory sent so far.
+    /// Memory sent so far: what the source's relay has carried to the
+    /// target (the guest's memory, with its configuration and device
+    /// state), written by the source at most every 2 s
+    /// (spec/32-live-migration.md §14). Never goes back.
     #[serde(default)]
     pub bytes: u64,
-    /// Which pass over the dirty pages.
+    /// The pass over the guest's memory being sent, from 1, from Cloud
+    /// Hypervisor's events; 0 when it has none (a guest launched before
+    /// glidex asked for them).
     #[serde(default)]
     pub iteration: u64,
-    /// Pages dirtied per second, as Cloud Hypervisor last reported.
+    /// Pages dirtied per second. Cloud Hypervisor v55 doesn't report it
+    /// (only in its debug log), so it stays 0.
     #[serde(default)]
     pub dirty_rate: u64,
     /// Why it failed or is being cancelled.

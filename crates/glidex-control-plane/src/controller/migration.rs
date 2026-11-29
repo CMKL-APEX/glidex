@@ -1,6 +1,8 @@
 //! Live migration (spec/32-live-migration.md): what may move where (§5).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::controller::queue::Key;
 use crate::datastore::record::NodeRow;
@@ -253,17 +255,65 @@ pub struct Relayed {
     pub from_target: u64,
 }
 
+/// A stream that adds what is read from it to `read` as it goes: the
+/// relay's count of what the sending Cloud Hypervisor has sent so far
+/// (spec/32-live-migration.md §14).
+struct Counted<S> {
+    inner: S,
+    read: Arc<AtomicU64>,
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Counted<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let r = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        let n = buf.filled().len().saturating_sub(before);
+        self.read.fetch_add(n as u64, Ordering::Relaxed);
+        r
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Counted<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 impl VmManager {
     /// The source's end of a migration's relay (§6): accept the sending
     /// Cloud Hypervisor's connection on `listener` (bound at the VM's
     /// `migration.sock` before `send-migration`), open the stream to the
     /// migration's target over the peer connection, and copy both ways
     /// until either side closes. The bytes are Cloud Hypervisor's; the
-    /// relay doesn't read them.
+    /// relay doesn't read them, but adds those it carries to the target to
+    /// `sent` as they go: the send's progress (§14).
     pub async fn relay_migration(
         &self,
         vm_id: &str,
         listener: tokio::net::UnixListener,
+        sent: Arc<AtomicU64>,
     ) -> Result<Relayed, String> {
         let vm = self.get_vm(vm_id).await.map_err(|e| e.to_string())?;
         let me = self.local_node_id();
@@ -288,10 +338,14 @@ impl VmManager {
             .and_then(|n| n.status.advertise)
             .ok_or_else(|| format!("node {} has no address", m.target))?;
         let target = crate::cluster::net::Target::node(m.target.clone(), addr);
-        let (mut hv, _) = listener
+        let (hv, _) = listener
             .accept()
             .await
             .map_err(|e| format!("the sending hypervisor: {e}"))?;
+        let mut hv = Counted {
+            inner: hv,
+            read: sent,
+        };
         let mut up = cluster
             .client
             .upgrade(target, &stream_path(vm_id))
@@ -434,7 +488,7 @@ pub fn target_may_write(cur: &Migration, new: &Migration) -> Result<(), String> 
 }
 
 /// What the source may write to the record (decision 13): the delegates,
-/// progress, `sent` with `Switching`, `Cancelling` before the guest moves,
+/// progress while it sends (only forwards), `sent` with `Switching`, `Cancelling` before the guest moves,
 /// `Failed` after a cancel, and its own release. `None` on both sides: no
 /// migration, nothing to check.
 pub fn source_may_write(cur: Option<&Migration>, new: Option<&Migration>) -> Result<(), String> {
@@ -470,6 +524,16 @@ pub fn source_may_write(cur: Option<&Migration>, new: Option<&Migration>) -> Res
             "the source may not move the migration from {:?} to {:?}",
             cur.phase, new.phase
         ));
+    }
+    // The send's progress (§14): while it may run, and never going back.
+    let progress = |m: &Migration| (m.bytes, m.iteration, m.dirty_rate);
+    if progress(cur) != progress(new) {
+        if !matches!(cur.phase, Copying | Cancelling) || cur.moved() {
+            return Err("the source reports a send's progress only while it sends".into());
+        }
+        if new.bytes < cur.bytes || new.iteration < cur.iteration {
+            return Err("a send's progress doesn't go back".into());
+        }
     }
     if cur.delegates != new.delegates && !(cur.delegates.is_empty() && cur.phase == Preparing) {
         return Err("the source names the delegates once, while preparing".into());
@@ -1300,6 +1364,56 @@ mod tests {
         let mut sent_cancel = sent.clone();
         sent_cancel.phase = MigrationPhase::Cancelling;
         assert!(target_may_write(&sent, &sent_cancel).is_err());
+    }
+
+    /// §14: the source writes a send's progress while it may send, only
+    /// forwards, and with its `sent`; the target never does.
+    #[test]
+    fn a_sends_progress_is_the_sources_and_goes_forwards() {
+        let copying = record("node-b", MigrationPhase::Copying);
+        let mut on = copying.clone();
+        on.bytes = 3 << 30;
+        on.iteration = 2;
+        assert_eq!(source_may_write(Some(&copying), Some(&on)), Ok(()));
+        let mut more = on.clone();
+        more.bytes += 1 << 20;
+        assert_eq!(source_may_write(Some(&on), Some(&more)), Ok(()));
+        // The last count with the guest gone, in the write of `sent`.
+        let mut sent = more.clone();
+        sent.bytes += 1 << 20;
+        sent.iteration = 3;
+        sent.sent = true;
+        sent.phase = MigrationPhase::Switching;
+        assert_eq!(source_may_write(Some(&more), Some(&sent)), Ok(()));
+        // While cancelling, the send may still be reporting.
+        let mut cancelling = on.clone();
+        cancelling.phase = MigrationPhase::Cancelling;
+        let mut still = cancelling.clone();
+        still.bytes += 1;
+        assert_eq!(source_may_write(Some(&cancelling), Some(&still)), Ok(()));
+
+        // Never back, and not before the copy or after the guest moved.
+        let mut back = on.clone();
+        back.bytes -= 1;
+        assert!(source_may_write(Some(&on), Some(&back)).is_err());
+        let mut pass_back = on.clone();
+        pass_back.iteration = 1;
+        assert!(source_may_write(Some(&on), Some(&pass_back)).is_err());
+        let prep = record("node-b", MigrationPhase::Preparing);
+        let mut early = prep.clone();
+        early.bytes = 1;
+        assert!(source_may_write(Some(&prep), Some(&early)).is_err());
+        let mut late = sent.clone();
+        late.bytes += 1;
+        assert!(source_may_write(Some(&sent), Some(&late)).is_err());
+
+        // The target writes none of it, in any phase.
+        for (cur, new) in [(&copying, &on), (&on, &more), (&cancelling, &still)] {
+            assert!(target_may_write(cur, new).is_err(), "{new:?}");
+        }
+        let mut rate = copying.clone();
+        rate.dirty_rate = 100;
+        assert!(target_may_write(&copying, &rate).is_err());
     }
 
     /// Decision 13: the source writes only its own steps, and never starts

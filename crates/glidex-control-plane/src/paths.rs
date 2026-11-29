@@ -100,6 +100,9 @@ pub struct VmPaths {
     /// Hypervisor sends to it. A name of its own, so the two ends' files
     /// never meet.
     pub migration_send_socket: String,
+    /// Cloud Hypervisor's event monitor: a send's passes
+    /// (spec/32-live-migration.md §14).
+    pub ch_events: PathBuf,
 }
 
 impl VmPaths {
@@ -122,6 +125,7 @@ pub fn vm_paths(vm_id: &str) -> VmPaths {
         shim_socket: p(glidex_vm_shim::SHIM_SOCKET),
         migration_socket: p("migration.sock"),
         migration_send_socket: p("migration-send.sock"),
+        ch_events: dir.join(crate::hypervisor::cloud_hypervisor::EVENTS_FILE),
         dir,
     }
 }
