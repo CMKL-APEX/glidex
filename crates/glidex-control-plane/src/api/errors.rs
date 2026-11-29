@@ -231,10 +231,15 @@ pub fn error_to_response(error: VmManagerError) -> (StatusCode, Json<ApiError>) 
             StatusCode::CONFLICT,
             Json(ApiError::new("conflict", error.to_string())),
         ),
-        VmManagerError::Migrating(_) => (
-            StatusCode::CONFLICT,
-            Json(ApiError::new("migrating", error.to_string())),
-        ),
+        // spec/34-operations.md D7, D22: the operation the VM is busy with,
+        // over REST and RPC alike (RPC sends `details` as ErrorDetails).
+        VmManagerError::Migrating { operation, .. } => {
+            let mut e = ApiError::new("migrating", error.to_string());
+            if let Some(op) = operation {
+                e = e.with_details(serde_json::json!({ "operation": op }));
+            }
+            (StatusCode::CONFLICT, Json(e))
+        }
         VmManagerError::NotMigrating(_) => (
             StatusCode::CONFLICT,
             Json(ApiError::new("not_migrating", error.to_string())),
@@ -274,6 +279,26 @@ pub fn error_to_response(error: VmManagerError) -> (StatusCode, Json<ApiError>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// spec/34-operations.md D22: `migrating` keeps its code and adds the
+    /// operation, when the migration has one.
+    #[test]
+    fn migrating_names_the_operation_when_there_is_one() {
+        let (s, Json(e)) = error_to_response(VmManagerError::Migrating {
+            vm: "web".into(),
+            operation: Some("op-1".into()),
+        });
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert_eq!(e.error, "migrating");
+        assert_eq!(e.details, serde_json::json!({ "operation": "op-1" }));
+        assert!(e.message.contains("operation op-1"), "{}", e.message);
+        let (s, Json(e)) = error_to_response(VmManagerError::Migrating {
+            vm: "web".into(),
+            operation: None,
+        });
+        assert_eq!((s, e.error.as_str()), (StatusCode::CONFLICT, "migrating"));
+        assert!(e.details.is_null(), "{:?}", e.details);
+    }
 
     #[test]
     fn a_rest_error_is_a_glidex_api_v1_error() {

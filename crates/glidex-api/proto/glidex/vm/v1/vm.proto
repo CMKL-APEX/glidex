@@ -745,6 +745,9 @@ message CancelMigrationRequest {
 }
 message CancelMigrationResponse {
   Vm vm = 1;
+  // The `migrate` operation the cancel went through, asked to stop
+  // (spec/34-operations.md D21); unset for a migration without one.
+  glidex.operation.v1.Operation operation = 2;
 }
 
 message StopVmRequest {

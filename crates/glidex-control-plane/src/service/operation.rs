@@ -332,29 +332,6 @@ pub fn begin(
     m.operations().begin(&op).map_err(store_err)
 }
 
-/// `e`, a `409` of an action refused because `target` is busy (`migrating`,
-/// D20), with the running operation there, if any, as `details.operation`
-/// (D7).
-pub fn with_running(
-    m: &crate::state::VmManager,
-    target: &str,
-    mut e: ServiceError,
-) -> ServiceError {
-    if e.status != StatusCode::CONFLICT || !m.operations_supported() {
-        return e;
-    }
-    if let Ok(Some(op)) = m.operations().running_on(target) {
-        e.details = match e.details {
-            serde_json::Value::Object(mut o) => {
-                o.insert("operation".into(), serde_json::json!(op.meta.id));
-                serde_json::Value::Object(o)
-            }
-            _ => serde_json::json!({ "operation": op.meta.id }),
-        };
-    }
-    e
-}
-
 /// The answer of an action that conflicts with `op`, running on its target
 /// (D7): `409` with `details.operation`.
 pub fn conflict(op: &Op) -> ServiceError {

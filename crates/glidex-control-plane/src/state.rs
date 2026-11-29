@@ -78,8 +78,13 @@ pub enum VmManagerError {
     },
     /// The VM is migrating: it can't be stopped, moved or deleted until
     /// the migration ends or is cancelled (spec/32-live-migration.md,
-    /// decision 16).
-    Migrating(String),
+    /// decision 16). `operation`: the `migrate` operation that follows it,
+    /// if it has one (spec/34-operations.md D7, D22), which the API answers
+    /// as `details.operation`. Made with [`VmManagerError::migrating`].
+    Migrating {
+        vm: String,
+        operation: Option<String>,
+    },
     /// A cancel for a VM with no migration in progress.
     NotMigrating(String),
 }
@@ -149,13 +154,38 @@ impl std::fmt::Display for VmManagerError {
                 )
             }
             VmManagerError::Deleting(name) => write!(f, "VM {} is being deleted", name),
-            VmManagerError::Migrating(name) => {
-                write!(f, "VM {name} is migrating; cancel the migration first")
-            }
+            VmManagerError::Migrating {
+                vm,
+                operation: Some(op),
+            } => write!(
+                f,
+                "VM {vm} is migrating (operation {op}); cancel the migration first"
+            ),
+            VmManagerError::Migrating {
+                vm,
+                operation: None,
+            } => write!(f, "VM {vm} is migrating; cancel the migration first"),
             VmManagerError::NotMigrating(name) => write!(f, "VM {name} isn't migrating"),
             VmManagerError::PreconditionFailed { expected, actual } => {
                 write!(f, "resource version is {}, not {}", actual, expected)
             }
+        }
+    }
+}
+
+impl VmManagerError {
+    /// `409 migrating` for `vm`, whose migration is in progress, with the
+    /// operation that follows it (the VM's `status.operation`, else its
+    /// record's): none for a migration from before operations (D23).
+    pub fn migrating(vm: &Vm) -> Self {
+        VmManagerError::Migrating {
+            vm: vm.name.clone(),
+            operation: vm.status.operation.clone().or_else(|| {
+                vm.status
+                    .migration
+                    .as_ref()
+                    .and_then(|m| m.operation.clone())
+            }),
         }
     }
 }
@@ -2275,7 +2305,7 @@ impl VmManager {
             return Err(VmManagerError::Deleting(vm.name.clone()));
         }
         if vm.status.migrating().is_some() {
-            return Err(VmManagerError::Migrating(vm.name.clone()));
+            return Err(VmManagerError::migrating(vm));
         }
         if let Some(expected) = if_match
             && expected != vm.resource_version
@@ -4207,7 +4237,7 @@ impl VmManager {
                 return Ok(false);
             }
             if cur.status.migrating().is_some() {
-                return Err(VmManagerError::Migrating(cur.name.clone()));
+                return Err(VmManagerError::migrating(&cur));
             }
             for id in cur
                 .config()

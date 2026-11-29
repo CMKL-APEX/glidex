@@ -522,18 +522,20 @@ impl VmManager {
                     operation: Some((op, false)),
                 }));
             }
-            return Err(VmManagerError::Migrating(vm.name.clone()));
+            return Err(VmManagerError::migrating(vm));
         }
         if ops_on
-            && self
+            && let Some(op) = self
                 .operations()
                 .running_on(&crate::operations::vm_target(&vm.id))
                 .map_err(ops_err)?
-                .is_some()
         {
             // Its migration has ended, and its operation is about to (its
             // step follows the record): one operation per VM.
-            return Err(VmManagerError::Migrating(vm.name.clone()));
+            return Err(VmManagerError::Migrating {
+                vm: vm.name.clone(),
+                operation: Some(op.meta.id),
+            });
         }
         Ok(None)
     }
@@ -774,11 +776,72 @@ impl VmManager {
         self.commit_migration(&mut vms, vm, crate::tenancy::now())
     }
 
-    /// `POST /vms/{id}/migrate/cancel` (§4), on the leader. Once the guest
-    /// has moved, or while already cancelling, the record is left as it is:
-    /// the migration finishes (decision 14).
-    pub async fn cancel_migration(&self, vm_id: &str, actor: &str) -> Result<Vm, VmManagerError> {
-        self.cancel_migration_of(vm_id, actor, None).await
+    /// `POST /vms/{id}/migrate/cancel` and `CancelMigration` (§4), on the
+    /// leader. Once the guest has moved, or while already cancelling, the
+    /// record is left as it is: the migration finishes (decision 14).
+    ///
+    /// A migration followed by a running operation is cancelled through it
+    /// (spec/34-operations.md D21): its `spec.cancel` is written as `actor`,
+    /// as `CancelOperation` writes it, so its runner asks the migration to
+    /// cancel and audits that step. The migration's cancel is asked here
+    /// too, of that operation's migration and as whoever asked the
+    /// operation first (as its runner asks it), so the VM answered shows
+    /// `Cancelling` as before. Both asks are idempotent, and the record,
+    /// so the operation, ends the same either way. The operation is
+    /// answered with the VM. A migration without one (D23, or below the
+    /// feature level) is cancelled as before.
+    pub async fn cancel_migration(
+        &self,
+        vm_id: &str,
+        actor: &str,
+    ) -> Result<(Vm, Option<Op>), VmManagerError> {
+        if !self.store.database().can_write() {
+            return Err(crate::state::invalid(
+                "only the cluster's leader cancels a migration",
+            ));
+        }
+        let Some(op) = self.migration_operation(vm_id).await? else {
+            let vm = self.cancel_migration_of(vm_id, actor, None).await?;
+            return Ok((vm, None));
+        };
+        let op = self
+            .operations()
+            .cancel(&op.meta.id, actor, glidex_ops::now_ms())
+            .map_err(ops_err)?
+            .unwrap_or(op);
+        let by = op
+            .spec
+            .cancel
+            .as_ref()
+            .map_or(actor, |c| c.by.as_str())
+            .to_string();
+        let vm = self
+            .cancel_migration_of(vm_id, &by, Some(&op.meta.id))
+            .await?;
+        Ok((vm, Some(op)))
+    }
+
+    /// The running operation that follows VM `vm_id`'s migration in
+    /// progress, if operations are on and it has one.
+    async fn migration_operation(&self, vm_id: &str) -> Result<Option<Op>, VmManagerError> {
+        if !self.operations_supported() {
+            return Ok(None);
+        }
+        let id = {
+            let vms = self.vms.read().await;
+            let vm = vms
+                .get(vm_id)
+                .ok_or_else(|| VmManagerError::VmNotFound(vm_id.to_string()))?;
+            match vm.status.migrating().and_then(|m| m.operation.clone()) {
+                Some(id) => id,
+                None => return Ok(None),
+            }
+        };
+        Ok(self
+            .operations()
+            .get(&id)
+            .map_err(ops_err)?
+            .filter(|o| o.running()))
     }
 
     /// [`VmManager::cancel_migration`], only of the migration that
