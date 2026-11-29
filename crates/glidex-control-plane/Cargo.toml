@@ -61,6 +61,8 @@ glidex-authd = { workspace = true }
 glidex-tls = { workspace = true }
 glidex-trust = { workspace = true }
 glidex-raftstore = { workspace = true }
+# Long operations' records (spec/34-operations.md D11), shared with hyperstor.
+glidex-ops = { workspace = true }
 # Core authentication, shared with hyperstor (spec/11-security.md §5, §7).
 glidex-auth = { workspace = true }
 # RPC API next to REST (spec/18-grpc.md); pinned with glidex-api's connectrpc.
@@ -93,7 +95,14 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 x509-parser = { version = "0.18", features = ["verify"] }
 time = "0.3"
 
+[features]
+# Kinds of long operation that exist only for tests (spec/34-operations.md
+# D16): never in a release build. The crate's own tests turn it on through
+# the dev-dependency on itself below.
+test-kinds = []
+
 [dev-dependencies]
+glidex-control-plane = { path = ".", features = ["test-kinds"] }
 # The console WebSocket's tests (the browser's console).
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 glidex-api = { path = "../glidex-api", features = ["client"] }

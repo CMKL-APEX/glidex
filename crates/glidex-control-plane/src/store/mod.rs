@@ -607,12 +607,14 @@ impl VmStore {
 const AUDIT_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("audit");
 
 /// An audit line for a write the control plane made on its own (the VM
-/// controller's `spec.power = Stopped`, spec/12-reconciliation.md §6.2).
+/// controller's `spec.power = Stopped`, spec/12-reconciliation.md §6.2; a
+/// long operation's steps and end, spec/34-operations.md D9). `project` is
+/// none for what is the cluster's own.
 pub fn audit_system(
     db: &Db,
     actor: &str,
     action: &str,
-    project: &str,
+    project: Option<&str>,
     target: &str,
     details: serde_json::Value,
 ) {
@@ -623,7 +625,7 @@ pub fn audit_system(
         principal: serde_json::json!({ "system": actor }),
         source: "-".into(),
         action: action.into(),
-        project: Some(project.into()),
+        project: project.map(Into::into),
         target: Some(target.into()),
         result: "ok".into(),
         error_code: None,

@@ -487,7 +487,7 @@ impl VmManager {
             &self.store.database(),
             "vm-controller",
             "stopVm",
-            &project,
+            Some(&project),
             &target,
             serde_json::json!({ "cause": actor, "reason": reason, "message": message }),
         );
