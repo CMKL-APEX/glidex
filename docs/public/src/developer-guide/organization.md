@@ -34,7 +34,7 @@ Every crate is in `crates/` and listed in the workspace
 |---|---|---|---|---|
 | `glidex-control-plane` | lib + bin | The server: REST and RPC API, auth and Cedar authorization, the store, controllers, hypervisor drivers, scheduler, clustering, metering. | See [below](#glidex-control-plane) | Run as a service; its tests |
 | `gxctl` | bin | The CLI: VMs, networks, storage, directory, tenancy and clusters over the control plane's RPC API, as an interactive shell or one command at a time. Published to crates.io. | `main.rs`, `client.rs`, one file per area | The user, on a host or any other machine |
-| `glidex-api` | lib | The RPC API: protos, generated messages, services and clients, and the operation table. | `build.rs`, `proto/` | Control plane (server), `gxctl` (client); the UI through generated TypeScript |
+| `glidex-api` | lib | The RPC API: protos, generated messages, services and clients, and the RPC table. | `build.rs`, `proto/` | Control plane (server), `gxctl` (client); the UI through generated TypeScript |
 | `glidex-vm-shim` | lib + bin | Per-VM supervisor: parent of the hypervisor, owner of its console (PTY, console socket, log) and exit record. The library half holds the file formats (`launch.json`, `instance.json`) and the `shim.sock` client. | `supervisor.rs`, `proxy.rs` (console), `replay.rs`, `launch.rs`, `state.rs`, `client.rs` | Started by the control plane, one per VM |
 | `glidex-hv-client` | lib | Blocking clients for Cloud Hypervisor's HTTP API and QEMU's QMP, and KVM's CPUID with the migration fit check. | `ch.rs`, `qmp.rs`, `stats.rs`, `cpuid.rs` | Shim and control plane |
 | `glidex-ovs` | lib | Everything Glidex does to the host network: OVS install, bridges, uplinks, NAT, VM ports, VFIO and SR-IOV, meters, the metadata endpoint's datapath. Depends on no other Glidex crate. | `bridge.rs`, `uplink.rs`, `nat.rs`, `vm_port.rs`, `vfio.rs`, `sriov.rs`, `metadata.rs`, `install.rs` | `glidex-netd`, `glidex-ovn`, `glidex-metad`, `glidex-install`, control plane |
@@ -117,7 +117,7 @@ G-D3).
 
 ```text
 crates/glidex-api/
-├── build.rs        protox → checks → operations.rs, fields.rs → connectrpc-build
+├── build.rs        protox → checks → rpcs.rs, fields.rs → connectrpc-build
 ├── buf.yaml        buf lint (STANDARD) and breaking (FILE) rules
 ├── buf.gen.yaml    TypeScript for the UI → ../glidex-ui/ui/src/gen
 ├── proto/glidex/<area>/v1/<area>.proto
@@ -127,7 +127,7 @@ crates/glidex-api/
 ├── proto/glidex/api/v1/options.proto   (glidex.api.v1.op), (glidex.api.v1.secret)
 ├── proto/glidex/api/v1/errors.proto, types.proto
 ├── proto/google/rpc/error_details.proto   vendored ErrorInfo
-└── src/lib.rs      generated modules, OPERATIONS, operation(), unknown_field()
+└── src/lib.rs      generated modules, RPCS, rpc(), unknown_field()
 ```
 
 What
@@ -143,7 +143,7 @@ does on every `cargo build`, with no `protoc` or `buf` needed:
      so REST stays `snake_case`;
    - no response message reaches a field marked
      `[(glidex.api.v1.secret) = true]`.
-3. Writes `operations.rs` (`glidex_api::OPERATIONS`: procedure, service,
+3. Writes `rpcs.rs` (`glidex_api::RPCS`: procedure, service,
    method, Cedar action, kind, REST twin, streaming) and `fields.rs`
    (every message's JSON field names, which the server uses to refuse
    unknown fields).

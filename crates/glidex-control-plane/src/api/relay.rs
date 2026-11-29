@@ -266,12 +266,12 @@ pub async fn remote_host(State(app): State<AppState>, req: Request, next: Next) 
     let Some(RemoteHost(node)) = req.extensions().get::<RemoteHost>().cloned() else {
         return next.run(req).await;
     };
-    // A REST route's action, or an RPC's from the operation table.
+    // A REST route's action, or an RPC's from the RPC table.
     let action = req
         .extensions()
         .get::<RouteAction>()
         .map(|a| a.0)
-        .or_else(|| glidex_api::operation(req.uri().path()).map(|o| o.action));
+        .or_else(|| glidex_api::rpc(req.uri().path()).map(|o| o.action));
     let Some(action) = action else {
         return next.run(req).await;
     };
@@ -350,7 +350,7 @@ async fn run_on_host(
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| parts.uri.path().to_string());
     let mut headers = copy_headers(&parts.headers, &["content-type", "accept", "x-request-id"]);
-    if glidex_api::operation(parts.uri.path()).is_some() {
+    if glidex_api::rpc(parts.uri.path()).is_some() {
         headers.extend(copy_headers(
             &parts.headers,
             super::gate::RPC_REQUEST_HEADERS,

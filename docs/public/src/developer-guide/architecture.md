@@ -148,8 +148,8 @@ axum router (`api::router` in
    ▼
  ┌─────────────────────────────┬──────────────────────────────────┐
  │ REST route (api/*.rs)       │ RPC (api/rpc/*.rs, connectrpc)   │
- │ per-route Cedar action,     │ operation from glidex_api::      │
- │ audit_layer, remote_host    │ OPERATIONS, per-listener rules,  │
+ │ per-route Cedar action,     │ its entry in glidex_api::RPCS,   │
+ │ audit_layer, remote_host    │ per-listener rules,              │
  │ decode JSON → proto message │ audit; gRPC, gRPC-Web, Connect   │
  └──────────────┬──────────────┴──────────────┬───────────────────┘
                 └──────────────┬──────────────┘
@@ -165,7 +165,7 @@ axum router (`api::router` in
 | Listeners | [`serve.rs`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-control-plane/src/serve.rs), [`glidex-tls`](https://github.com/CMKL-APEX/glidex-commons/tree/main/crates/glidex-tls) | TCP is HTTPS unless TLS is off, which only loopback listeners allow. The Unix sockets tag each request with the peer's uid from `SO_PEERCRED` |
 | Authentication | `authenticate` in `api/mod.rs`, [`auth/`](https://github.com/CMKL-APEX/glidex/tree/main/crates/glidex-control-plane/src/auth) | Every request gets a `Principal`. Credentials accepted depend on the listener: cookies only through `glidex-ui`, peer uid only on `api.sock` |
 | Authorization | [`authz.rs`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-control-plane/src/authz.rs) (Glidex's `Model` over the engine in [`glidex-auth`](https://github.com/CMKL-APEX/glidex-commons/blob/main/crates/glidex-auth/src/cedar.rs)), policies in [`crates/glidex-control-plane/policies/`](https://github.com/CMKL-APEX/glidex/tree/main/crates/glidex-control-plane/policies) | Cedar. The policy set is the shipped base policies and role templates, one template link per role assignment, and enabled site policies, validated against the schema and swapped atomically. A decision allows only if Cedar allows and no policy errored |
-| Operation table | [`glidex-api`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-api/src/lib.rs) | Each RPC in `proto/` carries a `glidex.api.v1.op` option: its Cedar action, `READ` or `WRITE`, and its REST twin. `build.rs` turns them into `OPERATIONS`. Tests check that every RPC and REST route maps to a Cedar action in the schema and that twins agree |
+| RPC table | [`glidex-api`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-api/src/lib.rs) | Each RPC in `proto/` carries a `glidex.api.v1.op` option: its Cedar action, `READ` or `WRITE`, and its REST twin. `build.rs` turns them into `RPCS`. Tests check that every RPC and REST route maps to a Cedar action in the schema and that twins agree |
 | Service layer | [`service/`](https://github.com/CMKL-APEX/glidex/tree/main/crates/glidex-control-plane/src/service) | One transport-neutral function per operation makes every decision. REST handlers in `api/` and RPC adapters in `api/rpc/` only decode, call it and encode, so the two transports can't drift |
 | Audit | `audit_layer` / `write_audit` in `api/mod.rs`; RPCs in `api/rpc/mod.rs` | Every write, every denied request and reads a handler marks, into the `audit` table. Logins are audited by their handlers |
 | Cluster gate | [`api/gate.rs`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-control-plane/src/api/gate.rs) | See below |
@@ -716,7 +716,7 @@ process.
 2. **Listener and authentication.** `serve.rs` tags the request with its
    listener and peer; `api::authenticate` resolves the principal (the
    session cookie, the peer uid, or a token).
-3. **Cluster gate.** `CreateVm` is a `WRITE` in the operation table, so
+3. **Cluster gate.** `CreateVm` is a `WRITE` in the RPC table, so
    on a follower `gate::cluster_gate` forwards it to the leader over
    `:8842` with the principal attached. The leader runs the rest.
 4. **RPC adapter.** `api/rpc/mod.rs` finds the operation (action

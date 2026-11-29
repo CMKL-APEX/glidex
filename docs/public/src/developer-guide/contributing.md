@@ -420,10 +420,10 @@ The option says three things:
 - `rest`: the REST twin, exactly as registered in the route table, or
   empty for an RPC-only operation.
 
-### 3. Build: the operation table
+### 3. Build: the RPC table
 
 `cargo build -p glidex-api` regenerates the messages, the `DiskService`
-trait and client, and `glidex_api::OPERATIONS`, which now has an entry
+trait and client, and `glidex_api::RPCS`, which now has an entry
 for `/glidex.storage.v1.DiskService/MoveDisk`. The build fails here if
 the option is missing or malformed, or a `json_name` is wrong.
 
