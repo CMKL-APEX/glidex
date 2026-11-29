@@ -1,9 +1,12 @@
 //! `/operations`: REST twins of `glidex.operation.v1.OperationService` (the
-//! logic is in `service::operation`, spec/34-operations.md D8).
+//! logic is in `service::operation`, spec/34-operations.md D8), and
+//! `/system/operations` (D13).
 
 use super::{ApiErr, Caller, Proto, err};
+use crate::authz::{Ent, EntitySet};
 use crate::service::operation as svc;
 use axum::{
+    Json,
     extract::{Path, Query},
     http::StatusCode,
     response::IntoResponse,
@@ -81,4 +84,12 @@ pub async fn cancel(c: Caller, Path(id): Path<String>) -> Result<impl IntoRespon
         ..Default::default()
     };
     Ok(Proto(StatusCode::OK, svc::cancel_operation(&c, req)?))
+}
+
+/// `GET /system/operations` (spec/34-operations.md D13): how operations go,
+/// by kind, and the running ones that need a look. `readSystemStatus`, as
+/// `/system/reconcile`. REST only, as that one.
+pub async fn system(c: Caller) -> Result<impl IntoResponse, ApiErr> {
+    c.require(Ent::Host, EntitySet::new())?;
+    Ok(Json(svc::summary(c.manager())?))
 }

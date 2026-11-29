@@ -14,10 +14,13 @@
 //! server has [`OPERATIONS_FEATURE_LEVEL`] (D15): a member of the release
 //! before can't read a write set naming the table or the runner's origin.
 //!
+//! How they go, for those who watch the cluster, is [`summary`] (D13).
+//!
 //! OP1 has no real kinds. The `sleep` kind, which only steps and waits,
 //! exists when the `test-kinds` feature is on (D16), for tests.
 
 pub mod runner;
+pub mod summary;
 
 use crate::authz::{Ent, EntitySet};
 use crate::store::{Db, Glidex, Origin, StoreError, TableId};

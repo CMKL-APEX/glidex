@@ -644,6 +644,13 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
         "readSystemStatus",
         get(vms::system_reconcile),
     )
+    // The cluster's operations, not the host's: never sent to another node.
+    .add(
+        "GET",
+        "/system/operations",
+        "readSystemStatus",
+        get(operations::system),
+    )
     // ---- cluster (spec/14-clustering.md §5)
     .add("POST", "/cluster/init", "initCluster", post(cluster::init))
     .add("POST", "/cluster/join", "joinCluster", post(cluster::join))

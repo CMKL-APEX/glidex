@@ -328,7 +328,8 @@ namespace Glidex {
     appliesTo { principal: [User, Token], resource: [Project], context: Ctx };
 
   // ---- host --------------------------------------------------------------
-  // readSystemStatus: GET /system/reconcile (spec/12-reconciliation.md §12.5).
+  // readSystemStatus: GET /system/reconcile (spec/12-reconciliation.md §12.5)
+  // and GET /system/operations (spec/34-operations.md D13).
   action readOvsStatus, listBridges, listUplinks, listPciDevices, listPciPools, readHostTopology, readSystemStatus in ["host.read", "host-scoped"]
     appliesTo { principal: [User, Token], resource: [Host], context: Ctx };
   action createNetwork, createBridge, ensureUplink in ["host.network", "host-scoped"]

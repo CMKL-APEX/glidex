@@ -1,7 +1,8 @@
 //! Long operations through the real router (spec/34-operations.md D8, D17,
 //! D18), with authentication on: `GET /operations`, `GET /operations/{id}`
 //! (`?wait`), `POST /operations/{id}/cancel` and `OperationService` over
-//! Connect, with the test kind (D16) and the leader's runner.
+//! Connect, with the test kind (D16) and the leader's runner; and how they
+//! are watched (D13): `GET /system/operations`.
 
 mod common;
 
@@ -14,7 +15,7 @@ use glidex_control_plane::api::{self, App, AppState};
 use glidex_control_plane::auth::{AuthService, store::TokenKind};
 use glidex_control_plane::authz::Ent;
 use glidex_control_plane::config::Config;
-use glidex_control_plane::operations::{Scope, Work};
+use glidex_control_plane::operations::{Scope, State, Work};
 use glidex_control_plane::store::TableId;
 use http_body_util::BodyExt;
 use redb::ReadableTable as _;
@@ -431,4 +432,83 @@ async fn the_rpcs_list_get_and_watch_an_operation_to_its_end() {
         .await;
     assert_eq!((st, ops_of(&v).len()), (StatusCode::OK, 0), "{v}");
     runner.abort();
+}
+
+/// Three test-kind operations: one retried 3 times, one ended, one fresh.
+/// Their ids, in that order.
+fn three_operations(h: &H) -> (String, String, String) {
+    let sleep = |steps| Work::Sleep {
+        ms: 60_000,
+        steps,
+        fail: 0,
+    };
+    let retrying = h.start(sleep(3));
+    let ended = h.start(sleep(4));
+    let fresh = h.start(sleep(5));
+    let ops = h.app.manager.operations();
+    let now = glidex_ops::now_ms();
+    ops.update(&retrying, |o| {
+        for _ in 0..3 {
+            o.retry("step 1 failed", now);
+        }
+    })
+    .unwrap();
+    ops.update(&ended, |o| {
+        o.finish(State::Done, "done", now);
+    })
+    .unwrap();
+    (retrying, ended, fresh)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn system_operations_counts_by_kind_and_lists_the_ones_that_need_a_look() {
+    let h = harness();
+    let admin = h.admin("ada");
+    let at = h.token(&admin);
+    let bob = h.user("bob");
+    let bt = h.token(&bob);
+
+    // None yet.
+    let (st, v) = h.rest("GET", "/system/operations", &at).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({ "enabled": true, "kinds": {}, "slow": [] }));
+    // It takes `readSystemStatus`.
+    let (st, v) = h.rest("GET", "/system/operations", &bt).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+
+    let (retrying, _, fresh) = three_operations(&h);
+    let (st, v) = h.rest("GET", "/system/operations", &at).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["enabled"], true);
+    let k = &v["kinds"]["sleep"];
+    assert_eq!(k["running"], 2, "{v}");
+    assert_eq!(
+        k["ended_last_hour"],
+        json!({ "done": 1, "failed": 0, "cancelled": 0 }),
+        "{v}"
+    );
+    assert!(k["oldest_running_secs"].is_u64(), "{v}");
+    let slow = v["slow"].as_array().unwrap();
+    assert_eq!(slow.len(), 1, "{v}");
+    let s = &slow[0];
+    assert_eq!(s["id"], retrying.as_str());
+    assert_eq!(
+        (
+            s["kind"].as_str(),
+            s["target"].as_str(),
+            s["reason"].as_str()
+        ),
+        (Some("sleep"), Some("cluster"), Some("retrying")),
+        "{s}"
+    );
+    assert_eq!(
+        (s["attempts"].as_u64(), s["last_error"].as_str()),
+        (Some(3), Some("step 1 failed")),
+        "{s}"
+    );
+    assert!(s["age_secs"].is_u64(), "{s}");
+    assert!(!v.to_string().contains(&fresh), "{v}");
+    // Still refused with operations to show.
+    let (st, _) = h.rest("GET", "/system/operations", &bt).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
 }

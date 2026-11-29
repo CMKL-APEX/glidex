@@ -343,3 +343,16 @@ pub fn conflict(op: &Op) -> ServiceError {
     e.details = serde_json::json!({ "operation": op.meta.id });
     e
 }
+
+/// How operations go now (D13): what `GET /system/operations` answers, and
+/// what `cluster status` takes its slow operations from. Empty, and not
+/// enabled, until every server has the operations table (D15). The caller
+/// has checked Cedar.
+pub fn summary(m: &crate::state::VmManager) -> ServiceResult<crate::operations::summary::Summary> {
+    use crate::operations::summary;
+    if !m.operations_supported() {
+        return Ok(summary::disabled());
+    }
+    let ops = m.operations().list().map_err(store_err)?;
+    Ok(summary::summarize(&ops, glidex_ops::now_ms()))
+}
