@@ -14,6 +14,7 @@ mod directory;
 mod host;
 mod login;
 mod network;
+mod operation;
 mod storage;
 mod system;
 mod tenancy;
@@ -78,6 +79,7 @@ pub(crate) fn routes(app: &AppState) -> Router<AppState> {
     let connect = host::register(app, connect);
     let connect = cluster::register(app, connect);
     let connect = watch::register(app, connect);
+    let connect = operation::register(app, connect);
     let (connect, _health) = connectrpc_health::install_static(connect, glidex_api::services());
     let svc = ConnectRpcService::new(connect)
         .with_limits(

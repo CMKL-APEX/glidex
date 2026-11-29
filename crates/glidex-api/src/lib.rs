@@ -155,6 +155,7 @@ mod tests {
                 "glidex.network.v1.NetworkService",
                 "glidex.network.v1.NetworkShareService",
                 "glidex.network.v1.RouterService",
+                "glidex.operation.v1.OperationService",
                 "glidex.storage.v1.CredentialService",
                 "glidex.storage.v1.ImageService",
                 "glidex.storage.v1.DiskService",
@@ -166,6 +167,19 @@ mod tests {
                 "glidex.watch.v1.WatchService"
             ]
         );
+        // Long operations (spec/34-operations.md D17): authenticated, each
+        // checked per operation; Cancel is a write.
+        let c = rpc("/glidex.operation.v1.OperationService/CancelOperation").unwrap();
+        assert_eq!(
+            (c.action, c.kind, c.rest),
+            (
+                "authenticated",
+                Kind::Write,
+                Some(("POST", "/operations/{id}/cancel"))
+            )
+        );
+        let w = rpc("/glidex.operation.v1.OperationService/WatchOperation").unwrap();
+        assert!(w.streaming && w.kind == Kind::Read && w.rest.is_none());
         let w = rpc("/glidex.tenancy.v1.TenantService/CreateTenant").unwrap();
         assert_eq!(
             (w.action, w.kind, w.rest),

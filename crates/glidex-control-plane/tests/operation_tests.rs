@@ -1,0 +1,425 @@
+//! Long operations through the real router (spec/34-operations.md D8, D17,
+//! D18), with authentication on: `GET /operations`, `GET /operations/{id}`
+//! (`?wait`), `POST /operations/{id}/cancel` and `OperationService` over
+//! Connect, with the test kind (D16) and the leader's runner.
+
+mod common;
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use glidex_control_plane::api::{self, App, AppState};
+use glidex_control_plane::auth::{AuthService, store::TokenKind};
+use glidex_control_plane::authz::Ent;
+use glidex_control_plane::config::Config;
+use glidex_control_plane::operations::{Scope, Work};
+use glidex_control_plane::store::TableId;
+use http_body_util::BodyExt;
+use redb::ReadableTable as _;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://localhost:5173";
+const SVC: &str = "/glidex.operation.v1.OperationService";
+
+struct H {
+    router: Router,
+    app: AppState,
+    _dir: TempDir,
+}
+
+fn harness() -> H {
+    let dir = TempDir::new().unwrap();
+    // SAFETY: test-only; every test sets it the same way before reading it.
+    unsafe { std::env::set_var("GLIDEX_RUN_DIR", dir.path().join("run")) };
+    let manager = common::with_db_path(dir.path().join("t.db")).unwrap();
+    let mut cfg = Config::default();
+    cfg.authz.policy_files_dir = dir.path().join("policies");
+    cfg.auth.allowed_origins = vec![ORIGIN.into()];
+    let auth = AuthService::new(manager.database(), cfg).unwrap();
+    let app = Arc::new(App { manager, auth });
+    H {
+        router: api::router(app.clone()),
+        app,
+        _dir: dir,
+    }
+}
+
+impl H {
+    fn user(&self, name: &str) -> String {
+        self.app
+            .auth
+            .store
+            .user_for_identity("pam", name, name, None, true)
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    fn admin(&self, name: &str) -> String {
+        let id = self.user(name);
+        self.app
+            .auth
+            .add_link(
+                "role.system-admin",
+                Ent::User(id.clone()),
+                Ent::Cluster,
+                "test",
+            )
+            .unwrap();
+        self.app
+            .auth
+            .make_administrator(&Ent::User(id.clone()), "test")
+            .unwrap();
+        id
+    }
+
+    fn token(&self, user: &str) -> String {
+        self.app
+            .auth
+            .create_token(
+                "t",
+                TokenKind::Personal { owner: user.into() },
+                user,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .0
+    }
+
+    /// A fresh browser session, for the step-up a cluster action takes.
+    fn session(&self, user: &str) -> String {
+        let u = self.app.auth.store.user(user).unwrap().unwrap();
+        let (cookie, csrf) = self
+            .app
+            .auth
+            .create_session(&u, glidex_control_plane::auth::Method::Pam)
+            .unwrap();
+        format!("session:{cookie}|{csrf}")
+    }
+
+    fn request(&self, method: &str, path: &str, who: &str) -> axum::http::request::Builder {
+        let b = Request::builder().method(method).uri(path);
+        match who.strip_prefix("session:").and_then(|s| s.split_once('|')) {
+            Some((cookie, csrf)) => b
+                .header(
+                    header::COOKIE,
+                    format!("{}={}", glidex_control_plane::auth::SESSION_COOKIE, cookie),
+                )
+                .header(glidex_control_plane::auth::CSRF_HEADER, csrf)
+                .header(header::ORIGIN, ORIGIN),
+            None => b.header(header::AUTHORIZATION, format!("Bearer {who}")),
+        }
+    }
+
+    async fn rest(&self, method: &str, path: &str, who: &str) -> (StatusCode, Value) {
+        let req = self.request(method, path, who).body(Body::empty()).unwrap();
+        let resp = self.router.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// A unary RPC over Connect with JSON.
+    async fn rpc(&self, method: &str, body: Value, who: &str) -> (StatusCode, Value) {
+        let req = self
+            .request("POST", &format!("{SVC}/{method}"), who)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = self.router.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// A test-kind operation, started as a kind's start path would.
+    fn start(&self, work: Work) -> String {
+        let (op, new) = glidex_control_plane::service::operation::begin(
+            &self.app.manager,
+            work,
+            "cluster".into(),
+            Scope::default(),
+            None,
+            "api:starter".into(),
+        )
+        .unwrap();
+        assert!(new);
+        op.meta.id
+    }
+
+    /// The audit entries (oldest first).
+    fn audit(&self) -> Vec<Value> {
+        let db = self.app.manager.database();
+        let txn = db.begin_read().unwrap();
+        let t = txn.open_table(TableId::Audit.definition()).unwrap();
+        t.iter()
+            .unwrap()
+            .map(|r| serde_json::from_slice(r.unwrap().1.value()).unwrap())
+            .collect()
+    }
+}
+
+fn ops_of(v: &Value) -> Vec<Value> {
+    v["operations"].as_array().cloned().unwrap_or_default()
+}
+
+/// A proto3 JSON 64-bit integer: a string, or absent at 0.
+fn num(v: &Value) -> u64 {
+    match v {
+        Value::Null => 0,
+        Value::String(s) => s.parse().unwrap(),
+        _ => v.as_u64().unwrap(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn operations_are_seen_with_their_target_and_cancelled_under_their_kinds_action() {
+    let h = harness();
+    let admin = h.admin("ada");
+    let at = h.token(&admin);
+    let bob = h.user("bob");
+    let bt = h.token(&bob);
+    let id = h.start(Work::Sleep {
+        ms: 60_000,
+        steps: 3,
+        fail: 0,
+    });
+
+    // Reading the target (`readCluster`) sees it.
+    let (st, v) = h.rest("GET", "/operations", &at).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let ops = ops_of(&v);
+    assert_eq!(ops.len(), 1, "{v}");
+    let o = &ops[0];
+    assert_eq!(o["id"], id.as_str());
+    assert_eq!(
+        (
+            o["kind"].as_str(),
+            o["target"].as_str(),
+            o["state"].as_str()
+        ),
+        (
+            Some("sleep"),
+            Some("cluster"),
+            Some("OPERATION_STATE_RUNNING")
+        )
+    );
+    assert_eq!(o["created_by"], "api:starter");
+    assert!(
+        num(&o["started_unix"]) > 0 && num(&o["deadline_unix"]) > 0,
+        "{o}"
+    );
+    let (st, v) = h.rest("GET", &format!("/operations/{id}"), &at).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["operation"]["id"], id.as_str());
+
+    // Filters.
+    for (q, n) in [
+        ("kind=sleep", 1),
+        ("kind=migrate", 0),
+        ("target=cluster", 1),
+        ("target=vm%20x", 0),
+        ("state=running", 1),
+        ("state=done", 0),
+    ] {
+        let (st, v) = h.rest("GET", &format!("/operations?{q}"), &at).await;
+        assert_eq!((st, ops_of(&v).len()), (StatusCode::OK, n), "{q}: {v}");
+    }
+    let (st, _) = h.rest("GET", "/operations?state=asleep", &at).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Without read on the target: none listed, not found, can't cancel.
+    let (st, v) = h.rest("GET", "/operations", &bt).await;
+    assert_eq!((st, ops_of(&v).len()), (StatusCode::OK, 0), "{v}");
+    let (st, v) = h.rest("GET", &format!("/operations/{id}"), &bt).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("not_found"))
+    );
+    let (st, _) = h
+        .rest("POST", &format!("/operations/{id}/cancel"), &bt)
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, v) = h.rpc("GetOperation", json!({ "id": id }), &bt).await;
+    assert_eq!(
+        (st, v["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("not_found")),
+        "{v}"
+    );
+    let (st, _) = h.rest("GET", "/operations/0000000000000000", &at).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // A cancel takes the kind's start action (a cluster administrator's,
+    // with a recent login) and is audited under it, as the one who asked.
+    let s = h.session(&admin);
+    let (st, v) = h
+        .rest("POST", &format!("/operations/{id}/cancel"), &s)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let o = &v["operation"];
+    assert_eq!(
+        o["state"], "OPERATION_STATE_RUNNING",
+        "the runner ends it: {o}"
+    );
+    assert_eq!(o["cancel_requested_by"], format!("api:{admin}"));
+    let audit = h.audit();
+    let cancel = audit
+        .iter()
+        .find(|e| e["details"]["operation"] == id.as_str() && e["details"]["http"].is_string())
+        .unwrap_or_else(|| panic!("no audit of the cancel: {audit:?}"));
+    assert_eq!(cancel["action"], "snapshotCluster", "{cancel}");
+    assert_eq!(cancel["result"], "ok", "{cancel}");
+    assert_eq!(cancel["target"], "cluster", "{cancel}");
+    assert!(cancel["principal"].to_string().contains(&admin), "{cancel}");
+    // Bob's tries were audited as denied reads... and not as cancels.
+    assert!(
+        !audit
+            .iter()
+            .any(|e| e["action"] == "snapshotCluster" && e["result"] != "ok"),
+        "{audit:?}"
+    );
+
+    // The runner ends it cancelled; `?wait` answers when it has.
+    let runner = tokio::spawn(glidex_control_plane::operations::runner::run(
+        h.app.manager.clone(),
+    ));
+    let (st, v) = h
+        .rest("GET", &format!("/operations/{id}?wait=20"), &at)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let o = &v["operation"];
+    assert_eq!(o["state"], "OPERATION_STATE_CANCELLED", "{o}");
+    assert_eq!(o["message"], "cancelled; stopped after step 0 of 3", "{o}");
+    assert!(num(&o["finished_unix"]) > 0);
+    // Its end is audited as the runner's (D18), with who started it.
+    let audit = h.audit();
+    let end = audit
+        .iter()
+        .find(|e| e["details"]["operation"] == id.as_str() && e["details"]["step"] == "end")
+        .unwrap_or_else(|| panic!("no audit of the end: {audit:?}"));
+    assert_eq!(end["principal"], json!({ "system": "sleep" }), "{end}");
+    assert_eq!(end["action"], "snapshotCluster", "{end}");
+    assert_eq!(end["details"]["state"], "cancelled", "{end}");
+    assert_eq!(end["details"]["started_by"], "api:starter", "{end}");
+    assert_eq!(
+        end["details"]["cancelled_by"],
+        format!("api:{admin}"),
+        "{end}"
+    );
+    // A cancel of one that has ended answers it as it is.
+    let (st, v) = h
+        .rest("POST", &format!("/operations/{id}/cancel"), &s)
+        .await;
+    assert_eq!(
+        (st, v["operation"]["state"].as_str()),
+        (StatusCode::OK, Some("OPERATION_STATE_CANCELLED"))
+    );
+    runner.abort();
+}
+
+/// The next message of a Connect server stream; `None` at its end.
+async fn next_frame(body: &mut Body, buf: &mut Vec<u8>) -> Option<Value> {
+    loop {
+        if buf.len() >= 5 {
+            let len = u32::from_be_bytes([buf[1], buf[2], buf[3], buf[4]]) as usize;
+            if buf.len() >= 5 + len {
+                let flags = buf[0];
+                let msg: Value = serde_json::from_slice(&buf[5..5 + len]).unwrap();
+                buf.drain(..5 + len);
+                return (flags & 0x02 == 0).then_some(msg);
+            }
+        }
+        let frame = tokio::time::timeout(Duration::from_secs(20), body.frame())
+            .await
+            .expect("a frame within 20 s")?
+            .unwrap();
+        if let Ok(data) = frame.into_data() {
+            buf.extend_from_slice(&data);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rpcs_list_get_and_watch_an_operation_to_its_end() {
+    let h = harness();
+    let admin = h.admin("ada");
+    let at = h.token(&admin);
+    let runner = tokio::spawn(glidex_control_plane::operations::runner::run(
+        h.app.manager.clone(),
+    ));
+    let id = h.start(Work::Sleep {
+        ms: 300,
+        steps: 4,
+        fail: 1,
+    });
+
+    let (st, v) = h
+        .rpc("ListOperations", json!({ "kind": "sleep" }), &at)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(ops_of(&v)[0]["id"], id.as_str(), "{v}");
+
+    // The stream: the operation now, then each change, until it ends.
+    let msg = json!({ "id": id }).to_string();
+    let mut req = vec![0u8];
+    req.extend_from_slice(&(msg.len() as u32).to_be_bytes());
+    req.extend_from_slice(msg.as_bytes());
+    let resp = h
+        .router
+        .clone()
+        .oneshot(
+            h.request("POST", &format!("{SVC}/WatchOperation"), &at)
+                .header(header::CONTENT_TYPE, "application/connect+json")
+                .body(Body::from(req))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut body = resp.into_body();
+    let mut buf = Vec::new();
+    let mut seen = Vec::new();
+    while let Some(m) = next_frame(&mut body, &mut buf).await {
+        seen.push(m["operation"].clone());
+    }
+    let last = seen.last().unwrap();
+    assert_eq!(last["state"], "OPERATION_STATE_DONE", "{seen:?}");
+    assert_eq!((num(&last["done"]), num(&last["total"])), (4, 4), "{last}");
+    assert_eq!(last["unit"], "steps");
+    // The failed first try was retried (D4).
+    assert_eq!(last["attempts"], 1, "{last}");
+    assert_eq!(last["last_error"], "step 1 failed", "{last}");
+    let done: Vec<u64> = seen.iter().map(|o| num(&o["done"])).collect();
+    assert!(done.windows(2).all(|w| w[0] <= w[1]), "{done:?}");
+    assert!(done.len() >= 3, "{seen:?}");
+
+    let (st, v) = h.rpc("GetOperation", json!({ "id": id }), &at).await;
+    assert_eq!(
+        (st, v["operation"]["state"].as_str()),
+        (StatusCode::OK, Some("OPERATION_STATE_DONE")),
+        "{v}"
+    );
+    let (st, v) = h
+        .rpc(
+            "ListOperations",
+            json!({ "state": "OPERATION_STATE_RUNNING" }),
+            &at,
+        )
+        .await;
+    assert_eq!((st, ops_of(&v).len()), (StatusCode::OK, 0), "{v}");
+    runner.abort();
+}

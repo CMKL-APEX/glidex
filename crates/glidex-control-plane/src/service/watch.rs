@@ -326,8 +326,25 @@ fn diff(old: &View, new: &View) -> Vec<Event> {
     out
 }
 
-/// Releases a watcher slot when the stream ends.
-struct Slot;
+/// One of the host's open streams, released when the stream ends (with an
+/// operation's, `service::operation`).
+pub(crate) struct Slot;
+
+impl Slot {
+    /// A slot, unless `MAX_WATCHERS` streams are open.
+    pub(crate) fn take() -> ServiceResult<Slot> {
+        if WATCHERS.fetch_add(1, Ordering::SeqCst) >= MAX_WATCHERS {
+            WATCHERS.fetch_sub(1, Ordering::SeqCst);
+            return Err(err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "too_many_watchers",
+                "too many open watch streams; poll instead",
+            ));
+        }
+        Ok(Slot)
+    }
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
         WATCHERS.fetch_sub(1, Ordering::SeqCst);
@@ -347,15 +364,7 @@ pub async fn open(
         Some(p) => Some(c.target_project(Some(p))?),
         None => None,
     };
-    if WATCHERS.fetch_add(1, Ordering::SeqCst) >= MAX_WATCHERS {
-        WATCHERS.fetch_sub(1, Ordering::SeqCst);
-        return Err(err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too_many_watchers",
-            "too many open watch streams; poll instead",
-        ));
-    }
-    let slot = Slot;
+    let slot = Slot::take()?;
     let first = snapshot(&c, &kinds, only.as_deref()).await?;
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Event>(256);
@@ -470,15 +479,7 @@ pub async fn open_events(
     kind: Kind,
     id: String,
 ) -> ServiceResult<tokio::sync::mpsc::Receiver<ObjectEvent>> {
-    if WATCHERS.fetch_add(1, Ordering::SeqCst) >= MAX_WATCHERS {
-        WATCHERS.fetch_sub(1, Ordering::SeqCst);
-        return Err(err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too_many_watchers",
-            "too many open watch streams; poll instead",
-        ));
-    }
-    let slot = Slot;
+    let slot = Slot::take()?;
     let first = object_events(&call, kind, &id).await?;
     let (tx, rx) = tokio::sync::mpsc::channel::<ObjectEvent>(256);
     let mut bell = call.manager().changed.subscribe();
