@@ -322,7 +322,8 @@ check also refuses a VM with dedicated CPUs or a NUMA policy.
 
 While a VM migrates, `gxctl get <vm>` and `GET /vms/{id}` show its
 `migration`: the target and the phase. Stopping, pausing, changing,
-placing or deleting the VM answers `409 migrating` until it ends.
+placing or deleting the VM answers `409 migrating` until it ends, with
+the migration's operation (below) in `details.operation`.
 `gxctl migrate <vm> --cancel` cancels it while the guest is still on its
 node; once the guest has moved, the migration finishes.
 
@@ -334,7 +335,7 @@ runs, and the answer to `POST /vms/{id}/migrate` carries it:
 ```console
 $ gxctl op list --kind migrate --state running
 $ gxctl op watch <id>     # its phase, and the memory sent against the VM's
-$ gxctl op cancel <id>    # as `migrate <vm> --cancel`
+$ gxctl op cancel <id>    # as `migrate <vm> --cancel`, which cancels through it
 ```
 
 The operation ends `done` when the VM has moved, `failed` with the

@@ -116,6 +116,8 @@ Branch on `error`, never on `message`. Common codes:
 | 409 | `cannot_delete_self`, `last_admin`, `last_identity` | Deleting yourself, the last holder of `system-admin` or `directory-admin`, or a user's last sign-in method (or one that would leave a single passkey as the only one) |
 | 409 | `too_many_passkeys` | The user already has 10 passkeys |
 | 409 | `node_departed` | A per-host role on a node that has left the cluster |
+| 409 | `migrating` | The VM is live-migrating: it can't be stopped, paused, changed, placed, started on another node, deleted or migrated elsewhere until the migration ends or is cancelled. `details.operation` is the id of the `migrate` [operation](#long-operations) that follows it (absent for a migration started before long operations) |
+| 409 | `not_migrating` | A migration cancel for a VM with no migration in progress |
 | 409 | `managed_by_connector` | The user or team is managed by a SCIM connector or a directory sync: change it at the IdP (see [Users an IdP manages](../operator-guide/access-control.md#users-an-idp-manages)) |
 | 409 | `not_provisioned` | A SCIM token for a connector that isn't `provisioning: scim` |
 | 409 | `not_pulled`, `no_source`, `sync_running` | A directory sync of a connector that isn't `provisioning: pull`, of a kind Glidex can't pull from (only Google Workspace), or whose run is already going |
@@ -323,11 +325,11 @@ The RPC twin of each operation is in [RPC API](rpc.md#services).
 | `POST` | `/scheduler/preview` | Where a VM would be placed, node by node; a node is refused when a requested PCI device, or another device in its IOMMU group, is used by a VM there. Takes the VM's hugepage, NUMA, CPU, `devices` and `gpus` settings; each node's fit has `page_kib`, `hugepages_mib_taken` / `_capacity`, `numa_node`, `cpus`, `numa_aligned`, `pool_devices` and, for `NUMA_POLICY_ALIGNED` over several NUMA nodes, `numa` (each node's share) |
 | `GET` | `/vms/{id}` | Get a VM. While it live-migrates, and after a migration that failed, `migration` says `{target, phase, started_at, updated_at, downtime_ms, reason, operation}`; `operation` is the id of the [long operation](#long-operations) running on the VM, if any (a migration's) |
 | `PATCH` | `/vms/{id}` | Change a VM's spec (`?wait=`, `If-Match`); `name` renames it, in any state (free in its project, else `409`; a root disk the VM made for itself is renamed with it; the guest's hostname follows at its next start); also `kernel`, `kernel_from_disk`, `hugepage_size`, `numa_policy`, `cpu_policy`, `devices`, `service_account`, `min_vcpus`, `max_vcpus` and `cpu_weight`. A change to `mem_size_mib` or `data_disks` of a running VM applies at its next start |
-| `DELETE` | `/vms/{id}` | Delete a VM and its own root disk (`?keep_disk=true`, `?wait=`). `409 migrating` while it live-migrates, as for `stop`, `place`, `start`, `pause` and `PATCH` |
+| `DELETE` | `/vms/{id}` | Delete a VM and its own root disk (`?keep_disk=true`, `?wait=`). `409 migrating` while it live-migrates, as for `stop`, `place`, `start`, `pause` and `PATCH`, with the migration's operation in `details.operation` |
 | `POST` | `/vms/{id}/start` | Start, or resume a paused VM (`?wait=`). With `?node=N`, start a stopped VM on node `N`, placing it there first as `/place` does (needs `placeVm`) |
 | `POST` | `/vms/{id}/place` | Place a stopped or lost VM again: on `node` (`{node}`, optional), or where the scheduler finds room; answers `{vm}`. See [Placing a stopped or lost VM again](../operator-guide/datastores.md#placing-a-stopped-or-lost-vm-again) |
 | `POST` | `/vms/{id}/migrate` | `{check: true, node?}`: whether a running VM can live-migrate, moving nothing; answers `{vm, check: {reasons, targets: [{node, name, reasons}]}}`, empty `reasons` where it can. Without `check`: `{node?, downtime_ms?}` starts a live migration and answers `{vm, operation}`: the VM with its `migration`, and the `migrate` [operation](#long-operations) that follows it (absent while some server runs a release without long operations). The same start again (to the same node, or with none) answers the migration in progress and its operation; `409 migrating` for one to another node, with the operation in `details.operation`, or for a migration started before long operations; `400` with the check's reasons when it can't. Needs `migrateVm` |
-| `POST` | `/vms/{id}/migrate/cancel` | Cancel a live migration before the guest has moved: `migration.phase` becomes `MIGRATION_PHASE_CANCELLING`, then `MIGRATION_PHASE_FAILED` with the reason. After the guest has moved, the VM is returned unchanged and the migration finishes. `409 not_migrating` with no migration in progress. Needs `migrateVm` |
+| `POST` | `/vms/{id}/migrate/cancel` | Cancel a live migration before the guest has moved: `migration.phase` becomes `MIGRATION_PHASE_CANCELLING`, then `MIGRATION_PHASE_FAILED` with the reason. After the guest has moved, the VM is returned unchanged and the migration finishes. Answers `{vm, operation}`: a migration with a `migrate` [operation](#long-operations) is cancelled through it, as `POST /operations/{id}/cancel` does (the operation is answered, its cancel asked by you), and the request's audit entry names it in `details.operation`; one started before long operations has none, and is cancelled as before. Asking again changes nothing. `409 not_migrating` with no migration in progress. Needs `migrateVm` |
 | `POST` | `/vms/{id}/stop` | Stop; `?graceful_timeout_secs=N` presses the power button first and waits up to `N` s (`?wait=`) |
 | `POST` | `/vms/{id}/pause` | Pause (`?wait=`) |
 | `GET` | `/vms/{id}/events` | The VM's last events |
@@ -834,8 +836,13 @@ Kinds:
 A `migrate` operation follows the VM's `migration` and ends with it:
 `…_DONE` when the VM has moved, `…_FAILED` with the migration's reason,
 `…_CANCELLED` when it failed after a cancel was asked (through the
-operation or `POST /vms/{id}/migrate/cancel`). It has no deadline of its
-own: the migration's time limits end it.
+operation or `POST /vms/{id}/migrate/cancel`, which cancels through the
+operation). It has no deadline of its own: the migration's time limits
+end it. While it runs, an action the migration refuses answers `409
+migrating` with the operation's id in `details.operation`. Its cancel is
+audited as the user who asked, under `migrateVm`; the migration's cancel
+it then asks, and its end, as `system:migration`, with the operation id
+and who started it.
 
 In a cluster where some servers still run a release without long
 operations, there are none: lists are empty, and starting one is `503
