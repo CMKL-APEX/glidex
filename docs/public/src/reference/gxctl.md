@@ -379,7 +379,11 @@ See [Clusters](../operator-guide/clusters.md).
 
 An action that outlives its request (a migration, a disk move) is a long
 operation, found by id ([REST](../api/rest.md#long-operations)). You see
-the operations whose target you can read.
+the operations whose target you can read. A live migration is one, of
+kind `migrate` on target `vm:<id>`: its id is the VM's `operation` while
+it runs, `op watch` shows its phase and the memory sent, and `op cancel`
+cancels it as `migrate <vm> --cancel` does (after the guest has moved it
+finishes, and the operation ends done).
 
 | Command | Effect |
 |---|---|
@@ -392,7 +396,7 @@ the operations whose target you can read.
 operations need a look:
 
 ```text
-  ! SLOW OPERATIONS 2 (0123456789abcdef migrate vm 7f…: retrying, 4 tries; 89abcdef01234567 migrate vm 2c…: near deadline) — gxctl op get <id>
+  ! SLOW OPERATIONS 2 (0123456789abcdef migrate vm:7f…: retrying, 4 tries; 89abcdef01234567 migrate vm:2c…: near deadline) — gxctl op get <id>
 ```
 
 `retrying` is an operation 3 tries or more of which have failed;
