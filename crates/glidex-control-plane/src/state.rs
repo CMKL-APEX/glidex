@@ -2094,12 +2094,12 @@ impl VmManager {
         Ok(())
     }
 
-    /// The nodes of the cluster; a standalone host has one, `local`.
     /// Long operations (spec/34-operations.md).
     pub fn operations(&self) -> &Arc<crate::operations::Operations> {
         &self.operations
     }
 
+    /// The nodes of the cluster; a standalone host has one, `local`.
     pub fn nodes(&self) -> &crate::node::NodeStore {
         &self.nodes
     }
