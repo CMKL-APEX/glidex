@@ -310,7 +310,7 @@ impl ApiClient {
 }
 
 /// `1.5 GiB`-style sizes (binary units).
-fn format_bytes(n: u64) -> String {
+pub(crate) fn format_bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = n as f64;
     let mut u = 0;

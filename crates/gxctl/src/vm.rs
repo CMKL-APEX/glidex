@@ -536,10 +536,12 @@ pub async fn migrate(client: &ApiClient, args: &[&str]) {
                 ..Default::default()
             })
             .await
-            .map(|r| r.into_owned().vm.as_option().cloned());
-        let vm = match r {
-            Ok(Some(vm)) => vm,
-            Ok(None) => return,
+            .map(|r| r.into_owned());
+        let (vm, operation) = match r {
+            Ok(r) => match r.vm.as_option() {
+                Some(vm) => (vm.clone(), r.operation.as_option().map(|o| o.id.clone())),
+                None => return,
+            },
             Err(e) => return err(e),
         };
         let to = vm
@@ -547,9 +549,22 @@ pub async fn migrate(client: &ApiClient, args: &[&str]) {
             .as_option()
             .map(|m| m.target.clone())
             .unwrap_or_default();
-        println!("{} {} to {}", "Migrating:".green(), vm.name, to);
+        match &operation {
+            Some(op) => println!(
+                "{} {} to {} (operation {op})",
+                "Migrating:".green(),
+                vm.name,
+                to
+            ),
+            None => println!("{} {} to {}", "Migrating:".green(), vm.name, to),
+        }
         if wait_secs(args).is_some() {
-            follow_migration(client, &vm_id).await;
+            match operation {
+                // Through its operation (spec/34-operations.md D20).
+                Some(op) => follow_migration_operation(client, &vm_id, &vm.name, &op).await,
+                // One started without (D23), or an older server's.
+                None => follow_migration(client, &vm_id).await,
+            }
         }
         return;
     }
@@ -604,6 +619,54 @@ async fn follow_migration(client: &ApiClient, vm_id: &str) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
+}
+
+/// Follows a migration through its `migrate` operation
+/// (`WatchOperation`), printing each change of its phase and progress, to
+/// its end: done prints where the VM runs; failed or cancelled fail the
+/// command, as `op watch` does.
+async fn follow_migration_operation(client: &ApiClient, vm_id: &str, name: &str, op: &str) {
+    let Some(o) = crate::op::follow(client, op, migration_operation_line).await else {
+        return;
+    };
+    match crate::op::state(&o).as_str() {
+        "done" => {
+            let node = match client.get_vm(vm_id).await {
+                Ok(vm) => vm.node_name.or(vm.node).unwrap_or_else(|| "?".into()),
+                Err(_) => "?".into(),
+            };
+            println!("{} {} runs on {}", "Migrated:".green(), name, node);
+        }
+        "cancelled" => {
+            println!(
+                "{} the migration of {}: {}",
+                "Cancelled:".yellow(),
+                name,
+                o.message
+            );
+            crate::tenancy::set_failed();
+        }
+        _ => err(format!("the migration of {} failed: {}", name, o.message)),
+    }
+}
+
+/// A `migrate` operation's line while it runs: its message (the phase,
+/// the target and the pass), and the memory sent of the VM's
+/// (spec/34-operations.md O8) once there is any.
+fn migration_operation_line(o: &glidex_api::proto::glidex::operation::v1::Operation) -> String {
+    let mut l = if o.message.is_empty() {
+        o.phase.clone()
+    } else {
+        o.message.clone()
+    };
+    if o.unit == "bytes" && o.done > 0 && o.total > 0 {
+        l.push_str(&format!(
+            " ({} of {})",
+            crate::format_bytes(o.done),
+            crate::format_bytes(o.total)
+        ));
+    }
+    format!("  {l}")
 }
 
 /// A VM's migration in one line: where to, its phase, and why it failed.
@@ -2468,6 +2531,32 @@ mod tests {
             cancel_line(&vm, Some("op-1")),
             "Not cancelled: web: the guest has already moved, so the migration finishes (operation op-1)"
         );
+    }
+
+    /// `migrate --wait` through the operation: the message, and the memory
+    /// sent of the VM's once there is any.
+    #[test]
+    fn a_migrate_operations_line_shows_the_memory_sent() {
+        use glidex_api::proto::glidex::operation::v1::Operation;
+        let mut o = Operation {
+            kind: "migrate".into(),
+            phase: "preparing".into(),
+            unit: "bytes".into(),
+            total: 4 << 30,
+            message: "preparing node node-b".into(),
+            ..Default::default()
+        };
+        assert_eq!(migration_operation_line(&o), "  preparing node node-b");
+        o.phase = "copying".into();
+        o.done = 1_288_490_189;
+        o.message = "copying to node node-b, pass 2".into();
+        assert_eq!(
+            migration_operation_line(&o),
+            "  copying to node node-b, pass 2 (1.2 GiB of 4.0 GiB)"
+        );
+        o.message.clear();
+        o.total = 0;
+        assert_eq!(migration_operation_line(&o), "  copying");
     }
 
     #[test]

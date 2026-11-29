@@ -497,6 +497,21 @@ pub(crate) fn check_mmio64_here(config: &VmConfig) -> Result<(), HypervisorError
     }
 }
 
+/// Cloud Hypervisor's event monitor, beside its API socket in the VM's
+/// directory: a live migration's source reads its send's passes from it
+/// (spec/32-live-migration.md §14). Cloud Hypervisor truncates it when it
+/// starts.
+pub const EVENTS_FILE: &str = "ch-events.json";
+
+/// `--event-monitor path=<the API socket's directory>/ch-events.json`.
+fn event_monitor_args(api_socket: &str) -> [String; 2] {
+    let path = Path::new(api_socket).with_file_name(EVENTS_FILE);
+    [
+        "--event-monitor".into(),
+        format!("path={}", q(&path.to_string_lossy())),
+    ]
+}
+
 pub struct CloudHypervisorDriver;
 
 impl CloudHypervisorDriver {
@@ -525,11 +540,14 @@ impl CloudHypervisorDriver {
 }
 
 fn receive_argv(bin: &str, api_socket: &str) -> Vec<String> {
-    vec![
+    let mut a = vec![
         bin.to_string(),
         "--api-socket".into(),
         format!("path={}", q(api_socket)),
-    ]
+    ];
+    // The guest it receives may be sent on from here later.
+    a.extend(event_monitor_args(api_socket));
+    a
 }
 
 impl HypervisorDriver for CloudHypervisorDriver {
@@ -551,6 +569,7 @@ impl HypervisorDriver for CloudHypervisorDriver {
         check_mmio64_here(config)?;
         let mut argv = vec![bin.to_string_lossy().into_owned()];
         argv.extend(args(config, api_socket));
+        argv.extend(event_monitor_args(api_socket));
         core_scheduling_off(Path::new("/sys/kernel/sched_ext"), &mut argv);
         Ok(LaunchArgs {
             argv,
@@ -589,9 +608,10 @@ impl HypervisorDriver for CloudHypervisorDriver {
 
 #[cfg(test)]
 mod tests {
-    /// A migration's target starts with no VM: only its API socket.
+    /// A migration's target starts with no VM: only its API socket, and
+    /// its event monitor beside it, for a later send from there.
     #[test]
-    fn a_receiving_vmm_has_only_its_api_socket() {
+    fn a_receiving_vmm_has_only_its_api_socket_and_events() {
         assert_eq!(
             super::receive_argv(
                 "/usr/local/bin/cloud-hypervisor",
@@ -600,8 +620,14 @@ mod tests {
             [
                 "/usr/local/bin/cloud-hypervisor",
                 "--api-socket",
-                "path=/run/glidex/vms/v/api.sock"
+                "path=/run/glidex/vms/v/api.sock",
+                "--event-monitor",
+                "path=/run/glidex/vms/v/ch-events.json"
             ]
+        );
+        assert_eq!(
+            super::event_monitor_args("/run/glidex/vms/a,b/api.sock")[1],
+            "path=\"/run/glidex/vms/a,b/ch-events.json\""
         );
     }
 

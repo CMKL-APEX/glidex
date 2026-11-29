@@ -1000,8 +1000,11 @@ export type VmMigration = Message<"glidex.vm.v1.VmMigration"> & {
   downtimeMs: number;
 
   /**
-   * Memory sent so far, the pass over the dirty pages, and the pages
-   * dirtied per second.
+   * Memory sent so far: what the source's relay has carried to the
+   * target, the guest's memory with its configuration and device state
+   * (spec/32-live-migration.md §14). The pass over the guest's memory, from
+   * 1, as Cloud Hypervisor's events name it; 0 when they don't. The pages
+   * dirtied per second: Cloud Hypervisor v55 doesn't report it, so 0.
    *
    * @generated from field: uint64 bytes = 6;
    */
@@ -1071,8 +1074,11 @@ export type VmMigrationJson = {
   downtime_ms?: number;
 
   /**
-   * Memory sent so far, the pass over the dirty pages, and the pages
-   * dirtied per second.
+   * Memory sent so far: what the source's relay has carried to the
+   * target, the guest's memory with its configuration and device state
+   * (spec/32-live-migration.md §14). The pass over the guest's memory, from
+   * 1, as Cloud Hypervisor's events name it; 0 when they don't. The pages
+   * dirtied per second: Cloud Hypervisor v55 doesn't report it, so 0.
    *
    * @generated from field: uint64 bytes = 6;
    */
