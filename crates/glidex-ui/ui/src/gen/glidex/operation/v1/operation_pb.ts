@@ -41,7 +41,7 @@ export type Operation = Message<"glidex.operation.v1.Operation"> & {
   kind: string;
 
   /**
-   * What it acts on, as `vm 7f…` or `cluster`.
+   * What it acts on, as `vm:7f…` or `cluster`.
    *
    * @generated from field: string target = 3;
    */
@@ -174,7 +174,7 @@ export type OperationJson = {
   kind?: string;
 
   /**
-   * What it acts on, as `vm 7f…` or `cluster`.
+   * What it acts on, as `vm:7f…` or `cluster`.
    *
    * @generated from field: string target = 3;
    */

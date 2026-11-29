@@ -62,7 +62,7 @@ message Operation {
   string id = 1;
   // `migrate`, `move-disk`, `import-image`, …
   string kind = 2;
-  // What it acts on, as `vm 7f…` or `cluster`.
+  // What it acts on, as `vm:7f…` or `cluster`.
   string target = 3;
   OperationState state = 4;
   // Progress: `done` of `total`, in `unit`.

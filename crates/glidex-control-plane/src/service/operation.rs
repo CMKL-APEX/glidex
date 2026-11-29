@@ -102,7 +102,7 @@ pub fn op_pb(o: &Op) -> pb::Operation {
 
 /// Whether the caller may see `op`: read on its target (D17).
 fn visible(call: &Call, op: &Op) -> bool {
-    let (action, ent, es) = op.spec.work.read_on();
+    let (action, ent, es) = op.spec.work.read_on(&op.meta.scope);
     call.allowed(action, ent, es)
 }
 
@@ -118,7 +118,7 @@ fn find(call: &Call, id: &str) -> ServiceResult<Op> {
         .get(id)
         .map_err(store_err)?
         .ok_or_else(|| not_found(id))?;
-    let (action, ent, es) = op.spec.work.read_on();
+    let (action, ent, es) = op.spec.work.read_on(&op.meta.scope);
     call.require_readable(action, ent, es, &format!("operation {id}"))?;
     Ok(op)
 }
@@ -252,7 +252,7 @@ pub fn cancel_operation(
     }
     call.detail("operation", serde_json::json!(op.meta.id));
     call.detail("operation_kind", serde_json::json!(op.spec.work.kind()));
-    let (ent, es) = op.spec.work.target_entity();
+    let (ent, es) = op.spec.work.target_entity(&op.meta.scope);
     call.require_action(action, ent, es, &[])?;
     let op = call
         .manager()
@@ -277,6 +277,15 @@ pub fn start(
     deadline: Option<Duration>,
 ) -> ServiceResult<(Op, bool)> {
     let (op, new) = begin(call.manager(), work, target, scope, deadline, call.actor())?;
+    started(call, &op, new);
+    Ok((op, new))
+}
+
+/// Puts the start of `op` in the request's audit entry (D18): its target,
+/// project and id, and whether it was running already (`new` false, D6).
+/// For a start that records the operation with its target itself (a
+/// migration's, D20).
+pub fn started(call: &Call, op: &Op, new: bool) {
     call.set_target(op.spec.target.clone());
     if let Some(p) = &op.meta.scope.project {
         call.set_project(p);
@@ -286,7 +295,6 @@ pub fn start(
     if !new {
         call.detail("operation_running", serde_json::json!(true));
     }
-    Ok((op, new))
 }
 
 /// Records a new operation of `work` on `target`, started by `created_by`,
@@ -313,18 +321,38 @@ pub fn begin(
             ),
         ));
     }
-    let now = glidex_ops::now_ms();
-    let deadline = deadline.or_else(|| work.default_deadline());
-    let mut op = Op::new(
-        crate::operations::new_id(),
+    let op = crate::operations::new_op(
         work,
         target,
         created_by,
         scope,
-        now,
+        deadline,
+        glidex_ops::now_ms(),
     );
-    op.spec.deadline_ms = deadline.map(|d| now.saturating_add(d.as_millis() as u64));
     m.operations().begin(&op).map_err(store_err)
+}
+
+/// `e`, a `409` of an action refused because `target` is busy (`migrating`,
+/// D20), with the running operation there, if any, as `details.operation`
+/// (D7).
+pub fn with_running(
+    m: &crate::state::VmManager,
+    target: &str,
+    mut e: ServiceError,
+) -> ServiceError {
+    if e.status != StatusCode::CONFLICT || !m.operations_supported() {
+        return e;
+    }
+    if let Ok(Some(op)) = m.operations().running_on(target) {
+        e.details = match e.details {
+            serde_json::Value::Object(mut o) => {
+                o.insert("operation".into(), serde_json::json!(op.meta.id));
+                serde_json::Value::Object(o)
+            }
+            _ => serde_json::json!({ "operation": op.meta.id }),
+        };
+    }
+    e
 }
 
 /// The answer of an action that conflicts with `op`, running on its target

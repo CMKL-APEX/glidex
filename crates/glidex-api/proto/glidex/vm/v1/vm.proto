@@ -9,6 +9,7 @@ package glidex.vm.v1;
 
 import "glidex/api/v1/options.proto";
 import "glidex/common/v1/common.proto";
+import "glidex/operation/v1/operation.proto";
 import "google/protobuf/field_mask.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -81,7 +82,8 @@ service VmService {
     };
   }
   // Live-migrate a running VM to `node`, or to a node whose CPU and room
-  // fit (spec/32-live-migration.md): answers the VM with its `migration`.
+  // fit (spec/32-live-migration.md): answers the VM with its `migration`,
+  // and the `migrate` operation that follows it (spec/34-operations.md).
   // With `check`, only says whether it can, and where, without moving
   // anything.
   rpc MigrateVm(MigrateVmRequest) returns (MigrateVmResponse) {
@@ -404,6 +406,9 @@ message Vm {
   // A live migration in progress, or the last one, if it failed
   // (spec/32-live-migration.md §4).
   VmMigration migration = 48;
+  // The long operation running on the VM, if any: its migration's
+  // (spec/34-operations.md D7). Follow it with `OperationService`.
+  optional string operation = 49;
 }
 
 // A VM's live migration (spec/32-live-migration.md §4).
@@ -423,6 +428,9 @@ message VmMigration {
   uint64 dirty_rate = 8 [json_name = "dirty_rate"];
   // Why it failed or is being cancelled.
   string reason = 9;
+  // The `migrate` operation that follows it (spec/34-operations.md D19);
+  // unset for one started before long operations were on.
+  optional string operation = 10;
 }
 
 enum MigrationPhase {
@@ -712,6 +720,10 @@ message MigrateVmRequest {
 message MigrateVmResponse {
   Vm vm = 1;
   MigrationCheck check = 2;
+  // The `migrate` operation that follows the migration started, or the
+  // one running that a repeated start answers (spec/34-operations.md D6,
+  // D20); unset with `check`, and before long operations are on.
+  glidex.operation.v1.Operation operation = 3;
 }
 
 // What may move where (spec/32-live-migration.md §5).
