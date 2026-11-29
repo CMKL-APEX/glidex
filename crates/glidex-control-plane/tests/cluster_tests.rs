@@ -9435,3 +9435,183 @@ async fn a_peer_request_on_a_follower_reaches_the_leader_with_its_assertion() {
     );
     assert!(!seen.contains(&"no assertion"), "{seen:?} {v}");
 }
+
+/// A test-kind operation (spec/34-operations.md D16) begun on `cp`, as a
+/// kind's start path would; the store's write waits for Raft, so off the
+/// runtime's threads. A refusal is its status and code.
+async fn begin_sleep(
+    cp: &Cp,
+    ms: u64,
+    steps: u32,
+) -> Result<glidex_control_plane::operations::Op, (StatusCode, String)> {
+    let m = cp.manager.clone();
+    tokio::task::spawn_blocking(move || {
+        glidex_control_plane::service::operation::begin(
+            &m,
+            glidex_control_plane::operations::Work::Sleep { ms, steps, fail: 0 },
+            "cluster".into(),
+            Default::default(),
+            None,
+            "api:test".into(),
+        )
+        .map(|(o, _)| o)
+        .map_err(|e| (e.status, e.code))
+    })
+    .await
+    .unwrap()
+}
+
+fn operation(cp: &Cp, id: &str) -> glidex_control_plane::operations::Op {
+    cp.manager
+        .operations()
+        .get(id)
+        .unwrap()
+        .expect("the operation")
+}
+
+/// The audit lines of `id`'s end in `cp`'s store.
+fn op_ends(cp: &Cp, id: &str) -> Vec<Value> {
+    let db = cp.manager.database();
+    let txn = db.begin_read().unwrap();
+    let t = txn
+        .open_table(glidex_control_plane::store::TableId::Audit.definition())
+        .unwrap();
+    t.iter()
+        .unwrap()
+        .map(|r| serde_json::from_slice::<Value>(r.unwrap().1.value()).unwrap())
+        .filter(|e| e["details"]["operation"] == id && e["details"]["step"] == "end")
+        .collect()
+}
+
+/// Sets the cluster's feature level, and what each server reports, to
+/// `level` (the leader's lifecycle round raises the cluster's back to the
+/// lowest a server reports).
+async fn set_feature_level(cp: &Cp, level: u32) {
+    let m = cp.manager.clone();
+    tokio::task::spawn_blocking(move || {
+        for mut n in m.nodes().list().unwrap() {
+            n.status.features.feature_level = level;
+            m.nodes().put(&n).unwrap();
+        }
+        m.database()
+            .write(
+                glidex_control_plane::store::Origin::Controller,
+                |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                    tx.open_table(glidex_control_plane::store::TableId::Meta.definition())?
+                        .insert("feature_level", level.to_string().as_bytes())?;
+                    Ok(())
+                },
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Long operations in a cluster (spec/34-operations.md D3, D5, D15): none
+/// is written before every server has the table; one runs on the leader,
+/// and when the leader goes the new one resumes it to its end, and ends
+/// one cancelled through a follower, each exactly once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn operations_resume_on_a_new_leader_and_wait_for_every_server() {
+    let _one = serial().await;
+    let cps = form(3).await;
+    for cp in &cps {
+        cp.manager.start_controllers();
+    }
+    let leader = leader_index(&cps, &[0, 1, 2]).await;
+
+    // A server of the release before (feature level 2): nothing starts,
+    // and the API shows none (D15).
+    set_feature_level(&cps[leader], 2).await;
+    assert!(!cps[leader].manager.operations_supported());
+    let (status, code) = begin_sleep(&cps[leader], 10, 1).await.unwrap_err();
+    assert_eq!(
+        (status, code.as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, "operations_unavailable")
+    );
+    let (s, v) = call(&cps[leader], "GET", "/operations", None, &[]).await;
+    assert_eq!(
+        (s, v["operations"].as_array().map(Vec::len)),
+        (StatusCode::OK, None),
+        "{v}"
+    );
+    // Every server has it again: the leader raises the level.
+    set_feature_level(&cps[leader], glidex_control_plane::node::FEATURE_LEVEL).await;
+    wait_until("the feature level to come back", || async {
+        cps.iter().all(|cp| cp.manager.operations_supported())
+    })
+    .await;
+
+    // Two operations on the leader: one to run to its end, one to cancel.
+    let a = begin_sleep(&cps[leader], 400, 12).await.unwrap().meta.id;
+    let b = begin_sleep(&cps[leader], 1000, 60).await.unwrap().meta.id;
+    wait_until("both to make progress on the leader", || async {
+        operation(&cps[leader], &a).status.done >= 2 && operation(&cps[leader], &b).status.done >= 1
+    })
+    .await;
+    let before = operation(&cps[leader], &a).status.done;
+
+    // The leader goes; a new one resumes them from their records.
+    cluster(&cps[leader]).stop().await;
+    let rest: Vec<usize> = (0..3).filter(|i| *i != leader).collect();
+    let new_leader = leader_index(&cps, &rest).await;
+    let follower = rest.iter().copied().find(|i| *i != new_leader).unwrap();
+    wait_until("the new leader to carry them on", || async {
+        operation(&cps[new_leader], &a).status.done > before
+    })
+    .await;
+
+    // Cancelled through the follower (forwarded to the leader).
+    let (s, v) = loop {
+        let (s, v) = call(
+            &cps[follower],
+            "POST",
+            &format!("/operations/{b}/cancel"),
+            None,
+            &[],
+        )
+        .await;
+        if s != StatusCode::SERVICE_UNAVAILABLE {
+            break (s, v);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["operation"]["cancel_requested_by"].is_string(), "{v}");
+    wait_until("the cancel to end it", || async {
+        !operation(&cps[new_leader], &b).running()
+    })
+    .await;
+    let ob = operation(&cps[new_leader], &b);
+    assert_eq!(
+        ob.status.state,
+        glidex_control_plane::operations::State::Cancelled,
+        "{ob:?}"
+    );
+    assert!(ob.status.done < 60, "{ob:?}");
+
+    wait_until("the first to end", || async {
+        !operation(&cps[new_leader], &a).running()
+    })
+    .await;
+    let oa = operation(&cps[new_leader], &a);
+    assert_eq!(
+        oa.status.state,
+        glidex_control_plane::operations::State::Done,
+        "{oa:?}"
+    );
+    assert_eq!((oa.status.done, oa.status.total), (12, 12));
+    // Each ended once, as the runner's, and the replicas agree.
+    for id in [&a, &b] {
+        let ends = op_ends(&cps[new_leader], id);
+        assert_eq!(ends.len(), 1, "{id}: {ends:?}");
+        assert_eq!(ends[0]["principal"], json!({ "system": "sleep" }));
+    }
+    wait_until("the follower to have both ends", || async {
+        !operation(&cps[follower], &a).running() && !operation(&cps[follower], &b).running()
+    })
+    .await;
+    assert_eq!(operation(&cps[follower], &a), oa);
+    assert_eq!(operation(&cps[follower], &b), ob);
+}
