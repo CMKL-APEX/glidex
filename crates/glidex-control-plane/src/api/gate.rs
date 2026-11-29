@@ -176,7 +176,7 @@ pub async fn cluster_gate(State(app): State<AppState>, req: Request, next: Next)
     }
     // An RPC is always a POST: its operation says whether it reads or
     // writes (spec/18-grpc.md G-D6). Streams are reads served here.
-    let read = match glidex_api::operation(&path) {
+    let read = match glidex_api::rpc(&path) {
         Some(op) => op.kind == glidex_api::Kind::Read || op.streaming,
         None => is_safe(req.method()),
     } && !is_console_ticket(&path)
@@ -237,7 +237,7 @@ async fn forward(
         .unwrap_or_else(|| parts.uri.path().to_string());
     let path = format!("/fwd{pq}");
     let mut headers: Vec<(&str, String)> = Vec::new();
-    let rpc = glidex_api::operation(parts.uri.path()).is_some();
+    let rpc = glidex_api::rpc(parts.uri.path()).is_some();
     let rpc_headers: &[&str] = if rpc { RPC_REQUEST_HEADERS } else { &[] };
     for name in [
         "content-type",

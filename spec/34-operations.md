@@ -161,6 +161,6 @@ Open:
 
 | | |
 |---|---|
-| Spec \| Code | Design settled (2026-11-29); no code |
-| Tests | — |
-| Not yet | Everything (OP0 first); O6 open |
+| Spec \| Code | Design settled (2026-11-29). OP0 done (glidex-commons v0.2.1, hyperstor #484). OP1 started: glidex-commons pinned at v0.2.1, and the RPC table's type renamed `glidex_api::Rpc` (`RPCS`, `rpc()`; D14) |
+| Tests | The RPC table's tests, renamed with it (`glidex-api` `lib.rs`, `api::tests::every_route_maps_to_a_schema_action`) |
+| Not yet | The rest of OP1, then OP2–OP4; O6 open |

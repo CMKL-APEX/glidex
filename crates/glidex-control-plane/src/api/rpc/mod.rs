@@ -33,7 +33,7 @@ use connectrpc::{
 };
 use glidex_api::proto::glidex::api::v1::ErrorDetails;
 use glidex_api::proto::google::rpc::ErrorInfo;
-use glidex_api::{Kind, Operation};
+use glidex_api::{Kind, Rpc};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,7 +43,7 @@ pub const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 /// Longest deadline a unary call may ask for.
 const MAX_DEADLINE: Duration = Duration::from_secs(300);
 
-/// Services that aren't in the operation table: answered by whichever
+/// Services that aren't in the RPC table: answered by whichever
 /// server receives them, never forwarded, never audited.
 const LOCAL_SERVICES: &[&str] = &["grpc.health.v1.Health", REFLECTION, REFLECTION_ALPHA];
 
@@ -158,7 +158,7 @@ where
     Fut: Future<Output = Result<T, ServiceError>>,
 {
     let ext = ctx.extensions();
-    let op = ctx.spec().and_then(|s| glidex_api::operation(s.procedure));
+    let op = ctx.spec().and_then(|s| glidex_api::rpc(s.procedure));
     let Some(op) = op else {
         return Err(ConnectError::unimplemented("no such operation"));
     };
@@ -219,7 +219,7 @@ where
     }
 }
 
-fn rpc_detail(op: &Operation, protocol: Option<Protocol>) -> String {
+fn rpc_detail(op: &Rpc, protocol: Option<Protocol>) -> String {
     let p = match protocol {
         Some(Protocol::Grpc) => "grpc",
         Some(Protocol::GrpcWeb) => "grpc-web",

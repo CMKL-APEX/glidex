@@ -2907,10 +2907,10 @@ mod tests {
             ]
         );
 
-        // The RPC operation table (spec/18-grpc.md §5): the same rules, and
+        // The RPC table (spec/18-grpc.md §5): the same rules, and
         // each REST twin is registered with the same action.
-        assert!(!glidex_api::OPERATIONS.is_empty());
-        for op in glidex_api::OPERATIONS {
+        assert!(!glidex_api::RPCS.is_empty());
+        for op in glidex_api::RPCS {
             if op.action != PUBLIC && op.action != AUTHENTICATED {
                 assert!(
                     actions.iter().any(|a| a == op.action),

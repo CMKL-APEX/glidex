@@ -77,7 +77,7 @@ the same messages.
 
 ```
 crates/glidex-api/
-├── build.rs              # protox → checks → operation table → connectrpc-build
+├── build.rs              # protox → checks → RPC table → connectrpc-build
 ├── buf.yaml, buf.gen.yaml # lint/breaking rules; TS generation for glidex-ui
 ├── proto/
 │   ├── glidex/api/v1/options.proto   # (glidex.api.v1.op), (glidex.api.v1.secret); build-time only
@@ -97,7 +97,7 @@ crates/glidex-api/
 │   ├── glidex/watch/v1/watch.proto   # G4: WatchService (server stream)
 │   ├── glidex/…/v1/*.proto           # tenancy, directory, auth; vm, storage, … as ported (§9)
 │   └── google/rpc/error_details.proto # vendored ErrorInfo only (wire-identical to googleapis; not linted, still generated)
-└── src/lib.rs            # generated modules + OPERATIONS
+└── src/lib.rs            # generated modules + RPCS
 ```
 
 `build.rs`:
@@ -106,7 +106,7 @@ crates/glidex-api/
 2. checks it: every RPC has an `op` option with a `kind`; JSON names
    follow G-D11; no response message (transitively) has a field marked
    `secret`;
-3. writes `operations.rs`: `pub static OPERATIONS: &[Operation]`
+3. writes `rpcs.rs`: `pub static RPCS: &[Rpc]`
    (procedure path, Cedar action, kind, REST twin, streaming shape);
 4. hands the descriptor set to `connectrpc-build`
    (`Config::descriptor_set`) for message types, service traits and
@@ -130,7 +130,7 @@ Rules:
   `crates/glidex-ui/ui/src/gen/`, committed, and CI fails if it is
   stale.
 
-## 5. Operation table
+## 5. RPC table
 
 Each RPC carries a method option:
 
@@ -145,7 +145,7 @@ rpc CreateTenant(CreateTenantRequest) returns (Tenant) {
 ```
 
 `build.rs` turns these into a static table
-(`glidex_api::OPERATIONS: &[Operation]`). Tests:
+(`glidex_api::RPCS: &[Rpc]`). Tests:
 - every RPC has an `op` with an action in the Cedar schema (the
   existing `every_route_maps_to_a_schema_action` test covers both
   tables);
@@ -180,7 +180,7 @@ are refused.
 
 A session cookie on any other combination is refused with
 `UNAUTHENTICATED` (`reason: cookie_not_accepted`). Then the adapter
-looks the procedure up in `OPERATIONS`, builds the `Call` (today's
+looks the procedure up in `RPCS`, builds the `Call` (today's
 `api::Caller`: principal, the operation's Cedar action, request id,
 audit slot), runs the service function, and writes the audit entry
 from the operation's `kind` and the `ServiceError` code (an RPC's HTTP
@@ -371,7 +371,7 @@ a client that stops sending (half-close) ends the call.
 
 ## 12. Testing
 
-- Operation table tests (§5), error-mapping test (§7), secret-field
+- RPC table tests (§5), error-mapping test (§7), secret-field
   build check (§4).
 - Tenancy API tests run on both transports (19-tenancy.md §17); each later
   family adds the same `{rest, grpc}` table when ported.
@@ -392,7 +392,7 @@ a client that stops sending (half-close) ends the call.
 
 | # | Scope | Acceptance |
 |---|---|---|
-| **G0** scaffold | `glidex-api` crate (protox → `connectrpc-build`, build checks, operation table), `buf.yaml` + CI job, RPC routes in `api::router`, the RPC adapter (§6), `ServiceError` with both mappings, health, forwarding by `kind` with trailers, a first `SystemService`: `GetServerInfo` (REST twin `GET /auth/server-info`, same JSON, both served by one service function) and `WhoAmI` (RPC only; `GET /auth/whoami` moves onto its message with the access family in G2) | `System` round-trips over gRPC, Connect and REST; listener/credential, error-mapping and operation-table tests. Lands before 19-tenancy.md T0. |
+| **G0** scaffold | `glidex-api` crate (protox → `connectrpc-build`, build checks, RPC table), `buf.yaml` + CI job, RPC routes in `api::router`, the RPC adapter (§6), `ServiceError` with both mappings, health, forwarding by `kind` with trailers, a first `SystemService`: `GetServerInfo` (REST twin `GET /auth/server-info`, same JSON, both served by one service function) and `WhoAmI` (RPC only; `GET /auth/whoami` moves onto its message with the access family in G2) | `System` round-trips over gRPC, Connect and REST; listener/credential, error-mapping and operation-table tests. Lands before 19-tenancy.md T0. |
 | **G1** tenancy | tenancy, directory, login services (19-tenancy.md §14) | Both-transport tenancy tests. |
 | **G2** VMs, storage, access | as §9 | Existing REST suites unchanged; `{rest, grpc}` tables. |
 | **G3** networking, host, cluster | as §9, including relay and `PreAuthorized` | Host tests on a real cluster. |
@@ -413,7 +413,7 @@ a client that stops sending (half-close) ends the call.
 
 | Spec | Code |
 |---|---|
-| Protos, build checks (op option, G-D11 names, secrets), operation table (§4, §5) | `crates/glidex-api` (`build.rs`, `proto/`, `buf.yaml`) |
+| Protos, build checks (op option, G-D11 names, secrets), RPC table (§4, §5) | `crates/glidex-api` (`build.rs`, `proto/`, `buf.yaml`) |
 | Mounting, per-listener protocols and cookies, audit, error mapping (§3, §6, §7) | `crates/glidex-control-plane/src/api/rpc/` |
 | Service layer (`Call`, `ServiceError`) | `crates/glidex-control-plane/src/service/` |
 | `SystemService` (G0) | `service/system.rs`, `api/rpc/system.rs`; REST twin `api/access.rs::server_info` |
@@ -425,7 +425,7 @@ a client that stops sending (half-close) ends the call.
 | Usage family (G2): `UsageService` (usage records, billing-month reports), `MetricsService` (5-minute series, live rates) | proto `glidex/usage/v1/usage.proto`; `service/usage.rs`; RPC `api/rpc/usage.rs`; REST twins `api/usage.rs`, `api/rates.rs` (the `format=csv` exports stay REST-only); gxctl `usage`, `stats`, `bandwidth`, `io`, `compute` on the generated clients (`--csv` from REST); tests `tests/usage_tests.rs`; shape changes in 13-metering.md §9.5 |
 | Access family (G2): `ProjectService`, `UserService`, `TeamService`, `TokenService`, `SystemBindingService`, `PolicyService`, `AuditService`, `AuthzService`; `SystemService.WhoAmI` gains `user`, `token`, `csrf` and the REST twin `GET /auth/whoami` | proto `glidex/access/v1/access.proto`; `service/access.rs` (`whoami_of` in `service/system.rs`); RPC `api/rpc/access.rs`; REST twins `api/access.rs` (updates take `update_mask` or the fields present); gxctl and the UI on the new shapes; tests `tests/access_tests.rs` |
 | Network family (G3): `NetworkService` (networks, grants, project networks, a network's router, events, OVN view), `NetworkShareService`, `RouterService` | proto `glidex/network/v1/network.proto`; `service/network.rs`; RPC `api/rpc/network.rs`; REST twins `api/net.rs` (host networking — `/ovs`, bridges, uplinks, PCI — and `/cluster/ovn` stay for `host.v1`/`cluster.v1`); networks re-keyed by id first (19-tenancy.md D24, schema 4); a VM's `Nic` gains `network_name`; gxctl `network …` on the generated clients; tests `tests/network_tests.rs` |
-| Host family (G3): `HostNetworkService` (OVS status and install, DPDK, bridges, uplinks), `PciService` | proto `glidex/host/v1/host.proto`; `service/host.rs`; RPC `api/rpc/host.rs`; REST twins in `api/net.rs`; host-local in `gate::is_host_local` and relayed from an agent's UI like the REST paths (`relay::is_remote_host_path`, `relay::remote_host` on the RPC mount, the action from the operation table; the agent runs it `PreAuthorized`); gxctl and the UI on the new shapes; tests `network_tests.rs::ovs_status_and_bridges`, `cluster_tests.rs::an_agents_ui_is_relayed_to_a_server_and_host_paths_run_on_the_agent` (gRPC-Web through the relay) |
+| Host family (G3): `HostNetworkService` (OVS status and install, DPDK, bridges, uplinks), `PciService` | proto `glidex/host/v1/host.proto`; `service/host.rs`; RPC `api/rpc/host.rs`; REST twins in `api/net.rs`; host-local in `gate::is_host_local` and relayed from an agent's UI like the REST paths (`relay::is_remote_host_path`, `relay::remote_host` on the RPC mount, the action from the RPC table; the agent runs it `PreAuthorized`); gxctl and the UI on the new shapes; tests `network_tests.rs::ovs_status_and_bridges`, `cluster_tests.rs::an_agents_ui_is_relayed_to_a_server_and_host_paths_run_on_the_agent` (gRPC-Web through the relay) |
 | Cluster family (G3): `ClusterService` (init, join, import, rejoin, status, join tokens, promote, dissolve, leave, CA and secrets-key rotation, OVN settings, edge defaults, OVN overview and tunnels), `NodeService` (nodes, drain, br-int and mappings, spare image files, remove, forget, purge, rejoin tokens, detach, abort, departed, departures), `ImportService` | proto `glidex/cluster/v1/cluster.proto`; `service/cluster.rs`, `service/node.rs` (the cluster code's JSON turned into the messages by `cluster::proto_of`: times and enum names by field path); RPC `api/rpc/cluster.rs`; REST twins `api/cluster.rs`, `api/nodes.rs`; `GET /cluster/snapshot` stays REST (a binary download); init, join and leave are host-local as RPCs too, and leave runs on the agent from its UI; `/watch` nodes and imports are the messages; gxctl and the UI on the new shapes; tests `tests/cluster_tests.rs` |
 | Watch (G4): `WatchService.Watch`, a server stream | proto `glidex/watch/v1/watch.proto`; `service/watch.rs` (snapshots, diffs, watcher slots; events as data); RPC `api/rpc/watch.rs`; `GET /watch` as server-sent events in `api/watch.rs`; gxctl `watch` on the stream; tests `api_tests.rs::test_watch_over_rpc_streams_the_same_events` and the REST watch tests |
 | Object events and console (G4): `WatchService.WatchEvents` (server stream), `VmService.Console` (bidi) | `service/watch.rs::open_events` (through each kind's events list, with its read action via `Caller::with_action`); `service/vm.rs::console_target`/`console_connect`, shared with the WebSocket (`api/vms.rs::console_ws`); RPC `api/rpc/watch.rs`, `api/rpc/vm.rs::console`; gxctl `console` on the RPC; tests `tests/console_tests.rs`, `network_tests.rs::a_networks_events_stream_as_they_happen` |

@@ -1,5 +1,5 @@
 //! The glidex RPC API (spec/18-grpc.md): messages, service traits and
-//! clients generated from `proto/`, plus the operation table every RPC
+//! clients generated from `proto/`, plus the RPC table (`RPCS`) every RPC
 //! is checked against.
 //!
 //! Messages are `buffa` types; their JSON is the proto3 JSON mapping with
@@ -22,7 +22,7 @@ pub enum Kind {
 
 /// One RPC, from its `glidex.api.v1.op` option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Operation {
+pub struct Rpc {
     /// `/glidex.<area>.v1.<Service>/<Method>`, the HTTP path.
     pub procedure: &'static str,
     pub service: &'static str,
@@ -35,21 +35,21 @@ pub struct Operation {
     pub streaming: bool,
 }
 
-include!(concat!(env!("OUT_DIR"), "/operations.rs"));
+include!(concat!(env!("OUT_DIR"), "/rpcs.rs"));
 
 /// Every glidex proto file and its imports, as a `FileDescriptorSet`:
 /// what server reflection answers from.
 pub const DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/glidex.fds"));
 
 /// The operation served at `path`.
-pub fn operation(path: &str) -> Option<&'static Operation> {
-    OPERATIONS.iter().find(|o| o.procedure == path)
+pub fn rpc(path: &str) -> Option<&'static Rpc> {
+    RPCS.iter().find(|o| o.procedure == path)
 }
 
 /// The services, each once, in table order.
 pub fn services() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
-    for o in OPERATIONS {
+    for o in RPCS {
         if !out.contains(&o.service) {
             out.push(o.service);
         }
@@ -118,11 +118,11 @@ mod tests {
 
     #[test]
     fn table_has_the_system_service() {
-        let o = operation("/glidex.system.v1.SystemService/GetServerInfo").unwrap();
+        let o = rpc("/glidex.system.v1.SystemService/GetServerInfo").unwrap();
         assert_eq!(o.action, "public");
         assert_eq!(o.kind, Kind::Read);
         assert_eq!(o.rest, Some(("GET", "/auth/server-info")));
-        let w = operation("/glidex.system.v1.SystemService/WhoAmI").unwrap();
+        let w = rpc("/glidex.system.v1.SystemService/WhoAmI").unwrap();
         assert_eq!(w.rest, Some(("GET", "/auth/whoami")));
         assert_eq!(
             services(),
@@ -166,7 +166,7 @@ mod tests {
                 "glidex.watch.v1.WatchService"
             ]
         );
-        let w = operation("/glidex.tenancy.v1.TenantService/CreateTenant").unwrap();
+        let w = rpc("/glidex.tenancy.v1.TenantService/CreateTenant").unwrap();
         assert_eq!(
             (w.action, w.kind, w.rest),
             ("createTenant", Kind::Write, Some(("POST", "/tenants")))

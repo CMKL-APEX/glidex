@@ -53,7 +53,7 @@ or decision, such as `27-gpu-vms.md §10` or `19-tenancy.md D48`.
 | [29-workload-identity.md](29-workload-identity.md) | Workload identity (draft): the directory as issuer of short-lived, audience-bound tokens for its VMs (SPIFFE IDs, OIDC discovery and JWKS), a per-node `glidex-metad` serving a link-local metadata endpoint (VMs identified by port) and vsock, per-directory SPIFFE trust domains, 15 min tokens refreshed at 80%, service accounts attached to VMs (`useServiceAccount`), glidex tokens without stored secrets, the T6 shape (delegated cluster keys) and room for agent delegation; milestones WI0–WI4 |
 | [26-apps.md](26-apps.md) | Managed applications (draft): Kubernetes, PostgreSQL and later applications as a layer above a generic core: labels, owners, `user_data`, fixed and allowed addresses, disk hot-plug, and opaque `App`/`AppInstance` resources; the `glidex-apps` service acting as each instance's own service account by impersonation; a generic Apps UI rendered from descriptors (JSON Schema); single-VM PostgreSQL pilot; Kubernetes through Cluster API; milestones A0–A4 |
 | [20-idp-checks.md](20-idp-checks.md) | Hand checks of the connector presets against real identity providers (Google Workspace and consumer accounts, JumpCloud), with no accounts or secrets in the repository |
-| [18-grpc.md](18-grpc.md) | RPC API (implemented, G0–G5): gRPC, gRPC-Web and Connect via `connectrpc` next to REST on the same listeners, browser on Connect-ES, one transport-neutral service layer under both, proto source of truth in `glidex-api`, per-RPC operation table (Cedar action, read/write, REST twin), error-code mapping, cluster forwarding, port order G0–G5 |
+| [18-grpc.md](18-grpc.md) | RPC API (implemented, G0–G5): gRPC, gRPC-Web and Connect via `connectrpc` next to REST on the same listeners, browser on Connect-ES, one transport-neutral service layer under both, proto source of truth in `glidex-api`, per-RPC table (Cedar action, read/write, REST twin), error-code mapping, cluster forwarding, port order G0–G5 |
 
 ## Goals
 
@@ -95,7 +95,7 @@ glidex/
 ├── spec/                            # (this directory)
 ├── packaging/                       # systemd units (netd, authd, control plane, UI, glidex-vm@), polkit rule
 └── crates/
-    ├── glidex-api/                  # RPC protos, generated messages/services/clients, operation table (18-grpc.md)
+    ├── glidex-api/                  # RPC protos, generated messages/services/clients, RPC table (18-grpc.md)
     ├── glidex-control-plane/        # REST and RPC server, controllers, hypervisor drivers, gxctl
     ├── glidex-vm-shim/              # per-VM supervisor: hypervisor parent, console, exit record
     ├── glidex-hv-client/            # CH HTTP and QMP clients (shim + control plane)
