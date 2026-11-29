@@ -243,7 +243,10 @@ pub struct BridgeAddr {
 /// table raises it, and is used only once the cluster's level (the minimum
 /// over its servers) has reached it. 2: datastores (spec/24-storage.md S2).
 /// 3: long operations' table and write origin (spec/34-operations.md D15).
-pub const FEATURE_LEVEL: u32 = 3;
+/// 4: a migration record's `operation`, and a VM's `status.operation`,
+/// kept when a node writes them (D20; a node of level 3 drops them, and
+/// the leader refuses its steps).
+pub const FEATURE_LEVEL: u32 = 4;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Versions {

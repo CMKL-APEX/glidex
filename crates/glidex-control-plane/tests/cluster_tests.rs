@@ -3057,7 +3057,7 @@ async fn a_migrations_operation_follows_its_record() {
     let agent_id = agent.manager.local_node_id();
     let other_id = other.manager.local_node_id();
     let mut ids = Vec::new();
-    for name in ["moved", "cancelled", "late", "old"] {
+    for name in ["moved", "cancelled", "late", "old", "lagging"] {
         let (s, v) = call(
             &server,
             "POST",
@@ -3082,7 +3082,7 @@ async fn a_migrations_operation_follows_its_record() {
         })
         .await;
     }
-    let (moved, cancelled, late, old) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    let (moved, cancelled, late, old, lagging) = (&ids[0], &ids[1], &ids[2], &ids[3], &ids[4]);
     let placement = server
         .manager
         .get_vm(moved)
@@ -3210,6 +3210,21 @@ async fn a_migrations_operation_follows_its_record() {
     wait_for("the feature level to come back", || async {
         server.manager.operations_supported()
     })
+    .await;
+
+    // Operations on, but the target reports level 3: a release with the
+    // operations table that doesn't keep the record's `operation` (its
+    // steps would be refused). The record alone, as before.
+    set_node_feature_level(&server, &agent_id, 3).await;
+    assert!(server.manager.operations_supported());
+    assert!(start(lagging).await.operation.is_none());
+    let vm = server.manager.get_vm(lagging).await.unwrap();
+    assert!(vm.status.operation.is_none() && vm.status.migration.unwrap().operation.is_none());
+    set_node_feature_level(
+        &server,
+        &agent_id,
+        glidex_control_plane::node::FEATURE_LEVEL,
+    )
     .await;
 
     // The start: the record and its operation, named on the VM.
@@ -10304,6 +10319,18 @@ async fn set_feature_level(cp: &Cp, level: u32) {
                 },
             )
             .unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Sets what node `id` reports as its feature level, and only that.
+async fn set_node_feature_level(cp: &Cp, id: &str, level: u32) {
+    let (m, id) = (cp.manager.clone(), id.to_string());
+    tokio::task::spawn_blocking(move || {
+        let mut n = m.nodes().get(&id).unwrap().expect("the node");
+        n.status.features.feature_level = level;
+        m.nodes().put(&n).unwrap();
     })
     .await
     .unwrap();

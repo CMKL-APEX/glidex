@@ -541,13 +541,17 @@ impl VmManager {
     }
 
     /// Whether node `id` runs a release that keeps a migration record's
-    /// `operation` when it writes the record: a node of the release before
+    /// `operation` when it writes the record: one of a lower level than
+    /// [`MIGRATE_OPERATION_FEATURE_LEVEL`](crate::operations::MIGRATE_OPERATION_FEATURE_LEVEL)
     /// would drop it, and the leader would refuse its every step (the
-    /// record is compared whole, decision 13). Always on a standalone host.
+    /// record is compared whole, decision 13). A release with the
+    /// operations table but not these fields reports level 3, so level 3
+    /// isn't enough. Always on a standalone host.
     fn keeps_operations(&self, id: &str) -> bool {
         self.cluster().is_none()
             || self.nodes().get(id).ok().flatten().is_some_and(|n| {
-                n.status.features.feature_level >= crate::operations::OPERATIONS_FEATURE_LEVEL
+                n.status.features.feature_level
+                    >= crate::operations::MIGRATE_OPERATION_FEATURE_LEVEL
             })
     }
 

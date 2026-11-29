@@ -36,6 +36,13 @@ pub use glidex_ops::State;
 /// (spec/14-clustering.md §6.6, spec/34-operations.md D15).
 pub const OPERATIONS_FEATURE_LEVEL: u32 = 3;
 
+/// The feature level a migration's source and target need before its
+/// record and its VM name an operation (spec/34-operations.md D20): a node
+/// of a lower level doesn't know those fields, drops them when it writes
+/// its steps, and the leader, which compares the record whole, refuses
+/// them. Level 3 (the operations table) came out before them.
+pub const MIGRATE_OPERATION_FEATURE_LEVEL: u32 = 4;
+
 /// Finished operations are kept a week, then pruned by the leader (D2).
 pub const KEEP: Duration = Duration::from_secs(7 * 86_400);
 
