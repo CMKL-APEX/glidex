@@ -22,6 +22,7 @@ pub mod metad;
 mod net;
 pub(crate) mod nodes;
 pub mod op;
+mod operations;
 mod passkeys;
 mod rates;
 pub mod relay;
@@ -121,6 +122,10 @@ struct AuditInfo {
     denied: bool,
     /// Audit this request even though it is a read (bulk exports).
     always: bool,
+    /// The action to record in place of the route's or RPC's own: for an
+    /// `authenticated` one that acts under an action it decides itself
+    /// (cancelling an operation, spec/34-operations.md D17).
+    action: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -867,6 +872,21 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
     )
     // Live changes; each kind filtered like its list endpoint.
     .add("GET", "/watch", AUTHENTICATED, get(watch::watch))
+    // ---- long operations (spec/34-operations.md D8): each one's read and
+    // cancel checked against its target and kind (D17)
+    .add("GET", "/operations", AUTHENTICATED, get(operations::list))
+    .add(
+        "GET",
+        "/operations/{id}",
+        AUTHENTICATED,
+        get(operations::get_one),
+    )
+    .add(
+        "POST",
+        "/operations/{id}/cancel",
+        AUTHENTICATED,
+        post(operations::cancel),
+    )
     // ---- authentication
     .add("GET", "/health", PUBLIC, get(health_check))
     .add("GET", "/auth/methods", PUBLIC, get(access::methods))
@@ -2220,7 +2240,7 @@ fn write_audit(
     app.auth.audit(
         principal,
         request_id,
-        action,
+        info.action.unwrap_or(action),
         info.project.as_deref(),
         info.target.as_deref(),
         &result,
@@ -2545,6 +2565,12 @@ impl Caller {
 
     pub fn set_target(&self, target: impl Into<String>) {
         self.audit.0.lock().unwrap().target = Some(target.into());
+    }
+
+    /// Record this request in the audit under `action`, not the route's
+    /// own (an `authenticated` route that checks an action of its own).
+    pub fn audit_as(&self, action: &'static str) {
+        self.audit.0.lock().unwrap().action = Some(action);
     }
 
     /// Write an audit entry for this request even if it is a read.

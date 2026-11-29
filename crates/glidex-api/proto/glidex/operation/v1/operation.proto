@@ -1,0 +1,138 @@
+// Long operations (spec/34-operations.md): imperative actions that outlive
+// their request (a migration, a disk move, an image import), as records
+// that are found by id, listed, followed and cancelled the same way, the
+// same messages as hyperstor's (D8). Seeing an operation takes reading its
+// target; cancelling one takes the action that starts its kind (D17). The
+// REST twins answer with these messages as JSON (spec/18-grpc.md §9.1);
+// `GET /operations/{id}?wait=N` follows one until it ends, as
+// `WatchOperation` does.
+syntax = "proto3";
+
+package glidex.operation.v1;
+
+import "glidex/api/v1/options.proto";
+
+service OperationService {
+  // One operation. Not found when the caller can't read its target.
+  rpc GetOperation(GetOperationRequest) returns (GetOperationResponse) {
+    option (glidex.api.v1.op) = {
+      action: "authenticated"
+      kind: KIND_READ
+      rest: "GET /operations/{id}"
+    };
+  }
+  // Running and recent operations the caller may see (finished ones are
+  // kept a week), newest first.
+  rpc ListOperations(ListOperationsRequest) returns (ListOperationsResponse) {
+    option (glidex.api.v1.op) = {
+      action: "authenticated"
+      kind: KIND_READ
+      rest: "GET /operations"
+    };
+  }
+  // An operation as it is now, then each change, until it ends.
+  rpc WatchOperation(WatchOperationRequest) returns (stream WatchOperationResponse) {
+    option (glidex.api.v1.op) = {
+      action: "authenticated"
+      kind: KIND_READ
+    };
+  }
+  // Asks a running operation to stop: its runner undoes what its kind can
+  // and ends it as cancelled (D5). Answers the operation, still running
+  // until then. Audited under the action that starts its kind.
+  rpc CancelOperation(CancelOperationRequest) returns (CancelOperationResponse) {
+    option (glidex.api.v1.op) = {
+      action: "authenticated"
+      kind: KIND_WRITE
+      rest: "POST /operations/{id}/cancel"
+    };
+  }
+}
+
+enum OperationState {
+  OPERATION_STATE_UNSPECIFIED = 0;
+  OPERATION_STATE_RUNNING = 1;
+  OPERATION_STATE_DONE = 2;
+  OPERATION_STATE_FAILED = 3;
+  OPERATION_STATE_CANCELLED = 4;
+}
+
+message Operation {
+  // 16 hex digits.
+  string id = 1;
+  // `migrate`, `move-disk`, `import-image`, …
+  string kind = 2;
+  // What it acts on, as `vm 7f…` or `cluster`.
+  string target = 3;
+  OperationState state = 4;
+  // Progress: `done` of `total`, in `unit`.
+  uint64 done = 5;
+  uint64 total = 6;
+  // How it goes, or how it ended.
+  string message = 7;
+  uint64 started_unix = 8 [json_name = "started_unix"];
+  // 0 while running.
+  uint64 finished_unix = 9 [json_name = "finished_unix"];
+  // The principal that started it.
+  string created_by = 10 [json_name = "created_by"];
+  // The kind's own step name.
+  string phase = 11;
+  // `bytes`, `steps`, …
+  string unit = 12;
+  // Tries that failed and are tried again (D4).
+  uint32 attempts = 13;
+  string last_error = 14 [json_name = "last_error"];
+  // When the next try is due; 0: now.
+  uint64 next_try_unix = 15 [json_name = "next_try_unix"];
+  // When it gives up and ends as failed; 0: never.
+  uint64 deadline_unix = 16 [json_name = "deadline_unix"];
+  // The target's project and tenant; unset for the cluster's own.
+  optional string project = 17;
+  optional string tenant = 18;
+  // Who asked to cancel it, and when; unset when nobody has.
+  optional string cancel_requested_by = 19 [json_name = "cancel_requested_by"];
+  uint64 cancel_requested_unix = 20 [json_name = "cancel_requested_unix"];
+}
+
+message GetOperationRequest {
+  string id = 1;
+  // Hold the answer until the operation ends, at most this many seconds
+  // (capped at 300); the answer is the operation then.
+  optional uint32 wait_secs = 2 [json_name = "wait_secs"];
+}
+
+message GetOperationResponse {
+  Operation operation = 1;
+}
+
+message ListOperationsRequest {
+  // Only this kind.
+  optional string kind = 1;
+  // Only those acting on this target, as `target` shows it.
+  optional string target = 2;
+  // Only those in this state; unspecified: any.
+  OperationState state = 3;
+  // Only those of this project (id or name).
+  optional string project = 4;
+}
+
+message ListOperationsResponse {
+  repeated Operation operations = 1;
+}
+
+message WatchOperationRequest {
+  string id = 1;
+}
+
+message WatchOperationResponse {
+  // The operation now; the stream ends after the one that has ended.
+  Operation operation = 1;
+}
+
+message CancelOperationRequest {
+  string id = 1;
+}
+
+message CancelOperationResponse {
+  Operation operation = 1;
+}

@@ -423,6 +423,8 @@ pub struct VmManager {
     /// it again at once).
     pub(crate) disk_retry: std::sync::Mutex<HashMap<String, (std::time::Instant, Duration)>>,
     nodes: crate::node::NodeStore,
+    /// Long operations (spec/34-operations.md).
+    operations: Arc<crate::operations::Operations>,
     roles: std::sync::Mutex<crate::node::Roles>,
     db_path: PathBuf,
     /// This host's cluster membership, once it has one (spec/14-clustering.md).
@@ -592,6 +594,7 @@ impl VmManager {
         let tenants = crate::tenants::TenantStore::new(store.database())
             .map_err(|e| VmManagerError::Tenancy(TenancyError::Storage(e.to_string())))?;
         let nodes = crate::node::NodeStore::new(store.database());
+        let operations = Arc::new(crate::operations::Operations::new(store.database()));
         let mgr = Arc::new_cyclic(|me| Self {
             vms: RwLock::new(HashMap::new()),
             credentials,
@@ -631,6 +634,7 @@ impl VmManager {
             hyperstor_upkeep: std::sync::Mutex::new(()),
             disk_retry: std::sync::Mutex::new(HashMap::new()),
             nodes,
+            operations,
             roles: std::sync::Mutex::new(crate::node::Roles::STANDALONE),
             db_path,
             cluster: arc_swap::ArcSwapOption::empty(),
@@ -1343,6 +1347,16 @@ impl VmManager {
         match self.cluster() {
             None => true,
             Some(c) => c.feature_level() >= crate::datastore::record::DATASTORE_FEATURE_LEVEL,
+        }
+    }
+
+    /// Whether long operations may be written: on a standalone host, or
+    /// once every server of the cluster has the `operations` table and the
+    /// runner's write origin (spec/34-operations.md D15).
+    pub fn operations_supported(&self) -> bool {
+        match self.cluster() {
+            None => true,
+            Some(c) => c.feature_level() >= crate::operations::OPERATIONS_FEATURE_LEVEL,
         }
     }
 
@@ -2078,6 +2092,11 @@ impl VmManager {
     pub fn migrate_schema(&self) -> Result<(), VmManagerError> {
         self.store.migrate(self.settings().on_host_boot)?;
         Ok(())
+    }
+
+    /// Long operations (spec/34-operations.md).
+    pub fn operations(&self) -> &Arc<crate::operations::Operations> {
+        &self.operations
     }
 
     /// The nodes of the cluster; a standalone host has one, `local`.

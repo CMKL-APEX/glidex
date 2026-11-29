@@ -1,8 +1,8 @@
 # Long operations: imperative actions as records you can follow and cancel
 
 **Status: design settled (2026-11-28 and 2026-11-29; tracked in #708).**
-No code yet. D1–D14 and the answers to O1–O5 (§9) are settled. O6 is
-open and doesn't block OP0–OP4.
+OP0 done; OP1 in progress (§8, §10). D1–D18 and the answers to O1–O5
+(§9) are settled. O6 is open and doesn't block OP0–OP4.
 
 Builds on:
 - [12-reconciliation.md](12-reconciliation.md): resources as
@@ -67,6 +67,10 @@ Surveyed on `main` (2026-11-28).
 | D12 | (Settled 2026-11-28.) **glidex owns an operation that spans glidex and hyperstor.** It calls hyperstor's primitives, which are idempotent (derived ids, I472) and fenced (leases, `promote`). When it starts a hyperstor operation (a flatten), it records that operation's id in its own `status` and follows it. It never splits one decision across both stores. | Two Raft groups can't commit together. One owner keeps one record of truth and one place to resume from. |
 | D13 | (Settled 2026-11-28.) **Operations are watched as the rest of glidex is: through an API summary, `cluster status` and the UI.** `GET /system/operations` (action `readSystemStatus`, as `/system/reconcile`) answers, by kind: how many run, how many ended in the last hour by outcome, and the oldest running one's age. It also lists running operations that need a look: those retrying (`status.attempts` ≥ 3) and those within 10 % of their deadline. `cluster status` and gxctl print a `SLOW OPERATIONS` line when that list isn't empty, and the UI's cluster page shows it as a card. | A deadline (D4) ends a stuck operation, but only at its deadline. This shows one that is struggling before then, where operators already look (§0 #8). |
 | D14 | (Settled 2026-11-28, O1.) **The resource is named `Operation`** (`OperationService`, `/operations`, gxctl `op`), as in hyperstor and Google's long-running operations. The RPC table's type, `glidex_api::Operation` today, is renamed `Rpc` in OP1. | One name for one idea in both projects. The rename is internal to `glidex-api`. |
+| D15 | (Settled 2026-11-29.) **Rolling upgrades: a new table and a new write origin behind a feature level.** The table is `operations` (`TableId` 67, cluster-scoped) and the runner writes as `Origin::Operations`, which is the leader's own: not a node-status origin, so a follower never forwards it. Both come with `OPERATIONS_FEATURE_LEVEL` (3; the build's `FEATURE_LEVEL` is raised to it), as datastores came with level 2. Until every server reports it, nothing writes the table: `ListOperations` answers empty, `GetOperation` and `CancelOperation` `not_found`, a start `503 operations_unavailable`, and the runner idles. The API's writes (a start, a cancel) are `Origin::Api`. | A member of the release before can't decode a write set that names a table or an origin it doesn't know (14-clustering.md §6.6). Agents never see the table: it isn't shared with them. |
+| D16 | (Settled 2026-11-29.) **A test-only kind.** OP1 has no real kinds. `sleep {ms, steps, fail}` steps `steps` times `ms` apart, with progress in `steps`; its first `fail` tries fail and are retried (D4); a cancel ends it at its next step; it resumes from its record (the cursor holds when its next step is due). It exists only with the control plane's cargo feature `test-kinds`, which the crate's own tests turn on through a dev-dependency on itself; a release build has no kinds, and a row of a kind it doesn't know is left out. It is started only by tests, through the start path every kind takes. | Tests the record, the runner, resume, cancel, retries and the API end to end, without a real kind and without shipping one. |
+| D17 | (Settled 2026-11-29.) **Permissions per operation.** `OperationService`'s RPCs and their REST twins are declared `authenticated`, as `WatchEvents` is; the service decides per operation. Each kind names its target's entity and the action that reads it (the test kind: the Cluster, `readCluster`). `GetOperation` and `WatchOperation` answer `not_found` when the caller can't read the target, and `ListOperations` leaves such operations out. `CancelOperation` also needs the action that starts the kind (the test kind: `snapshotCluster`, a cluster administrator's, with step-up) and is audited under that action, not as `authenticated` (`Caller::audit_as`). | Seeing an operation shows what happens to its target; a caller who can't see the target mustn't learn the operation exists. A cancel is as strong as a start. |
+| D18 | (Settled 2026-11-29.) **Audit (D9) as it is built.** The runner audits an operation's end, and each step of a kind that acts outside the record, with `store::audit_system`: principal `system:<controller>` (the test kind's controller is `sleep`), the kind's start action, the target and its project, and in `details` the operation id, the kind, the step (`end`), who started it, and for an end its state, message, failed tries and who cancelled it. A start is audited by the request that makes it, with `details.operation`; a cancel by its request, as the user who asked. | The same record shape as the VM controller's D12 stop, so one query finds what the control plane did on its own. |
 
 ## 3. The record
 
@@ -139,6 +143,14 @@ hyperstor's `operations.rs` moves onto it first: it already has these behaviours
 | OP3 | `move-disk` and `import-image` | OP1 |
 | OP4 | `evacuate` (after 32-live-migration.md O4), `detach` and `rotate-ca` | OP2 |
 
+### OP1's tasks
+
+| # | Task | State |
+|---|---|---|
+| 1 | glidex-commons pinned at v0.2.1 (with `glidex-ops`); the RPC table's type renamed `Rpc` (D14) | Done (#712) |
+| 2 | The `operations` table and `Origin::Operations` behind `OPERATIONS_FEATURE_LEVEL` (D15); the record over `glidex-ops` with the test kind (D16); the leader's runner, which resumes running operations on a new leader, retries with backoff, ends at a deadline or a cancel, and prunes after a week; `OperationService` and its REST twins with per-operation permissions (D17) and `?wait`; audit of ends (D18); gxctl `op list\|get\|watch\|cancel`; the users' docs | Built |
+| 3 | `GET /system/operations`, the `SLOW OPERATIONS` line of `cluster status` and gxctl, and the UI's card (D13) | Not started |
+
 ## 9. Open questions
 
 Answered 2026-11-28:
@@ -161,6 +173,6 @@ Open:
 
 | | |
 |---|---|
-| Spec \| Code | Design settled (2026-11-29). OP0 done (glidex-commons v0.2.1, hyperstor #484). OP1 started: glidex-commons pinned at v0.2.1, and the RPC table's type renamed `glidex_api::Rpc` (`RPCS`, `rpc()`; D14) |
-| Tests | The RPC table's tests, renamed with it (`glidex-api` `lib.rs`, `api::tests::every_route_maps_to_a_schema_action`) |
-| Not yet | The rest of OP1, then OP2–OP4; O6 open |
+| Spec \| Code | Design settled (2026-11-29; D15–D18 for OP1). OP0 done (glidex-commons v0.2.1, hyperstor #484). OP1 tasks 1 and 2 built: the RPC table's type renamed `glidex_api::Rpc` (D14); the `operations` table (67) and `Origin::Operations` behind feature level 3 (D15); `operations` in the control plane, on `glidex-ops`, with the test-only `sleep` kind (D16); the leader's runner (`operations::runner`); `glidex.operation.v1.OperationService` (Get, List, Watch, Cancel) and `GET /operations`, `GET /operations/{id}[?wait=N]`, `POST /operations/{id}/cancel`, checked per operation (D17); audit of ends as `system:<controller>` and of cancels under the kind's start action (D18); gxctl `op list\|get\|watch\|cancel`; the REST, RPC and gxctl docs |
+| Tests | `operations::tests`: the record, a retried start (D6), steps and progress, cancel, retries and backoff, deadline, prune, a row of an unknown kind, and a randomized run against a model (starts with repeats, cancels, failing tries, deadlines, a jumping clock, leader changes: at most one running per work, each ends once, a cancelled one never runs again, progress never goes back). `tests/operation_tests.rs`: REST and Connect through the router with authentication: visibility (`404`, filtered lists), filters, the cancel audited as `snapshotCluster`, `?wait`, the end's audit, `WatchOperation` to the end with a retry. `cluster_tests::operations_resume_on_a_new_leader_and_wait_for_every_server`: refused below the feature level, resumed to done by a new leader, cancelled through a follower after the leader changed, each ended once. gxctl's `op` output. The RPC table's tests (`glidex-api` `lib.rs`, `every_route_maps_to_a_schema_action`) |
+| Not yet | OP1 task 3 (`/system/operations`, `SLOW OPERATIONS`, the UI card); the UI's generated TypeScript for `operation.proto` (`buf generate`, not run yet); OP2–OP4; O6 open |

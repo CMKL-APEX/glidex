@@ -138,6 +138,9 @@ tables! {
     // The default cap of the admissions of each directory trusted as a
     // whole (spec/19-tenancy.md D96).
     TrustedDirectoryCaps = 66 => "trusted_directory_caps",
+    // Long operations (spec/34-operations.md D2), written only once every
+    // server has `OPERATIONS_FEATURE_LEVEL` (D15).
+    Operations = 67 => "operations",
 }
 
 /// Whose a table's records are (spec/19-tenancy.md §4): a directory's (they
@@ -191,6 +194,11 @@ pub enum Origin {
     Network,
     Migration,
     System,
+    /// The long-operation runner's writes to `operations` (spec/34-operations.md
+    /// D15): the leader's own, never a node's. Used only once every server
+    /// has `OPERATIONS_FEATURE_LEVEL`, since a member of the release before
+    /// can't read a write set with an origin it doesn't know.
+    Operations,
 }
 
 impl Origin {
@@ -244,6 +252,10 @@ mod tests {
             ),
             (1, 4, 25, 26)
         );
+        assert_eq!(TableId::Operations as u16, 67);
+        assert_eq!(TableId::Operations.scope(), Scope::Cluster);
+        // The runner's writes are the leader's: never forwarded by a node.
+        assert!(!Origin::Operations.is_node_status());
         for &t in TableId::ALL {
             assert_eq!(TableId::from_name(t.name()), Some(t));
             assert_eq!(TableId::from_id(t as u16), Some(t));

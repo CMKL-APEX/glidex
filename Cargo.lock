@@ -1455,9 +1455,11 @@ dependencies = [
  "glidex-api",
  "glidex-auth",
  "glidex-authd",
+ "glidex-control-plane",
  "glidex-dpu",
  "glidex-hv-client",
  "glidex-netd",
+ "glidex-ops",
  "glidex-ovn",
  "glidex-ovs",
  "glidex-raftstore",
@@ -1605,6 +1607,18 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "glidex-ops"
+version = "0.2.1"
+source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.2.1#35225be9fda27b30d1201a2e0093a421e3d5423d"
+dependencies = [
+ "glidex-raftstore",
+ "redb",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

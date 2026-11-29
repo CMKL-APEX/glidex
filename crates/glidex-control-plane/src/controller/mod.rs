@@ -189,6 +189,7 @@ impl VmManager {
         let me = self.arc();
         let m2 = me.clone();
         let m3 = me.clone();
+        let m4 = me.clone();
         vec![
             tokio::spawn(async move {
                 loop {
@@ -213,6 +214,9 @@ impl VmManager {
                     m2.reconcile_ovn().await;
                 }
             }),
+            // Long operations, on the leader (spec/34-operations.md D3): a
+            // new leader resumes the running ones.
+            tokio::spawn(crate::operations::runner::run(m4)),
         ]
     }
 

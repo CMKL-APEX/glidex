@@ -18,6 +18,7 @@ pub mod metering;
 pub mod models;
 pub mod network;
 pub mod node;
+pub mod operations;
 pub mod ovn_settings;
 pub mod paths;
 pub mod pci;

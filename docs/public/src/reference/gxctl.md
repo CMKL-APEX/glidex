@@ -374,3 +374,17 @@ See [Authentication](../operator-guide/authentication.md),
 | `node import approve <plan> [--project src=existing\|src=new:name]… [--network a=b]… [--credential proj/user=new]… [--over-quota] [--dry-run]` | Approve an import with its mappings |
 
 See [Clusters](../operator-guide/clusters.md).
+
+## Long operations
+
+An action that outlives its request (a migration, a disk move) is a long
+operation, found by id ([REST](../api/rest.md#long-operations)). You see
+the operations whose target you can read.
+
+| Command | Effect |
+|---|---|
+| `op list [--kind <kind>] [--target <target>] [--state running\|done\|failed\|cancelled] [--project <project>]`, `op` | Operations, newest first: id, kind, target, state (`cancelling` once a cancel is asked), progress, start and message |
+| `op get <id>` | One operation in detail: phase, progress, failed tries and the next, deadline, who started it, a cancel asked |
+| `op watch <id>` | Follow it until it ends, a line per change; exits non-zero unless it ends done. Ctrl-C stops following, not the operation |
+| `op cancel <id>` | Ask it to stop; it ends cancelled at its next step, after undoing what its kind can. Takes the action that starts its kind |
+
