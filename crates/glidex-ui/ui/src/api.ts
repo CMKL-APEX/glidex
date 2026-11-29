@@ -96,6 +96,7 @@ import { createGrpcWebTransport } from "@connectrpc/connect-web";
 import { ErrorDetailsSchema } from "./gen/glidex/api/v1/errors_pb";
 import { ErrorInfoSchema } from "./gen/google/rpc/error_details_pb";
 import { VmService, type CreateVmRequestJson } from "./gen/glidex/vm/v1/vm_pb";
+import { OperationService, type OperationJson } from "./gen/glidex/operation/v1/operation_pb";
 import { WatchEventsResponseSchema, WatchKind, WatchService, type WatchEventsResponseJson } from "./gen/glidex/watch/v1/watch_pb";
 import {
   AuditService,
@@ -780,6 +781,18 @@ export const migrateVm = (id: string, node?: string, downtimeMs?: number) =>
 /** Cancel a migration whose guest hasn't moved; after that it finishes. */
 export const cancelMigration = (id: string) =>
   rpc(VmService.method.cancelMigration, { id }).then((r) => r.vm as VmResponse);
+
+// ---- long operations (spec/34-operations.md) ----------------------------------
+
+/** One long operation; not found when the caller can't read its target (D17). */
+export const getOperation = (id: string) =>
+  rpc(OperationService.method.getOperation, { id }).then((r) => r.operation ?? ({ id } as OperationJson));
+
+/** Ask an operation to stop; it ends when its runner has stopped it (D5). A
+ * `migrate` operation's cancel is the migration's, needing `migrateVm` on the
+ * VM (D21). */
+export const cancelOperation = (id: string) =>
+  rpc(OperationService.method.cancelOperation, { id }).then((r) => r.operation ?? ({ id } as OperationJson));
 
 /** Start a VM; with `node`, a stopped one placed elsewhere is placed
  * again there first (spec/32-live-migration.md LM0; needs `placeVm`). */

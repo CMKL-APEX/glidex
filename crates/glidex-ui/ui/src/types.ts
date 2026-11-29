@@ -123,6 +123,9 @@ export interface VmResponse {
   /** A live migration in progress, or the last one if it failed
    * (spec/32-live-migration.md §4). */
   migration?: VmMigration;
+  /** The long operation running on the VM, its migration's
+   * (spec/34-operations.md D7); follow it with `getOperation`. */
+  operation?: string;
 }
 
 export type MigrationPhase =
@@ -144,7 +147,13 @@ export interface VmMigration {
   started_at?: string;
   updated_at?: string;
   downtime_ms?: number;
+  /** Memory sent so far (bytes), and the pass over the guest's memory
+   * (spec/32-live-migration.md §14). */
+  bytes?: string;
+  iteration?: string;
   reason?: string;
+  /** The `migrate` operation that follows it (spec/34-operations.md D19). */
+  operation?: string;
 }
 
 const MIGRATION_PHASES: Partial<Record<MigrationPhase, string>> = {
