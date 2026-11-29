@@ -444,7 +444,7 @@ pub async fn status(
 ) -> ServiceResult<pb::GetClusterStatusResponse> {
     let c = call;
     c.require(Ent::Cluster, EntitySet::new())?;
-    let v = match c.manager().cluster() {
+    let mut v = match c.manager().cluster() {
         Some(cl) => {
             let mut v = manage::status_of(&cl);
             // Port checks open connections to every node: opt in (`?ports=true`).
@@ -458,6 +458,13 @@ pub async fn status(
             json!({ "clustered": false, "nodes": c.manager().nodes().list().unwrap_or_default().iter().map(|n| json!({ "id": n.meta.id, "name": n.spec.name, "role": n.spec.role, "phase": n.status.phase })).collect::<Vec<_>>() })
         }
     };
+    // Operations that need a look (spec/34-operations.md D13), on a
+    // standalone host as on a server. An agent has no operations table.
+    if !c.manager().is_agent()
+        && let Some(slow) = crate::service::operation::slow_status(c.manager())
+    {
+        v["slow_operations"] = slow;
+    }
     proto_of(v, STATUS)
 }
 

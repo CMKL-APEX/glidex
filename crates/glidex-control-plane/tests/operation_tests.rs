@@ -2,7 +2,7 @@
 //! D18), with authentication on: `GET /operations`, `GET /operations/{id}`
 //! (`?wait`), `POST /operations/{id}/cancel` and `OperationService` over
 //! Connect, with the test kind (D16) and the leader's runner; and how they
-//! are watched (D13): `GET /system/operations`.
+//! are watched (D13): `GET /system/operations` and `cluster status`.
 
 mod common;
 
@@ -131,10 +131,15 @@ impl H {
         )
     }
 
-    /// A unary RPC over Connect with JSON.
+    /// A unary RPC of `OperationService` over Connect with JSON.
     async fn rpc(&self, method: &str, body: Value, who: &str) -> (StatusCode, Value) {
+        self.rpc_on(&format!("{SVC}/{method}"), body, who).await
+    }
+
+    /// A unary RPC at `path` over Connect with JSON.
+    async fn rpc_on(&self, path: &str, body: Value, who: &str) -> (StatusCode, Value) {
         let req = self
-            .request("POST", &format!("{SVC}/{method}"), who)
+            .request("POST", path, who)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();
@@ -511,4 +516,70 @@ async fn system_operations_counts_by_kind_and_lists_the_ones_that_need_a_look() 
     // Still refused with operations to show.
     let (st, _) = h.rest("GET", "/system/operations", &bt).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_status_carries_the_slow_operations() {
+    let h = harness();
+    let admin = h.admin("ada");
+    let at = h.token(&admin);
+    let (st, v) = h.rest("GET", "/cluster/status", &at).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v.get("slow_operations").is_none(), "none: absent: {v}");
+
+    // Here on a standalone host, which runs operations too.
+    let (retrying, _, _) = three_operations(&h);
+    let (st, v) = h.rest("GET", "/cluster/status", &at).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["clustered"], false, "{v}");
+    assert_eq!(
+        v["slow_operations"],
+        json!({
+            "count": 1,
+            "operations": [{
+                "id": retrying,
+                "kind": "sleep",
+                "target": "cluster",
+                "reason": "retrying",
+                "attempts": 3,
+            }],
+        }),
+        "{v}"
+    );
+    let (st, v) = h
+        .rpc_on(
+            "/glidex.cluster.v1.ClusterService/GetClusterStatus",
+            json!({}),
+            &at,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["slow_operations"]["count"], 1, "{v}");
+
+    // It counts them all and names the oldest 5.
+    let now = glidex_ops::now_ms();
+    for steps in 10..16 {
+        let id = h.start(Work::Sleep {
+            ms: 60_000,
+            steps,
+            fail: 0,
+        });
+        h.app
+            .manager
+            .operations()
+            .update(&id, |o| {
+                o.meta.created_ms = now + u64::from(steps);
+                for _ in 0..4 {
+                    o.retry("no", now);
+                }
+            })
+            .unwrap();
+    }
+    let (st, v) = h.rest("GET", "/cluster/status", &at).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let s = &v["slow_operations"];
+    assert_eq!(s["count"], 7, "{v}");
+    let shown = s["operations"].as_array().unwrap();
+    assert_eq!(shown.len(), 5, "{v}");
+    assert_eq!(shown[0]["id"], retrying.as_str(), "the oldest first: {v}");
 }

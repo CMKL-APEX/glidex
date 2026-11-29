@@ -329,6 +329,25 @@ message PortCheck {
   optional bool reachable = 4;
 }
 
+// A running long operation that needs a look (spec/34-operations.md D13).
+message SlowOperation {
+  string id = 1;
+  string kind = 2;
+  string target = 3;
+  // `retrying` (3 failed tries or more) or `near deadline` (less than a
+  // tenth of its time left).
+  string reason = 4;
+  // Failed tries so far.
+  uint32 attempts = 5;
+}
+
+message SlowOperations {
+  // How many need a look.
+  uint32 count = 1;
+  // The oldest of them, at most 5.
+  repeated SlowOperation operations = 2;
+}
+
 message GetClusterStatusRequest {
   // Check that every node's ports answer (opens connections).
   bool ports = 1;
@@ -351,6 +370,9 @@ message GetClusterStatusResponse {
   // Through a node's UI: the server that answered.
   ServedBy served_by = 12 [json_name = "served_by"];
   repeated PortCheck ports = 13;
+  // Running long operations that need a look (`GET /system/operations`
+  // has them all); absent when there are none.
+  SlowOperations slow_operations = 14 [json_name = "slow_operations"];
 }
 
 // ---- tokens, promotion, dissolution, rotation -------------------------------------
