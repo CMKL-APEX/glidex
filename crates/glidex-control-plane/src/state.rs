@@ -2079,7 +2079,10 @@ impl VmManager {
         }
     }
 
-    async fn refresh_vms(&self, ids: &[String]) {
+    /// Bring the cached records of `ids` to the store's: a writer that
+    /// answers an API call calls it, so a read after the answer sees the
+    /// write without waiting for the store's notification.
+    pub(crate) async fn refresh_vms(&self, ids: &[String]) {
         // Read under the lock: a table read from before a write that holds
         // it would put that write's old record back.
         let mut vms = self.vms.write().await;

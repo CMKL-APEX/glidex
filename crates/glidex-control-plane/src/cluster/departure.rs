@@ -1025,6 +1025,9 @@ impl VmManager {
                 Ok(())
             })
             .map_err(failed)?;
+        // The cache follows the store asynchronously; a `GET /vms/{id}`
+        // right after this answer must not find a forgotten VM (glidex#719).
+        self.refresh_vms(&bundle.vm_ids).await;
         let _ = self.leave_ovn_membership(&n, true).await;
         let _ = c.finish_raft_removals().await;
         // Offline, the cluster can't know the key was destroyed: a server always rotates.
