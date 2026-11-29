@@ -307,3 +307,33 @@ test("the Raft card has no warning while the log applies", async ({ page }) => {
   await expect(page.getByText("Leader, term 3")).toBeVisible();
   await expect(page.getByText("No change has been applied")).toHaveCount(0);
 });
+
+test("the Slow operations card lists the operations that need a look", async ({ page }) => {
+  await mockCluster(page);
+  await rpcRoute(page, `${CLUSTER_SVC}/GetClusterStatus`, () =>
+    ok({
+      ...STATUS,
+      slow_operations: {
+        count: 2,
+        operations: [
+          { id: "0123456789abcdef", kind: "sleep", target: "cluster", reason: "retrying", attempts: 4 },
+          { id: "fedcba9876543210", kind: "sleep", target: "cluster", reason: "near deadline" },
+        ],
+      },
+    }),
+  );
+  await page.goto("/cluster");
+  const alert = page.getByRole("alert").filter({ hasText: "need a look" });
+  await expect(alert).toContainText("2 running operations need a look");
+  const rows = page.getByTestId("slow-operations").getByRole("row");
+  await expect(rows.filter({ hasText: "0123456789abcdef" })).toContainText("retrying");
+  await expect(rows.filter({ hasText: "0123456789abcdef" })).toContainText("4 tries");
+  await expect(rows.filter({ hasText: "fedcba9876543210" })).toContainText("near deadline");
+});
+
+test("there is no Slow operations card while none needs a look", async ({ page }) => {
+  await mockCluster(page);
+  await page.goto("/cluster");
+  await expect(page.getByText("Leader, term 3")).toBeVisible();
+  await expect(page.getByText("Slow operations")).toHaveCount(0);
+});

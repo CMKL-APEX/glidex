@@ -17,7 +17,7 @@ console WebSocket is `VmService.Console`.
   (`/auth/accounts`), the [passkey ceremonies](rest.md#passkeys), the
   [token exchange](rest.md#token-exchange-for-workloads), a directory's
   OpenID endpoints (`/d/{directory}/…`), CSV exports, the cluster
-  snapshot, `/system/reconcile`, the [SCIM
+  snapshot, `/system/reconcile`, `/system/operations`, the [SCIM
   endpoints](rest.md#scim-20-for-identity-providers) identity providers
   call, and the [endpoints](rest.md#trust-between-organizations)
   clusters and directories of different organizations call on each

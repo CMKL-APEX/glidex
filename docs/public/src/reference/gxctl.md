@@ -347,7 +347,7 @@ See [Authentication](../operator-guide/authentication.md),
 
 | Command | Effect |
 |---|---|
-| `cluster status`, `cluster` | Raft group, nodes, versions and port reachability; says so on a standalone host. `! STALLED since …` when this server's log has applied nothing for 10 election timeouts ([troubleshooting](../operator-guide/troubleshooting.md#a-cluster-stops-committing)) |
+| `cluster status`, `cluster` | Raft group, nodes, versions and port reachability; says so on a standalone host. `! STALLED since …` when this server's log has applied nothing for 10 election timeouts ([troubleshooting](../operator-guide/troubleshooting.md#a-cluster-stops-committing)). `! SLOW OPERATIONS <n> (<id> <kind> <target>: <reason>, <n> tries; …) — gxctl op get <id>` while long operations are retrying or near their deadline (the oldest 5 named; [below](#long-operations)) |
 | `cluster init [--advertise <ip:port>] [--tunnel-ip <ip>] --force` | Make this host a cluster of one (keeps a backup; can't be undone) |
 | `cluster join-token [--role agent\|server] [--ttl <hours>h] [--allow-import]` | Create a one-time join token, printed once (default role `agent`) |
 | `cluster join --server <ip:8842> [--role server\|agent] [--advertise <ip:port>] [--tunnel-ip <ip>] [--name <name>] [--token-file <file>] [--import]` | Join this host to a cluster. The token is read from the file (mode `0600`) or stdin, never from the command line. `--import` brings this host's VMs and disks once an administrator approves |
@@ -387,4 +387,15 @@ the operations whose target you can read.
 | `op get <id>` | One operation in detail: phase, progress, failed tries and the next, deadline, who started it, a cancel asked |
 | `op watch <id>` | Follow it until it ends, a line per change; exits non-zero unless it ends done. Ctrl-C stops following, not the operation |
 | `op cancel <id>` | Ask it to stop; it ends cancelled at its next step, after undoing what its kind can. Takes the action that starts its kind |
+
+`cluster status` (on a standalone host too) prints a line when running
+operations need a look:
+
+```text
+  ! SLOW OPERATIONS 2 (0123456789abcdef migrate vm 7f…: retrying, 4 tries; 89abcdef01234567 migrate vm 2c…: near deadline) — gxctl op get <id>
+```
+
+`retrying` is an operation 3 tries or more of which have failed;
+`near deadline` one with less than a tenth of its time left. The
+summary by kind is `GET /system/operations` ([REST](../api/rest.md#get-systemoperations)).
 

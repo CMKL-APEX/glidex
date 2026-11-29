@@ -193,10 +193,40 @@ fn join_token_request(args: &[&str]) -> Result<CreateJoinTokenRequest, String> {
     })
 }
 
+/// The `SLOW OPERATIONS` line (spec/34-operations.md D13): running
+/// operations that need a look, when there are any.
+fn slow_line(v: &GetClusterStatusResponse) -> Option<String> {
+    let s = v.slow_operations.as_option().filter(|s| s.count > 0)?;
+    let mut each: Vec<String> = s
+        .operations
+        .iter()
+        .map(|o| {
+            let tries = match o.attempts {
+                0 => String::new(),
+                1 => ", 1 try".into(),
+                n => format!(", {n} tries"),
+            };
+            format!("{} {} {}: {}{tries}", o.id, o.kind, o.target, o.reason)
+        })
+        .collect();
+    let more = (s.count as usize).saturating_sub(s.operations.len());
+    if more > 0 {
+        each.push(format!("{more} more"));
+    }
+    Some(format!(
+        "  {} SLOW OPERATIONS {} ({}) — gxctl op get <id>",
+        "!".yellow(),
+        s.count,
+        each.join("; ")
+    ))
+}
+
 /// What `cluster status` prints.
 fn status_lines(v: &GetClusterStatusResponse) -> Vec<String> {
     if v.clustered != Some(true) {
-        return vec!["This host is standalone (not in a cluster).".into()];
+        let mut out = vec!["This host is standalone (not in a cluster).".to_string()];
+        out.extend(slow_line(v));
+        return out;
     }
     let name = text(&v.name);
     let mut out = vec![format!(
@@ -239,6 +269,7 @@ fn status_lines(v: &GetClusterStatusResponse) -> Vec<String> {
             }
         }
     }
+    out.extend(slow_line(v));
     for n in &v.nodes {
         out.push(format!(
             "  node {:<16} {:<7} {:<10} {}  v{} level {}",
@@ -1534,7 +1565,7 @@ mod tests {
     }
 
     #[test]
-    fn status_shows_raft_nodes_and_ports() {
+    fn status_shows_raft_nodes_ports_and_slow_operations() {
         let standalone = GetClusterStatusResponse {
             clustered: Some(false),
             ..Default::default()
@@ -1542,6 +1573,21 @@ mod tests {
         assert_eq!(
             status_lines(&standalone),
             ["This host is standalone (not in a cluster)."]
+        );
+        // A standalone host runs operations too: those that need a look.
+        let standalone: GetClusterStatusResponse = serde_json::from_str(
+            r#"{"clustered": false, "slow_operations": {"count": 1, "operations": [
+                {"id": "0123456789abcdef", "kind": "sleep", "target": "cluster",
+                 "reason": "near deadline"}]}}"#,
+        )
+        .unwrap();
+        let l: Vec<String> = status_lines(&standalone).iter().map(|l| plain(l)).collect();
+        assert_eq!(
+            l,
+            [
+                "This host is standalone (not in a cluster).",
+                "  ! SLOW OPERATIONS 1 (0123456789abcdef sleep cluster: near deadline) — gxctl op get <id>",
+            ]
         );
         let v: GetClusterStatusResponse = serde_json::from_str(
             r#"{"clustered": true, "cluster_id": "c-1", "node_id": "n-1", "name": "alpha",
@@ -1553,6 +1599,9 @@ mod tests {
                     "learners": [{"raft_id": "2", "name": "beta", "address": "10.0.0.2:8843"}],
                     "last_log_index": "120", "last_applied": "118",
                     "stalled_since": "2026-11-03T06:29:00Z"},
+                "slow_operations": {"count": 7, "operations": [
+                    {"id": "abc123", "kind": "sleep", "target": "cluster", "reason": "retrying", "attempts": 4},
+                    {"id": "def456", "kind": "sleep", "target": "cluster", "reason": "near deadline", "attempts": 1}]},
                 "nodes": [{"id": "n-1", "name": "alpha", "role": "NODE_ROLE_SERVER",
                     "phase": "NODE_PHASE_ACTIVE", "advertise": "10.0.0.1:8842", "version": "0.9.0",
                     "feature_level": 3, "ready": "CONDITION_STATUS_TRUE"},
@@ -1571,6 +1620,7 @@ mod tests {
                 "  ! STALLED since 2026-11-03 06:29 UTC: nothing applied, 2 entries wait",
                 "    voter    alpha  10.0.0.1:8843",
                 "    learner  beta  10.0.0.2:8843",
+                "  ! SLOW OPERATIONS 7 (abc123 sleep cluster: retrying, 4 tries; def456 sleep cluster: near deadline, 1 try; 5 more) — gxctl op get <id>",
                 "  node alpha            server  Active     10.0.0.1:8842  v0.9.0 level 3",
                 "  node beta             agent   Draining     v level -",
                 "  Feature level: 3",

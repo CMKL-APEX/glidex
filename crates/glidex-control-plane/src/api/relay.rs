@@ -485,6 +485,7 @@ mod tests {
         }
         for p in [
             "/system/bindings",
+            "/system/operations",
             "/vms",
             "/cluster/status",
             "/cluster/dissolve",

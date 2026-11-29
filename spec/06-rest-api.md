@@ -147,6 +147,7 @@ reported as `404`.
 | `POST` | `/vms/{id}/devices` | `attach_device` | Add a VFIO PCI device to the spec (hot-plugged while running) |
 | `DELETE` | `/vms/{id}/devices` | `detach_device` | Remove a VFIO PCI device from the spec (hot-unplugged while running) |
 | `GET` | `/system/reconcile` | `system_reconcile` | Controller status: runner, bus, netd, queue, orphans, unknown VMs |
+| `GET` | `/system/operations` | `operations::system` | Long operations by kind (running, ended in the last hour, oldest age) and the ones that need a look; `readSystemStatus` (34-operations.md D13) |
 | `GET` | `/pci-devices` | `list_pci_devices` | Enumerate host PCI devices, with NUMA node and readiness (22-host-topology.md §5.1) |
 | `GET` | `/pci-pools` | `nodes::pci_pools` | Device pools (22-host-topology.md §9.1, action `listPciPools`); `?project=`: the pools that project may use (`usePciPool`), free counts only, for anyone who can read the project (`readProject`) |
 | `GET` | `/host/topology` | `host_topology` | This host's topology tree (22-host-topology.md §3.2, action `readHostTopology`) |

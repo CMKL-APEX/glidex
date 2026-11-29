@@ -343,3 +343,42 @@ pub fn conflict(op: &Op) -> ServiceError {
     e.details = serde_json::json!({ "operation": op.meta.id });
     e
 }
+
+/// How operations go now (D13): what `GET /system/operations` answers, and
+/// what `cluster status` takes its slow operations from. Empty, and not
+/// enabled, until every server has the operations table (D15). The caller
+/// has checked Cedar.
+pub fn summary(m: &crate::state::VmManager) -> ServiceResult<crate::operations::summary::Summary> {
+    use crate::operations::summary;
+    if !m.operations_supported() {
+        return Ok(summary::disabled());
+    }
+    let ops = m.operations().list().map_err(store_err)?;
+    Ok(summary::summarize(&ops, glidex_ops::now_ms()))
+}
+
+/// The slow operations of `cluster status` (D13): how many, and the first
+/// [`SHOWN`](crate::operations::summary::SHOWN), as its JSON; `None` when
+/// there are none (or the store can't be read: the status still answers).
+pub fn slow_status(m: &crate::state::VmManager) -> Option<serde_json::Value> {
+    use crate::operations::summary::SHOWN;
+    let s = summary(m).ok()?;
+    if s.slow.is_empty() {
+        return None;
+    }
+    let shown: Vec<serde_json::Value> = s
+        .slow
+        .iter()
+        .take(SHOWN)
+        .map(|o| {
+            serde_json::json!({
+                "id": o.id,
+                "kind": o.kind,
+                "target": o.target,
+                "reason": o.reason.as_str(),
+                "attempts": o.attempts,
+            })
+        })
+        .collect();
+    Some(serde_json::json!({ "count": s.slow.len(), "operations": shown }))
+}
