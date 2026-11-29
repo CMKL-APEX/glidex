@@ -804,6 +804,37 @@ id or its name.
 | `POST` | `/imports/{plan}/approve` | Approve a plan with mappings (`dry_run` checks only) |
 | `POST` | `/imports/{plan}/reject` | Reject a plan |
 
+### Long operations
+
+An action that outlives its request (a migration, a disk move, an image
+import) is a long operation: a record you can find by id, list, follow
+and cancel, kept a week after it ends. Each has a `kind`, a `target`
+(`vm 7f…`, `cluster`), a `state` (`OPERATION_STATE_RUNNING`, `…_DONE`,
+`…_FAILED`, `…_CANCELLED`), progress (`done` of `total`, in `unit`),
+`phase`, `message`, its failed tries (`attempts`, `last_error`,
+`next_try_unix`), `deadline_unix`, who started it (`created_by`,
+`started_unix`), when it ended (`finished_unix`), the target's `project`
+and `tenant`, and a cancel asked for (`cancel_requested_by`,
+`cancel_requested_unix`). A failed try is retried after a wait that
+doubles from 1 s up to 5 minutes; an operation past its deadline ends as
+failed.
+
+You see an operation if you can read its target; one you can't is
+`404 not_found`, and lists leave it out. Cancelling one takes the action
+that starts its kind, and is audited under that action. A cancel asks;
+the operation ends as `…_CANCELLED` at its next step, after undoing what
+its kind can. `gxctl op …` wraps these routes.
+
+In a cluster where some servers still run a release without long
+operations, there are none: lists are empty, and starting one is `503
+operations_unavailable`.
+
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/operations` | Operations you can see, newest first. Filters: `kind`, `target`, `state` (`running`, `done`, `failed`, `cancelled`), `project` (id or name) |
+| `GET` | `/operations/{id}` | One operation; with `?wait=N`, held until it ends or `N` seconds pass (at most 300) |
+| `POST` | `/operations/{id}/cancel` | Ask it to stop; answers it, still running until its runner ends it. One that has ended is answered as it is |
+
 ### System
 
 | Method | Path | What it does |

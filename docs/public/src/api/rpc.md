@@ -95,6 +95,7 @@ server fault.
 |---|---|---|
 | `WatchService.Watch` | Server stream | `GET /watch` |
 | `WatchService.WatchEvents` | Server stream | None |
+| `OperationService.WatchOperation` | Server stream | None (`GET /operations/{id}?wait=N` waits for the end) |
 | `VmService.Console` | Bidirectional stream | The console WebSocket |
 
 Opening a stream is authorized and audited like a unary call: a refusal
@@ -119,6 +120,12 @@ one for a fresh snapshot.
 the events it has (as its events list answers them), `…_SYNCED`, then
 each new event as it happens, with keep-alives and expiry as on `Watch`.
 It needs read access to the object.
+
+**`WatchOperation`** follows one long operation (`id`): the operation
+as it is now, then each change, until it has ended; the last message is
+the operation as it ended, then the stream closes. With nothing new for
+15 s the server sends the operation again. It needs read access to the
+operation's target.
 
 **`Console`** is the VM's serial console both ways. The first request
 must be `{open: {id}}`, within 30 s; then send keystrokes as
@@ -538,6 +545,19 @@ same ids and names.
 |  | `GetImport` | `GET /imports/{plan}` |
 |  | `ApproveImport` | `POST /imports/{plan}/approve` |
 |  | `RejectImport` | `POST /imports/{plan}/reject` |
+
+### `glidex.operation.v1`
+
+Long operations ([REST](rest.md#long-operations)). Every method is open
+to any authenticated caller and checked per operation: reading one takes
+reading its target, cancelling one the action that starts its kind.
+
+| Service | Method | REST twin |
+|---|---|---|
+| `OperationService` | `GetOperation` | `GET /operations/{id}` |
+|  | `ListOperations` | `GET /operations` |
+|  | `WatchOperation` (server stream) | None |
+|  | `CancelOperation` | `POST /operations/{id}/cancel` |
 
 ### `glidex.watch.v1`
 
