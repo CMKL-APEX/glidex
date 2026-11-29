@@ -1104,13 +1104,7 @@ pub async fn migrate_vm(
             .manager()
             .start_migration(&vm.id, req.node.as_deref(), req.downtime_ms, &call.actor())
             .await
-            .map_err(|e| {
-                super::operation::with_running(
-                    call.manager(),
-                    &crate::operations::vm_target(&vm.id),
-                    manager_err(e),
-                )
-            })?;
+            .map_err(manager_err)?;
         let operation = started.operation.map(|(op, new)| {
             super::operation::started(call, &op, new);
             super::operation::op_pb(&op)
@@ -1149,19 +1143,28 @@ pub async fn migrate_vm(
 
 /// `POST /vms/{id}/migrate/cancel` (spec/32-live-migration.md §4): the
 /// cancel of a migration whose guest hasn't moved; after that, the VM as it
-/// is, with the migration finishing.
+/// is, with the migration finishing. A migration followed by a running
+/// operation is cancelled through it (spec/34-operations.md D21;
+/// [`VmManager::cancel_migration`](crate::state::VmManager)), audited
+/// under `migrateVm` as the caller, with `details.operation`, and answered
+/// with the operation.
 pub async fn cancel_migration(
     call: &Call,
     req: pb::CancelMigrationRequest,
 ) -> ServiceResult<pb::CancelMigrationResponse> {
     let (vm, _, _) = visible_vm(call, &req.id).await?;
-    let vm = call
+    let (vm, op) = call
         .manager()
         .cancel_migration(&vm.id, &call.actor())
         .await
         .map_err(manager_err)?;
+    if let Some(op) = &op {
+        call.detail("operation", serde_json::json!(op.meta.id));
+        call.detail("operation_kind", serde_json::json!(op.spec.work.kind()));
+    }
     Ok(pb::CancelMigrationResponse {
         vm: vm_pb(call, &vm).into(),
+        operation: op.as_ref().map(super::operation::op_pb).into(),
         ..Default::default()
     })
 }

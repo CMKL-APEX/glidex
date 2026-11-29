@@ -3394,6 +3394,452 @@ async fn a_migrations_operation_follows_its_record() {
     assert_eq!(asked, want, "{cancels:?}");
 }
 
+/// The `code` and `details` of a Connect error answer: `ErrorInfo.reason`
+/// and the JSON of `glidex.api.v1.ErrorDetails` (spec/18-grpc.md §7).
+fn connect_error(v: &Value) -> (Option<String>, Value) {
+    use base64::Engine as _;
+    use buffa::Message as _;
+    let decode = |ty: &str| {
+        let d = v["details"]
+            .as_array()?
+            .iter()
+            .find(|d| d["type"] == ty)?
+            .clone();
+        base64::engine::general_purpose::STANDARD_NO_PAD
+            .decode(d["value"].as_str()?.trim_end_matches('='))
+            .ok()
+    };
+    let reason = decode("google.rpc.ErrorInfo").map(|b| {
+        glidex_api::proto::google::rpc::ErrorInfo::decode_from_slice(&b)
+            .unwrap()
+            .reason
+    });
+    let details = decode("glidex.api.v1.ErrorDetails")
+        .map(|b| {
+            let d =
+                glidex_api::proto::glidex::api::v1::ErrorDetails::decode_from_slice(&b).unwrap();
+            serde_json::from_str(&d.json).unwrap()
+        })
+        .unwrap_or(Value::Null);
+    (reason, details)
+}
+
+/// The old cancel routes of a migration and the actions it refuses, with
+/// its operation (spec/34-operations.md D21, D22, D9): while a migration
+/// with an operation runs, stop, delete, place, `start --node` and a
+/// migrate to another node answer `409 migrating` with `details.operation`,
+/// over REST and RPC alike; one without an operation (below the feature
+/// level, D23) answers `migrating` without it, and its cancel acts as
+/// before. `POST /vms/{id}/migrate/cancel` and `CancelMigration` cancel
+/// through the operation: answered as before plus the operation, asked
+/// again (by either route) the same; before the switch it ends cancelled,
+/// after it done. Each runner's cancel step and each end are audited once
+/// as `system:migration`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_migrations_old_cancel_routes_and_its_refusals_name_its_operation() {
+    use glidex_control_plane::models::{InstanceRef, Migration, MigrationPhase};
+    use glidex_control_plane::operations::State;
+    let _one = serial().await;
+    let (server, other) = server_and_agent().await;
+    let agent = idle_agent(&server, "agent2").await;
+    let server_id = server.manager.local_node_id();
+    let agent_id = agent.manager.local_node_id();
+    let other_id = other.manager.local_node_id();
+    let mut ids = Vec::new();
+    for name in ["via-rest", "via-rpc", "late", "old"] {
+        let (s, v) = call(
+            &server,
+            "POST",
+            "/vms",
+            Some(vm_body(name, &server_id)),
+            &[],
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        ids.push(vm_of(&v)["id"].as_str().unwrap().to_string());
+    }
+    for id in &ids {
+        wait_for("the VMs placed", || async {
+            server
+                .manager
+                .get_vm(id)
+                .await
+                .unwrap()
+                .status
+                .placement
+                .is_some()
+        })
+        .await;
+    }
+    let (via_rest, via_rpc, late, old) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    let placement = server
+        .manager
+        .get_vm(via_rest)
+        .await
+        .unwrap()
+        .status
+        .placement
+        .unwrap();
+    let start = |id: &str| {
+        let mut p = placement.clone();
+        p.node = agent_id.clone();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let m = Migration {
+            target: agent_id.clone(),
+            phase: MigrationPhase::Preparing,
+            started_at: now,
+            updated_at: now,
+            downtime_ms: 300,
+            placement: Some(p),
+            ..Default::default()
+        };
+        let (mgr, id, node) = (server.manager.clone(), id.to_string(), agent_id.clone());
+        async move {
+            mgr.__start_migration_for_tests(&id, Some(&node), m, "user:test")
+                .await
+                .unwrap()
+                .operation
+                .map(|(o, _)| o.meta.id)
+        }
+    };
+    let phase = |mgr: Arc<VmManager>, id: String| async move {
+        mgr.get_vm(&id)
+            .await
+            .ok()
+            .and_then(|v| v.status.migration)
+            .map(|m| m.phase)
+    };
+    // The target lets go of a cancelled migration, and the source fails it.
+    let let_go = |id: String| {
+        let (server, agent) = (server.manager.clone(), agent.manager.clone());
+        async move {
+            wait_for("the target to see Cancelling", || async {
+                phase(agent.clone(), id.clone()).await == Some(MigrationPhase::Cancelling)
+            })
+            .await;
+            agent
+                .write_migration(&id, |m| m.target_released = true)
+                .await
+                .expect("the target's release");
+            wait_for("the source to see the release", || async {
+                server
+                    .get_vm(&id)
+                    .await
+                    .unwrap()
+                    .status
+                    .migration
+                    .is_some_and(|m| m.target_released)
+            })
+            .await;
+            server
+                .write_migration(&id, |m| m.phase = MigrationPhase::Failed)
+                .await
+                .unwrap();
+        }
+    };
+    let ended = |id: String| {
+        let server = &server;
+        async move {
+            wait_for("the operation's end", || async {
+                !operation(server, &id).running()
+            })
+            .await;
+            operation(server, &id)
+        }
+    };
+    // Each action refused while `vm` migrates, over REST then RPC:
+    // `migrating`, with `operation` in its details when there is one.
+    let refused = |vm: String, op: Option<String>| {
+        let (server, other_id) = (&server, other_id.clone());
+        async move {
+            let want = op.map_or(Value::Null, |o| json!({ "operation": o }));
+            let rest: [(&str, String, Option<Value>); 5] = [
+                ("POST", format!("/vms/{vm}/stop"), Some(json!({}))),
+                ("DELETE", format!("/vms/{vm}"), None),
+                (
+                    "POST",
+                    format!("/vms/{vm}/place"),
+                    Some(json!({ "node": other_id })),
+                ),
+                (
+                    "POST",
+                    format!("/vms/{vm}/start?node={other_id}"),
+                    Some(json!({})),
+                ),
+                (
+                    "POST",
+                    format!("/vms/{vm}/migrate"),
+                    Some(json!({ "node": other_id })),
+                ),
+            ];
+            for (method, uri, body) in rest {
+                let (s, v) = call(server, method, &uri, body, &[]).await;
+                assert_eq!(s, StatusCode::CONFLICT, "{method} {uri}: {v}");
+                assert_eq!(v["error"], "migrating", "{method} {uri}: {v}");
+                assert_eq!(v["details"], want, "{method} {uri}: {v}");
+            }
+            for (rpc, body) in [
+                ("StopVm", json!({ "id": vm })),
+                ("DeleteVm", json!({ "id": vm })),
+                ("PlaceVm", json!({ "id": vm, "node": other_id })),
+                ("StartVm", json!({ "id": vm, "node": other_id })),
+                ("MigrateVm", json!({ "id": vm, "node": other_id })),
+            ] {
+                let (_, v) = call(
+                    server,
+                    "POST",
+                    &format!("/glidex.vm.v1.VmService/{rpc}"),
+                    Some(body),
+                    &[],
+                )
+                .await;
+                assert_eq!(v["code"], "failed_precondition", "{rpc}: {v}");
+                let (reason, details) = connect_error(&v);
+                assert_eq!(reason.as_deref(), Some("migrating"), "{rpc}: {v}");
+                assert_eq!(details, want, "{rpc}: {v}");
+            }
+        }
+    };
+
+    // Below the feature level: no operation, so `migrating` names none,
+    // and the old route cancels as before, answering no operation (D23).
+    set_feature_level(&server, 2).await;
+    assert_eq!(start(old).await, None);
+    refused(old.clone(), None).await;
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{old}/migrate/cancel"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        vm_of(&v)["migration"]["phase"],
+        "MIGRATION_PHASE_CANCELLING"
+    );
+    assert!(v["operation"].is_null(), "{v}");
+    let_go(old.clone()).await;
+    set_feature_level(&server, glidex_control_plane::node::FEATURE_LEVEL).await;
+    wait_for("the feature level to come back", || async {
+        server.manager.operations_supported()
+    })
+    .await;
+
+    // With an operation: every refusal names it.
+    let op1 = start(via_rest).await.expect("an operation");
+    refused(via_rest.clone(), Some(op1.clone())).await;
+
+    // The REST alias before the switch: Cancelling, as before, and the
+    // operation asked to stop.
+    wait_for("the target to see the record", || async {
+        phase(agent.manager.clone(), via_rest.clone()).await == Some(MigrationPhase::Preparing)
+    })
+    .await;
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{via_rest}/migrate/cancel"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        vm_of(&v)["migration"]["phase"],
+        "MIGRATION_PHASE_CANCELLING",
+        "{v}"
+    );
+    assert_eq!(v["operation"]["id"], op1.as_str(), "{v}");
+    let by = v["operation"]["cancel_requested_by"].clone();
+    assert!(by.is_string(), "{v}");
+    // Asked again, through either route: the same.
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{via_rest}/migrate/cancel"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["operation"]["id"], op1.as_str(), "{v}");
+    assert_eq!(v["operation"]["cancel_requested_by"], by, "{v}");
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/operations/{op1}/cancel"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the runner to have asked", || async {
+        operation(&server, &op1).status.cursor == b"stop-asked"
+    })
+    .await;
+    let_go(via_rest.clone()).await;
+    let o = ended(op1.clone()).await;
+    assert_eq!(o.status.state, State::Cancelled, "{o:?}");
+    // Nothing migrates now: as before.
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{via_rest}/migrate/cancel"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (StatusCode::CONFLICT, Some("not_migrating")),
+        "{v}"
+    );
+
+    // The RPC alias before the switch: the same.
+    let op2 = start(via_rpc).await.expect("an operation");
+    let (s, v) = call(
+        &server,
+        "POST",
+        "/glidex.vm.v1.VmService/CancelMigration",
+        Some(json!({ "id": via_rpc })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        vm_of(&v)["migration"]["phase"],
+        "MIGRATION_PHASE_CANCELLING",
+        "{v}"
+    );
+    assert_eq!(v["operation"]["id"], op2.as_str(), "{v}");
+    let_go(via_rpc.clone()).await;
+    let o = ended(op2.clone()).await;
+    assert_eq!(o.status.state, State::Cancelled, "{o:?}");
+    let (_, v) = call(
+        &server,
+        "POST",
+        "/glidex.vm.v1.VmService/CancelMigration",
+        Some(json!({ "id": via_rpc })),
+        &[],
+    )
+    .await;
+    assert_eq!(connect_error(&v).0.as_deref(), Some("not_migrating"), "{v}");
+
+    // After the switch: not cancelled, as before, and the operation ends
+    // done with the commit.
+    let op3 = start(late).await.expect("an operation");
+    wait_for("the target to see the record", || async {
+        phase(agent.manager.clone(), late.clone()).await == Some(MigrationPhase::Preparing)
+    })
+    .await;
+    agent
+        .manager
+        .write_migration(late, |m| m.phase = MigrationPhase::Copying)
+        .await
+        .expect("the target's ready");
+    server
+        .manager
+        .write_migration(late, |m| {
+            m.sent = true;
+            m.phase = MigrationPhase::Switching;
+        })
+        .await
+        .unwrap();
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{late}/migrate/cancel"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        vm_of(&v)["migration"]["phase"],
+        "MIGRATION_PHASE_SWITCHING",
+        "{v}"
+    );
+    assert_eq!(v["operation"]["id"], op3.as_str(), "{v}");
+    wait_for("the runner to have asked", || async {
+        operation(&server, &op3).status.cursor == b"stop-asked"
+    })
+    .await;
+    let received: InstanceRef = serde_json::from_value(json!({
+        "instance_id": "received-1", "runner": { "kind": "detached" }, "boot_id": "b",
+        "launched_generation": 1, "launched_at": 5,
+    }))
+    .unwrap();
+    wait_for("the target to see Switching", || async {
+        phase(agent.manager.clone(), late.clone()).await == Some(MigrationPhase::Switching)
+    })
+    .await;
+    agent
+        .manager
+        .write_migration(late, |m| m.received = Some(received.clone()))
+        .await
+        .expect("the target's received");
+    server
+        .manager
+        .write_migration(late, |m| m.source_released = true)
+        .await
+        .unwrap();
+    let o = ended(op3.clone()).await;
+    assert_eq!(o.status.state, State::Done, "{o:?}");
+
+    // The audit: each runner's cancel and each end once, as the
+    // migration's controller, with who started it and who cancelled.
+    // (Requests aren't audited here, where authentication is off: their
+    // lines are `operation_tests`'.)
+    for op in [&op1, &op2, &op3] {
+        wait_for("the end's audit line", || async {
+            !op_ends(&server, op).is_empty()
+        })
+        .await;
+    }
+    let db = server.manager.database();
+    let txn = db.begin_read().unwrap();
+    let t = txn
+        .open_table(glidex_control_plane::store::TableId::Audit.definition())
+        .unwrap();
+    let audit: Vec<Value> = t
+        .iter()
+        .unwrap()
+        .map(|r| serde_json::from_slice::<Value>(r.unwrap().1.value()).unwrap())
+        .collect();
+    for (op, vm, end) in [
+        (&op1, via_rest, "cancelled"),
+        (&op2, via_rpc, "cancelled"),
+        (&op3, late, "done"),
+    ] {
+        let of = |e: &&Value| e["details"]["operation"] == op.as_str();
+        for (step, n) in [("cancel", 1), ("end", 1)] {
+            let lines: Vec<&Value> = audit
+                .iter()
+                .filter(of)
+                .filter(|e| e["details"]["step"] == step)
+                .collect();
+            assert_eq!(lines.len(), n, "{op} {step}: {lines:?}");
+            let l = lines[0];
+            assert_eq!(l["principal"], json!({ "system": "migration" }), "{l}");
+            assert_eq!(l["action"], "migrateVm", "{l}");
+            assert_eq!(l["target"], format!("vm:{vm}"), "{l}");
+            assert_eq!(l["details"]["started_by"], "user:test", "{l}");
+            assert_eq!(l["details"]["cancelled_by"], by, "{l}");
+        }
+        let e = audit
+            .iter()
+            .filter(of)
+            .find(|e| e["details"]["step"] == "end")
+            .unwrap();
+        assert_eq!(e["details"]["state"], end, "{e}");
+    }
+}
+
 /// Points `GLIDEX_VM_SHIM` at the workspace's built shim, for tests that
 /// run real shims. Cargo may put a test binary deep under `target/`
 /// (`target/debug/build/<crate>/<hash>/out/`), so the runner's own search

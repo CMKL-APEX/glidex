@@ -432,7 +432,7 @@ glidex's side (LM3):
 - **Metering:** the VM's usage moves at the switch (decision 19). Source
   and target each record their part, divided at `sent_at`.
 
-**Long operations (34-operations.md OP2).** A migration becomes an operation of kind `migrate`, which follows `status.migration` and doesn't replace it (34-operations.md D19–D23): it gets an id, `gxctl op`, a uniform cancel, and the summary and audit of operations. The routes above stay. Built (OP2 task 1): the start writes the record and its operation together, `status.migration.operation` and `Vm.operation` name it, and `MigrateVmResponse.operation` answers it.
+**Long operations (34-operations.md OP2).** A migration becomes an operation of kind `migrate`, which follows `status.migration` and doesn't replace it (34-operations.md D19–D23): it gets an id, `gxctl op`, a uniform cancel, and the summary and audit of operations. The routes above stay. Built (OP2 task 1): the start writes the record and its operation together, `status.migration.operation` and `Vm.operation` name it, and `MigrateVmResponse.operation` answers it. Built (OP2 task 2): `migrate/cancel` and `CancelMigration` cancel through the operation when the migration has one (answering it too, and as before otherwise), and every `409 migrating` above carries the operation in `details.operation`.
 
 ## 11. Failures
 

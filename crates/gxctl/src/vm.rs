@@ -514,10 +514,16 @@ pub async fn migrate(client: &ApiClient, args: &[&str]) {
                 ..Default::default()
             })
             .await
-            .map(|r| r.into_owned().vm.as_option().cloned());
+            .map(|r| r.into_owned());
         return match r {
-            Ok(Some(vm)) => println!("{}", cancel_line(&vm)),
-            Ok(None) => {}
+            Ok(r) => {
+                if let Some(vm) = r.vm.as_option() {
+                    println!(
+                        "{}",
+                        cancel_line(vm, r.operation.as_option().map(|o| o.id.as_str()))
+                    );
+                }
+            }
             Err(e) => err(e),
         };
     }
@@ -618,14 +624,15 @@ fn migration_line(m: &VmMigration) -> String {
 }
 
 /// What a cancel left: cancelling, or finishing because the guest had
-/// already moved.
-fn cancel_line(vm: &Vm) -> String {
+/// already moved; and the operation it went through, if any
+/// (spec/34-operations.md D21), for `gxctl op watch`.
+fn cancel_line(vm: &Vm, operation: Option<&str>) -> String {
     let phase = vm
         .migration
         .as_option()
         .map(|m| m.phase.as_known())
         .unwrap_or_default();
-    match phase {
+    let line = match phase {
         Some(MigrationPhase::MIGRATION_PHASE_CANCELLING) => {
             format!("{} {}", "Cancelling:".yellow(), vm.name)
         }
@@ -634,6 +641,10 @@ fn cancel_line(vm: &Vm) -> String {
             "Not cancelled:".yellow(),
             vm.name
         ),
+    };
+    match operation {
+        Some(op) => format!("{line} (operation {op})"),
+        None => line,
     }
 }
 
@@ -2430,6 +2441,34 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_cancel_says_what_it_left_and_through_which_operation() {
+        colored::control::set_override(false);
+        let mut vm = Vm {
+            name: "web".into(),
+            ..Default::default()
+        };
+        vm.migration = VmMigration {
+            phase: MigrationPhase::MIGRATION_PHASE_CANCELLING.into(),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(cancel_line(&vm, None), "Cancelling: web");
+        assert_eq!(
+            cancel_line(&vm, Some("op-1")),
+            "Cancelling: web (operation op-1)"
+        );
+        vm.migration = VmMigration {
+            phase: MigrationPhase::MIGRATION_PHASE_SWITCHING.into(),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(
+            cancel_line(&vm, Some("op-1")),
+            "Not cancelled: web: the guest has already moved, so the migration finishes (operation op-1)"
+        );
+    }
 
     #[test]
     fn enum_words_are_the_old_lower_case_names() {

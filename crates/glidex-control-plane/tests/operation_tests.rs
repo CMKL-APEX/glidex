@@ -583,3 +583,169 @@ async fn cluster_status_carries_the_slow_operations() {
     assert_eq!(shown.len(), 5, "{v}");
     assert_eq!(shown[0]["id"], retrying.as_str(), "the oldest first: {v}");
 }
+
+/// spec/34-operations.md D21, D9, D18: the old cancel route of a migration
+/// followed by an operation cancels through it. Its request is audited
+/// under `migrateVm` as the user who asked, with `details.operation`; the
+/// runner's ask of the migration's cancel as `system:migration` with the
+/// one who asked; the end as `system:migration`, cancelled by that user.
+/// A second ask changes nothing, through either route.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_old_cancel_route_goes_through_a_migrations_operation_as_the_one_who_asked() {
+    use glidex_control_plane::models::{Migration, MigrationPhase};
+    let h = harness();
+    let admin = h.admin("ada");
+    let at = h.token(&admin);
+    let m = h.app.manager.clone();
+    let config = serde_json::from_value(json!({
+        "vcpu_count": 1, "mem_size_mib": 256, "kernel_image_path": "/k",
+        "rootfs_path": "/r", "kernel_args": ""
+    }))
+    .unwrap();
+    let vm = m.create_vm("moving".into(), config).await.unwrap().id;
+    let now = glidex_ops::now_ms() / 1000;
+    let record = Migration {
+        target: "node-b".into(),
+        phase: MigrationPhase::Copying,
+        started_at: now,
+        updated_at: now,
+        downtime_ms: 300,
+        ..Default::default()
+    };
+    let (op, _) = m
+        .__start_migration_for_tests(&vm, Some("node-b"), record, "api:starter")
+        .await
+        .unwrap()
+        .operation
+        .expect("operations are on");
+    let op = op.meta.id;
+    let runner = tokio::spawn(glidex_control_plane::operations::runner::run(m.clone()));
+
+    // While it runs, the VM can't stop: `migrating`, naming the operation
+    // (D22), over REST and RPC alike.
+    let (st, v) = h.rest("POST", &format!("/vms/{vm}/stop"), &at).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"], "migrating", "{v}");
+    assert_eq!(v["details"]["operation"], op.as_str(), "{v}");
+
+    let (st, v) = h
+        .rest("POST", &format!("/vms/{vm}/migrate/cancel"), &at)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["vm"]["migration"]["phase"], "MIGRATION_PHASE_CANCELLING",
+        "answered as before: {v}"
+    );
+    assert_eq!(v["operation"]["id"], op.as_str(), "{v}");
+    assert_eq!(
+        v["operation"]["cancel_requested_by"],
+        format!("api:{admin}"),
+        "{v}"
+    );
+    let audit = h.audit();
+    let asked: Vec<&Value> = audit
+        .iter()
+        .filter(|e| e["details"]["operation"] == op.as_str() && e["details"]["http"].is_string())
+        .collect();
+    assert_eq!(asked.len(), 1, "{audit:?}");
+    assert_eq!(asked[0]["action"], "migrateVm", "{}", asked[0]);
+    assert_eq!(asked[0]["result"], "ok", "{}", asked[0]);
+    assert_eq!(asked[0]["target"], format!("vm:{vm}"), "{}", asked[0]);
+    assert_eq!(asked[0]["details"]["operation_kind"], "migrate");
+    assert!(
+        asked[0]["principal"].to_string().contains(&admin),
+        "{}",
+        asked[0]
+    );
+
+    // The runner asks the migration's cancel (already asked: nothing more
+    // to write) and audits that step as the migration's controller.
+    let step = |what: &'static str| {
+        let (h, op) = (&h, op.clone());
+        async move {
+            for _ in 0..200 {
+                let audit = h.audit();
+                if let Some(e) = audit.iter().find(|e| {
+                    e["details"]["operation"] == op.as_str() && e["details"]["step"] == what
+                }) {
+                    return e.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("no audit of the {what} step of {op}");
+        }
+    };
+    let cancel = step("cancel").await;
+    assert_eq!(
+        cancel["principal"],
+        json!({ "system": "migration" }),
+        "{cancel}"
+    );
+    assert_eq!(cancel["action"], "migrateVm", "{cancel}");
+    assert_eq!(cancel["target"], format!("vm:{vm}"), "{cancel}");
+    assert_eq!(cancel["details"]["started_by"], "api:starter", "{cancel}");
+    assert_eq!(
+        cancel["details"]["cancelled_by"],
+        format!("api:{admin}"),
+        "{cancel}"
+    );
+
+    // Asked again, through either route: the same, once.
+    let (st, v) = h
+        .rest("POST", &format!("/vms/{vm}/migrate/cancel"), &at)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["operation"]["id"], op.as_str(), "{v}");
+    let s = h.session(&admin);
+    let (st, v) = h
+        .rest("POST", &format!("/operations/{op}/cancel"), &s)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["operation"]["cancel_requested_by"],
+        format!("api:{admin}"),
+        "the first ask stands: {v}"
+    );
+
+    // The nodes let go, the record fails as cancelled, and the operation
+    // ends cancelled; its end is audited as the migration's controller.
+    m.write_migration(&vm, |r| r.target_released = true)
+        .await
+        .unwrap();
+    m.write_migration(&vm, |r| r.phase = MigrationPhase::Failed)
+        .await
+        .unwrap();
+    let (st, v) = h
+        .rest("GET", &format!("/operations/{op}?wait=20"), &at)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["operation"]["state"], "OPERATION_STATE_CANCELLED", "{v}");
+    let end = step("end").await;
+    assert_eq!(end["principal"], json!({ "system": "migration" }), "{end}");
+    assert_eq!(end["action"], "migrateVm", "{end}");
+    assert_eq!(end["details"]["state"], "cancelled", "{end}");
+    assert_eq!(end["details"]["started_by"], "api:starter", "{end}");
+    assert_eq!(
+        end["details"]["cancelled_by"],
+        format!("api:{admin}"),
+        "{end}"
+    );
+    let audit = h.audit();
+    for what in ["cancel", "end"] {
+        let n = audit
+            .iter()
+            .filter(|e| e["details"]["operation"] == op.as_str() && e["details"]["step"] == what)
+            .count();
+        assert_eq!(n, 1, "{what}: {audit:?}");
+    }
+    // Then nothing migrates: as before.
+    let (st, v) = h
+        .rest("POST", &format!("/vms/{vm}/migrate/cancel"), &at)
+        .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::CONFLICT, Some("not_migrating")),
+        "{v}"
+    );
+    runner.abort();
+}

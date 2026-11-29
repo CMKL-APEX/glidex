@@ -118,7 +118,7 @@ async fn a_start_records_both_and_the_operation_follows_to_the_commit() {
     assert!(matches!(
         m.__start_migration_for_tests(id, Some("node-c"), record("node-c"), "api:u2")
             .await,
-        Err(VmManagerError::Migrating(_))
+        Err(VmManagerError::Migrating { .. })
     ));
     assert_eq!(ops.running().unwrap().len(), 1);
 
@@ -177,7 +177,7 @@ async fn a_migration_without_an_operation_is_left_as_it_was() {
     assert!(matches!(
         m.__start_migration_for_tests(id, Some("node-b"), record("node-b"), "api:u1")
             .await,
-        Err(VmManagerError::Migrating(_))
+        Err(VmManagerError::Migrating { .. })
     ));
     assert!(m.operations().list().unwrap().is_empty());
 }
@@ -445,7 +445,7 @@ async fn random_migrations_against_a_model() {
                             assert_eq!(a.meta.id, o.meta.id);
                         }
                         (Some(_), _) | (None, Some(_)) => assert!(
-                            matches!(got, Err(VmManagerError::Migrating(_))),
+                            matches!(got, Err(VmManagerError::Migrating { .. })),
                             "seed {seed} round {round}: {got:?}"
                         ),
                         (None, None) => {
@@ -482,11 +482,41 @@ async fn random_migrations_against_a_model() {
                         assert_eq!(after, before, "seed {seed}: an end is final");
                     }
                 }
-                // The old route, as now.
+                // The old route: through the running operation of the
+                // migration in progress, if any (D21), as the one who asked.
                 53..=55 => {
                     let vm = rng.pick(&ids);
+                    let cur = m.get_vm(&vm).await.unwrap();
+                    let following = cur
+                        .status
+                        .migrating()
+                        .and_then(|r| r.operation.clone())
+                        .and_then(|id| run.ops.get(&id).unwrap())
+                        .filter(|o| o.running());
                     match m.cancel_migration(&vm, "api:old").await {
-                        Ok(_) | Err(VmManagerError::NotMigrating(_)) => {}
+                        Ok((_, got)) => {
+                            assert_eq!(
+                                got.as_ref().map(|o| &o.meta.id),
+                                following.as_ref().map(|o| &o.meta.id),
+                                "seed {seed} round {round}"
+                            );
+                            if let Some(o) = got {
+                                let o = run.ops.get(&o.meta.id).unwrap().unwrap();
+                                assert!(
+                                    !o.running() || o.cancelling(),
+                                    "seed {seed} round {round}: not asked: {o:?}"
+                                );
+                                let first = following.unwrap().spec.cancel;
+                                assert_eq!(
+                                    o.spec.cancel.map(|c| c.by),
+                                    Some(first.map_or("api:old".into(), |c| c.by)),
+                                    "seed {seed}: the first who asked"
+                                );
+                            }
+                        }
+                        Err(VmManagerError::NotMigrating(_)) => {
+                            assert!(following.is_none(), "seed {seed} round {round}");
+                        }
                         Err(e) => panic!("seed {seed}: {e}"),
                     }
                 }
