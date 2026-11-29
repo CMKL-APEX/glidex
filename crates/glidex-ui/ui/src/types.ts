@@ -1,4 +1,5 @@
 import type { ErrorJson } from "./gen/glidex/api/v1/errors_pb";
+import type { SlowOperationsJson } from "./gen/glidex/cluster/v1/cluster_pb";
 
 // ---- VMs (glidex.vm.v1, spec/18-grpc.md §9.1) ---------------------------------
 //
@@ -1726,6 +1727,9 @@ export interface ClusterStatus {
   };
   nodes?: ClusterNodeRow[];
   ports?: { node: string; port: number; proto: string; reachable?: boolean }[];
+  /** Running long operations that need a look (spec/34-operations.md D13);
+   * absent when there are none. Not in the live summary: the polled status. */
+  slow_operations?: SlowOperationsJson;
 }
 
 /** `"Leader"` → `RAFT_STATE_LEADER`: a legacy enum value in the proto form. */

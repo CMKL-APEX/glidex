@@ -30,6 +30,46 @@ function ReadyCell({ n }: { n: NodeRecord }) {
   );
 }
 
+/** Running long operations that need a look (spec/34-operations.md D13):
+ *  retrying, or near their deadline. Nothing while there are none. */
+function SlowOperations({ status }: { status: ClusterStatus }) {
+  const slow = status.slow_operations;
+  const count = slow?.count ?? 0;
+  if (!slow || count === 0) return null;
+  const shown = slow.operations ?? [];
+  return (
+    <Card title="Slow operations">
+      <div role="alert" className="mb-3 p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
+        {count === 1 ? "1 running operation needs" : `${count} running operations need`} a look: retrying after failed tries, or near its deadline.
+        {count > shown.length && ` The oldest ${shown.length} are listed.`}
+      </div>
+      <table className="w-full text-sm" data-testid="slow-operations">
+        <thead>
+          <tr className="text-left text-gray-500">
+            <th className="py-1">Operation</th>
+            <th>Kind</th>
+            <th>Target</th>
+            <th>Why</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map((o) => (
+            <tr key={o.id} className="border-t border-gray-100">
+              <td className="py-1.5 font-mono text-xs">{o.id}</td>
+              <td>{o.kind}</td>
+              <td>{o.target}</td>
+              <td>
+                <Badge kind="warn">{o.reason}</Badge>
+                {(o.attempts ?? 0) > 0 && <span className="text-gray-500"> {o.attempts === 1 ? "1 try" : `${o.attempts} tries`}</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
 /** The cluster (spec/16-clustering-ui.md §6): its nodes and what can be done to
  * them, pending imports and detaches, Raft, the CA, and the cluster's own
  * lifecycle. */
@@ -156,6 +196,7 @@ export default function Cluster() {
         <PageHeader title="Cluster" subtitle="This host is standalone." />
         <ErrorBanner error={error} onDismiss={() => setError(null)} />
         <ThisHost />
+        <SlowOperations status={status} />
         <DevicePools />
         <InitCluster onDone={refreshAll} />
       </div>
@@ -360,6 +401,8 @@ export default function Cluster() {
           </p>
         </Card>
       )}
+      {/* The polled status has them: the live summary doesn't. */}
+      <SlowOperations status={status} />
 
       {ovnView && !ovnView.enabled && <OvnOff view={ovnView} onDone={() => setOvnTick((x) => x + 1)} />}
       {ovnView?.enabled && (
