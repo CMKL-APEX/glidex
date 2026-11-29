@@ -305,12 +305,21 @@ async fn operations_are_seen_with_their_target_and_cancelled_under_their_kinds_a
     assert_eq!(o["state"], "OPERATION_STATE_CANCELLED", "{o}");
     assert_eq!(o["message"], "cancelled; stopped after step 0 of 3", "{o}");
     assert!(num(&o["finished_unix"]) > 0);
-    // Its end is audited as the runner's (D18), with who started it.
-    let audit = h.audit();
-    let end = audit
-        .iter()
-        .find(|e| e["details"]["operation"] == id.as_str() && e["details"]["step"] == "end")
-        .unwrap_or_else(|| panic!("no audit of the end: {audit:?}"));
+    // Its end is audited as the runner's (D18), with who started it: just
+    // after the record ends, so looked for until it's there.
+    let mut tries = 0;
+    let end = loop {
+        let audit = h.audit();
+        if let Some(e) = audit
+            .iter()
+            .find(|e| e["details"]["operation"] == id.as_str() && e["details"]["step"] == "end")
+        {
+            break e.clone();
+        }
+        tries += 1;
+        assert!(tries < 100, "no audit of the end: {audit:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
     assert_eq!(end["principal"], json!({ "system": "sleep" }), "{end}");
     assert_eq!(end["action"], "snapshotCluster", "{end}");
     assert_eq!(end["details"]["state"], "cancelled", "{end}");

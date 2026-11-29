@@ -9602,8 +9602,13 @@ async fn operations_resume_on_a_new_leader_and_wait_for_every_server() {
         "{oa:?}"
     );
     assert_eq!((oa.status.done, oa.status.total), (12, 12));
-    // Each ended once, as the runner's, and the replicas agree.
+    // Each ended once, as the runner's, and the replicas agree. The end is
+    // audited just after the record ends: waited for.
     for id in [&a, &b] {
+        wait_until("the end's audit line", || async {
+            !op_ends(&cps[new_leader], id).is_empty()
+        })
+        .await;
         let ends = op_ends(&cps[new_leader], id);
         assert_eq!(ends.len(), 1, "{id}: {ends:?}");
         assert_eq!(ends[0]["principal"], json!({ "system": "sleep" }));

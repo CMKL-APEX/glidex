@@ -129,12 +129,14 @@ pub async fn get_operation(
     call: &Call,
     req: pb::GetOperationRequest,
 ) -> ServiceResult<pb::GetOperationResponse> {
+    // Subscribed before the first read, so a change between the read and
+    // the wait is seen, not lost (an end landing there would otherwise wait
+    // out the whole `wait`).
+    let mut bell = call.manager().changed.subscribe();
     let mut op = find(call, &req.id)?;
     if let Some(w) = req.wait_secs.filter(|w| *w > 0) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(w.into()).min(MAX_WAIT);
-        let mut bell = call.manager().changed.subscribe();
         while op.running() {
-            bell.borrow_and_update();
             if tokio::time::timeout_at(deadline, bell.changed())
                 .await
                 .is_err()
@@ -196,9 +198,11 @@ pub async fn open_watch(
     id: String,
 ) -> ServiceResult<tokio::sync::mpsc::Receiver<pb::Operation>> {
     let slot = super::watch::Slot::take()?;
+    // Subscribed before each read is due, as in `get_operation`: a change
+    // between a read and the wait wakes it at once.
+    let mut bell = call.manager().changed.subscribe();
     let first = find(&call, &id)?;
     let (tx, rx) = tokio::sync::mpsc::channel::<pb::Operation>(16);
-    let mut bell = call.manager().changed.subscribe();
     tokio::spawn(async move {
         let _slot = slot;
         let mut op = first;
@@ -214,7 +218,6 @@ pub async fn open_watch(
             if !op.running() {
                 return;
             }
-            bell.borrow_and_update();
             tokio::select! {
                 _ = bell.changed() => {}
                 _ = tokio::time::sleep(KEEPALIVE) => {
