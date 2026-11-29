@@ -1417,8 +1417,8 @@ dependencies = [
 
 [[package]]
 name = "glidex-authd"
-version = "0.2.1"
-source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.2.1#35225be9fda27b30d1201a2e0093a421e3d5423d"
+version = "0.1.1"
+source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.1.1#657d95c665d57dafb50fe1c5b895edaf2800d3cc"
 dependencies = [
  "libc",
  "libloading",
