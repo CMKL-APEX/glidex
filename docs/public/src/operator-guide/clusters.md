@@ -955,12 +955,17 @@ The web UI's **Cluster** page (in the side menu) shows, on a cluster:
   click a node for its Host page (below);
 - **Pending imports** and **Detaches**;
 - **Raft**: state, term, leader, voters and learners;
+- **Slow operations**, only while there are any: long operations that
+  are retrying (3 failed tries or more) or near their deadline, each
+  with its id, kind, target and why
+  ([REST](../api/rest.md#get-systemoperations));
 - **OVN**: on/off, tunnels, settings;
 - **Certificate authority**, and the **Danger zone**.
 
 On a standalone host it shows **This host** (name, phase, readiness,
-CPUs, memory and VM count, with a link to the host's own page) and
-offers **Make this host a cluster**.
+CPUs, memory and VM count, with a link to the host's own page),
+**Slow operations** while there are any, and offers **Make this host a
+cluster**.
 
 ### Host pages
 

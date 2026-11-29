@@ -293,8 +293,9 @@ the internal `api::errors::ApiError`). What `src/api/` still declares
 is REST transport: query-string parsers (`?wait=`, `?project=`,
 `?view=`), and the bodies of the REST-only routes, which have no
 message because they have no RPC (§11: `/auth/login` and the OIDC
-redirects, `/auth/methods`, `/auth/session`, `/system/reconcile`, `GET
-/vms/{id}?view=full`, which answers the stored record).
+redirects, `/auth/methods`, `/auth/session`, `/system/reconcile`,
+`/system/operations`, `GET /vms/{id}?view=full`, which answers the
+stored record).
 
 **Watch** keeps the SSE semantics on both transports (`service::watch`):
 a snapshot of visible objects, `synced`, then `added`/`modified`/`deleted`,

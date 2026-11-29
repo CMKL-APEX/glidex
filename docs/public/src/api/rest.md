@@ -58,8 +58,8 @@ VM's credential.
 
 Plain JSON bodies of their own: `/health`, `/auth/methods`,
 `/auth/login`, `/auth/logout`, `/auth/session`, the OIDC and connector
-redirects, the [passkey ceremonies](#passkeys) (WebAuthn JSON) and
-`/system/reconcile`. The [SCIM endpoints](#scim-20-for-identity-providers)
+redirects, the [passkey ceremonies](#passkeys) (WebAuthn JSON),
+`/system/reconcile` and `/system/operations`. The [SCIM endpoints](#scim-20-for-identity-providers)
 speak SCIM 2.0 JSON instead, and the [token
 exchange](#token-exchange-for-workloads) OAuth's form or JSON.
 
@@ -760,7 +760,7 @@ id or its name.
 
 | Method | Path | What it does |
 |---|---|---|
-| `GET` | `/cluster/status` | Raft group, nodes, versions, CA rotation (`?ports=true`: port reachability). `raft.stalled_since` while the serving server's log applies nothing |
+| `GET` | `/cluster/status` | Raft group, nodes, versions, CA rotation (`?ports=true`: port reachability). `raft.stalled_since` while the serving server's log applies nothing; `slow_operations` while long operations need a look ([above](#get-systemoperations)) |
 | `POST` | `/cluster/init` | Turn this host into a cluster of one |
 | `POST` | `/cluster/join` | Join this host to a cluster with a join token |
 | `POST` | `/cluster/import` | Join with this host's VMs and disks (waits for approval) |
@@ -834,6 +834,47 @@ operations_unavailable`.
 | `GET` | `/operations` | Operations you can see, newest first. Filters: `kind`, `target`, `state` (`running`, `done`, `failed`, `cancelled`), `project` (id or name) |
 | `GET` | `/operations/{id}` | One operation; with `?wait=N`, held until it ends or `N` seconds pass (at most 300) |
 | `POST` | `/operations/{id}/cancel` | Ask it to stop; answers it, still running until its runner ends it. One that has ended is answered as it is |
+| `GET` | `/system/operations` | How operations go, and the ones that need a look (below; host administrators) |
+
+#### `GET /system/operations`
+
+How the cluster's operations go, for those who watch it. It takes
+`readSystemStatus`, as `/system/reconcile` (a host administrator's), and
+shows every operation, whatever its target. It is the cluster's, not one
+host's: `X-Glidex-Target-Node` doesn't apply.
+
+```json
+{
+  "enabled": true,
+  "kinds": {
+    "migrate": {
+      "running": 2,
+      "ended_last_hour": { "done": 5, "failed": 1, "cancelled": 0 },
+      "oldest_running_secs": 340
+    }
+  },
+  "slow": [
+    { "id": "0123456789abcdef", "kind": "migrate", "target": "vm 7f…",
+      "attempts": 3, "last_error": "…", "reason": "retrying", "age_secs": 340 }
+  ]
+}
+```
+
+- `kinds`: each kind with an operation running or ended in the last
+  hour: how many run, how many ended in the last hour by how, and the
+  oldest running one's age in seconds (absent when none runs).
+- `slow`: the running operations that need a look, oldest first.
+  `reason` is `retrying` once 3 tries or more have failed, or `near
+  deadline` when less than a tenth of the time it was given is left (one
+  that is both is `near deadline`). An operation with no deadline is
+  never near it.
+- `enabled` is `false`, and the rest empty, while some server of the
+  cluster runs a release without long operations.
+
+`cluster status` carries the slow ones too (`slow_operations`: their
+`count`, and the oldest 5 with `id`, `kind`, `target`, `reason` and
+`attempts`), which `gxctl cluster status` prints as `SLOW OPERATIONS`
+and the Cluster page as a card.
 
 ### System
 
