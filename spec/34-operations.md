@@ -1,7 +1,8 @@
 # Long operations: imperative actions as records you can follow and cancel
 
-**Status: draft, for review.** No code yet. Decisions D1–D12 are
-proposals until the open questions (§9) are settled.
+**Status: design settled (2026-11-28 and 2026-11-29; tracked in #708).**
+No code yet. D1–D14 and the answers to O1–O5 (§9) are settled. O6 is
+open and doesn't block OP0–OP4.
 
 Builds on:
 - [12-reconciliation.md](12-reconciliation.md): resources as
@@ -32,6 +33,7 @@ Surveyed on `main` (2026-11-28).
 | 5 | `glidex_api::Operation` (`crates/glidex-api`, 18-grpc.md §5) is the name of the table of RPCs: each one's Cedar action, read or write, and its REST twin. | The resource needs a name that doesn't collide in code (O1). |
 | 6 | hyperstor already has long operations: a row per operation in its map service's replicated store (on glidex-raftstore), `OperationService` with Get, List, Watch and Cancel, `hsctl op list\|watch\|cancel` and `--wait`, audit at start, end and cancel, resumed by a new leader, kept a week. Since I472 a row changes in one transaction and a retried start answers the running operation. | Use the same shape, so one client library, one UI component and one shared store crate serve both (D11). |
 | 7 | Live migration's three state machines (leader, source, target) each step from the record. Every step is safe to repeat. A new leader picks the record up where it is. | This is the execution model for every operation (D3). No step journal or generic compensation framework is needed. |
+| 8 | glidex has no metrics endpoint (no Prometheus export). Its own state is watched through API summaries: `GET /system/reconcile` (the controllers' queue), and `cluster status`'s lines such as Raft's `STALLED` (14-clustering.md D30), which gxctl and the UI's cards show. | Operations are watched the same way (D13). An export to a monitoring system is O6. |
 
 ## 1. Goals and non-goals
 
@@ -51,18 +53,20 @@ Surveyed on `main` (2026-11-28).
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | **Desired state stays in reconcilers; an operation is an imperative action with an end.** An action becomes an operation when it has an end (done, failed, cancelled), can be cancelled, and its progress isn't the resource's desired state: a migration, a disk move, an image import, an evacuation. Create, start, stop, resize and delete stay spec writes followed by `?wait`. | A reconciler converges for ever and has no end to report. An action modelled as desired state can't say "cancelled" or "failed after 3 tries". Forcing everything into operations would lose level-triggered recovery. |
-| D2 | **An operation is a record in the replicated store**, table `operations`, as `{meta, spec, status}` (§3). `spec` is the request and `cancel`. `status` is the phase, progress, attempts and result. Finished operations are kept a week, then pruned by the leader. | The store is what survives a leader change. The envelope keeps 12-reconciliation.md's rule that the API writes `spec` and controllers write `status`, so a cancel is a spec write and the end is the controller's (D5). |
-| D3 | **Each kind runs as a controller over its record, on the leader.** Every step is idempotent, carries the operation id, and asserts the state it starts from. A step's effect is recorded in the operation's `status` (or in the resource's, as `status.migration` is) in the same write that moves the phase. A new leader resumes running operations from their records. | This is how live migration and hyperstor's range splits already work. Raft leadership (`can_write`) fences the record's writes, and the leader checks node writes field by field, so executors need no leases of their own. |
-| D4 | **Retries and deadlines are in the record.** `status.attempts`, `status.next_try_at` and `spec.deadline` (each kind has a default). Backoff doubles from 1 s to 5 min, as the work queue's does. A deadline that passes ends the operation as failed, after its compensation (D5). | An in-memory backoff restarts on every leader change (§0 #2). A deadline makes "stuck for ever" impossible. |
-| D5 | **Cancel is `spec.cancel`**, written by the API. The controller ends the operation as `cancelled` at its next step, after undoing what it can (each kind says what, §6). Past its point of no return, an operation ignores the cancel and finishes (a migration after the switch). | The API never writes `status` (D2), so a cancel can't race a progress write. Whether a kind can be cancelled, and how far, is the kind's decision, stated in its table row. |
-| D6 | **A retried start answers the running operation that does the same.** Each kind defines "the same" from its request (the same VM migrated, the same disk moved to the same datastore). The check and the insert are one write. The answer is the running operation, with `200` instead of `202`. Whether to also take an `Idempotency-Key` is O2. | A client that timed out and retries follows one operation (hyperstor I472). For these actions the request names the work, as a derived id does for creates. |
-| D7 | **The resource it acts on links to it.** The target records the running operation's id (as `status.operation`), and actions that conflict answer `409` with `details.operation`. A migration's `409 migrating` becomes this rule. | One place says "busy, and with what". The UI shows the operation on the resource's page. |
-| D8 | **One API**: REST `GET /operations`, `GET /operations/{id}`, `GET /operations/{id}?wait=N`, `POST /operations/{id}/cancel`. RPC `OperationService` with `GetOperation`, `ListOperations`, `WatchOperation` and `CancelOperation`, the same messages as hyperstor's. Actions that start one answer `202 {operation}`, and `?wait` follows it. gxctl gets `op list\|get\|watch\|cancel` and `--wait`. | The same shape as hyperstor (§0 #6). A dropped client reattaches by id. |
-| D9 | **Audit at start, at each step that acts outside the record, and at the end**, as principal `system:<controller>` (for example `system:migration`), with the operation id and the user who started it. A cancel is audited as the user who asked. | Answers "who did this to my VM, and why" for steps no request made (§0 #4). |
-| D10 | **Operations aren't metered as such.** Meters an operation causes carry its id: migration's `migration.cpu.used` and `migration.vmio.*` already exist. | Usage is what is billed. The id lets a chargeback report attribute it. |
-| D11 | **The record, its table and its store code are shared with hyperstor**, in glidex-commons: the record, one-transaction update and start, the resume loop, retention, and a resume cursor (`status.cursor`, opaque to the store). Kinds and their controllers stay in each project. | Both projects store operations on glidex-raftstore. One implementation means one set of fixes, such as I472. |
-| D12 | **glidex owns an operation that spans glidex and hyperstor.** It calls hyperstor's primitives, which are idempotent (derived ids, I472) and fenced (leases, `promote`). When it starts a hyperstor operation (a flatten), it records that operation's id in its own `status` and follows it. It never splits one decision across both stores. | Two Raft groups can't commit together. One owner keeps one record of truth and one place to resume from. |
+| D1 | (Settled 2026-11-29.) **Desired state stays in reconcilers; an operation is an imperative action with an end.** An action becomes an operation when it has an end (done, failed, cancelled), can be cancelled, and its progress isn't the resource's desired state: a migration, a disk move, an image import, an evacuation. Create, start, stop, resize and delete stay spec writes followed by `?wait`. | A reconciler converges for ever and has no end to report. An action modelled as desired state can't say "cancelled" or "failed after 3 tries". Forcing everything into operations would lose level-triggered recovery. |
+| D2 | (Settled 2026-11-29.) **An operation is a record in the replicated store**, table `operations`, as `{meta, spec, status}` (§3). `spec` is the request and `cancel`. `status` is the phase, progress, attempts and result. Finished operations are kept a week, then pruned by the leader. The shared record of D11 has this shape too, so hyperstor's flat rows (`state`, `done`, `message`, …, with `Cancelled` written by its API) move to it in OP0: its cancel becomes `spec.cancel`, and its rows written before stay readable. | The store is what survives a leader change. The envelope keeps 12-reconciliation.md's rule that the API writes `spec` and controllers write `status`, so a cancel is a spec write and the end is the controller's (D5). |
+| D3 | (Settled 2026-11-28.) **Each kind runs as a controller over its record, on the leader.** Every step is idempotent, carries the operation id, and asserts the state it starts from. A step's effect is recorded in the operation's `status` (or in the resource's, as `status.migration` is) in the same write that moves the phase. A new leader resumes running operations from their records. | This is how live migration and hyperstor's range splits already work. Raft leadership (`can_write`) fences the record's writes, and the leader checks node writes field by field, so executors need no leases of their own. |
+| D4 | (Settled 2026-11-29.) **Retries and deadlines are in the record.** `status.attempts`, `status.next_try_at` and `spec.deadline` (each kind has a default). Backoff doubles from 1 s to 5 min, as the work queue's does. A deadline that passes ends the operation as failed, after its compensation (D5). | An in-memory backoff restarts on every leader change (§0 #2). A deadline makes "stuck for ever" impossible. |
+| D5 | (Settled 2026-11-28.) **Cancel is `spec.cancel`**, written by the API. The controller ends the operation as `cancelled` at its next step, after undoing what it can (each kind says what, §6). Past its point of no return, an operation ignores the cancel and finishes (a migration after the switch). | The API never writes `status` (D2), so a cancel can't race a progress write. Whether a kind can be cancelled, and how far, is the kind's decision, stated in its table row. |
+| D6 | (Settled 2026-11-29.) **A retried start answers the running operation that does the same.** Each kind defines "the same" from its request (the same VM migrated, the same disk moved to the same datastore). The check and the insert are one write. The answer is the running operation, with `200` instead of `202`. No `Idempotency-Key` yet (O2). | A client that timed out and retries follows one operation (hyperstor I472). For these actions the request names the work, as a derived id does for creates. |
+| D7 | (Settled 2026-11-28.) **The resource it acts on links to it.** The target records the running operation's id (as `status.operation`), and actions that conflict answer `409` with `details.operation`. A migration's `409 migrating` becomes this rule. | One place says "busy, and with what". The UI shows the operation on the resource's page. |
+| D8 | (Settled 2026-11-29.) **One API**: REST `GET /operations`, `GET /operations/{id}`, `GET /operations/{id}?wait=N`, `POST /operations/{id}/cancel`. RPC `OperationService` with `GetOperation`, `ListOperations`, `WatchOperation` and `CancelOperation`, the same messages as hyperstor's. Actions that start one answer `202 {operation}`, and `?wait` follows it. gxctl gets `op list\|get\|watch\|cancel` and `--wait`. | The same shape as hyperstor (§0 #6). A dropped client reattaches by id. |
+| D9 | (Settled 2026-11-29.) **Audit at start, at each step that acts outside the record, and at the end**, as principal `system:<controller>` (for example `system:migration`), with the operation id and the user who started it. A cancel is audited as the user who asked. | Answers "who did this to my VM, and why" for steps no request made (§0 #4). |
+| D10 | (Settled 2026-11-29.) **Operations aren't metered as such.** Meters an operation causes carry its id: migration's `migration.cpu.used` and `migration.vmio.*` already exist. | Usage is what is billed. The id lets a chargeback report attribute it. |
+| D11 | (Settled 2026-11-28.) **The record, its table and its store code are shared with hyperstor**, in glidex-commons: the record, one-transaction update and start, the resume loop, retention, and a resume cursor (`status.cursor`, opaque to the store). Kinds and their controllers stay in each project. | Both projects store operations on glidex-raftstore. One implementation means one set of fixes, such as I472. |
+| D12 | (Settled 2026-11-28.) **glidex owns an operation that spans glidex and hyperstor.** It calls hyperstor's primitives, which are idempotent (derived ids, I472) and fenced (leases, `promote`). When it starts a hyperstor operation (a flatten), it records that operation's id in its own `status` and follows it. It never splits one decision across both stores. | Two Raft groups can't commit together. One owner keeps one record of truth and one place to resume from. |
+| D13 | (Settled 2026-11-28.) **Operations are watched as the rest of glidex is: through an API summary, `cluster status` and the UI.** `GET /system/operations` (action `readSystemStatus`, as `/system/reconcile`) answers, by kind: how many run, how many ended in the last hour by outcome, and the oldest running one's age. It also lists running operations that need a look: those retrying (`status.attempts` ≥ 3) and those within 10 % of their deadline. `cluster status` and gxctl print a `SLOW OPERATIONS` line when that list isn't empty, and the UI's cluster page shows it as a card. | A deadline (D4) ends a stuck operation, but only at its deadline. This shows one that is struggling before then, where operators already look (§0 #8). |
+| D14 | (Settled 2026-11-28, O1.) **The resource is named `Operation`** (`OperationService`, `/operations`, gxctl `op`), as in hyperstor and Google's long-running operations. The RPC table's type, `glidex_api::Operation` today, is renamed `Rpc` in OP1. | One name for one idea in both projects. The rename is internal to `glidex-api`. |
 
 ## 3. The record
 
@@ -100,6 +104,8 @@ Surveyed on `main` (2026-11-28).
 - **Cedar:** reading an operation needs read on its target. Cancelling one needs the action that starts its kind (`migrateVm` cancels a migration). Actions are added to the operation table (18-grpc.md §5).
 - **UI:** a running operation shows on its target's page with progress and Cancel. A cluster page lists recent operations.
 - **Events:** the existing per-kind events stay (`MigrationStarted`, …) and carry `operation`.
+- **Monitoring (D13):** `GET /system/operations`, the `SLOW OPERATIONS` line of `cluster status` and gxctl, and a card on the UI's cluster page.
+- **Finding an operation again** when the answer to its start was lost: resend the same start (D6), read the target's `status.operation` (D7), or list by target (`gxctl op list --target vm/<id>`).
 
 ## 6. What becomes an operation
 
@@ -121,32 +127,40 @@ A crate (working name `glidex-ops`) on glidex-raftstore, used by both projects:
 - **The resume loop:** on becoming leader, queue every running operation.
 - **The deadline and backoff rules** of D4.
 
-hyperstor's `operations.rs` moves onto it first: it already has these behaviours since I472. glidex then builds on it. The record's stored format stays readable by the release before, as glidex-commons' AGENTS.md requires.
+hyperstor's `operations.rs` moves onto it first: it already has these behaviours since I472. Its rows change shape to the envelope (D2). The new code reads rows in the old flat shape, and the first write of each row stores the new shape, so a member of the release before and one of the next can share a store during a rolling upgrade (glidex-commons' AGENTS.md: stored formats stay readable by the release before). Its API's cancel writes `spec.cancel`, and its runner ends the operation, as D5. glidex then builds on it.
 
 ## 8. Milestones
 
 | Milestone | What | Needs |
 |---|---|---|
-| OP0 | The shared crate in glidex-commons; hyperstor's operations moved onto it, with no change in behaviour | O1, O2 settled |
-| OP1 | glidex's `operations` table, `OperationService`, REST, gxctl `op`, audit (D9), the resume loop; no kinds yet | OP0 |
+| OP0 | The shared crate in glidex-commons; hyperstor's operations moved onto it, rows in the envelope (D2) and cancel through `spec.cancel` (D5), with no change seen through its API | — |
+| OP1 | glidex's `operations` table, `OperationService`, REST, gxctl `op`, audit (D9), the resume loop, `/system/operations` and the `SLOW OPERATIONS` line (D13), the `Rpc` rename (D14); no kinds yet | OP0 |
 | OP2 | `migrate` as an operation (the first kind, wrapping `status.migration`); `?wait` and the UI's migration progress through it | OP1 |
 | OP3 | `move-disk` and `import-image` | OP1 |
 | OP4 | `evacuate` (after 32-live-migration.md O4), `detach` and `rotate-ca` | OP2 |
 
 ## 9. Open questions
 
+Answered 2026-11-28:
+
+| # | Question | Answer |
+|---|---|---|
+| O1 | The name, given `glidex_api::Operation` (§0 #5). | `Operation`; the RPC table's type is renamed (D14). |
+| O2 | Also take an `Idempotency-Key` (kept 24 h) for actions whose request doesn't name what they make? | Not yet: D6 covers every kind in §6, and a key comes with the first kind that needs one. Nothing in glidex or hyperstor takes one today. The gap it would close is elsewhere: after `503 leader_changed`, glidex's UI resends GET, PUT and DELETE but not POST, because a plain create (a VM, a disk, a network) could run twice. A key for those creates is a separate change, not this spec's. |
+| O3 | Is `?wait` on a VM write followed through an operation? | No. VM writes stay desired state (D1). |
+| O4 | Should controller steps of reconcilers (not operations) also be audited as `system:<controller>`? | Yes, as a change to 12-reconciliation.md, not this spec. |
+| O5 | How long are finished operations kept? | A week, as hyperstor (D2). |
+
+Open:
+
 | # | Question | Recommendation |
 |---|---|---|
-| O1 | The name, given `glidex_api::Operation` (§0 #5). | Keep **Operation** in the API, as hyperstor and Google's long-running operations do. Rename the RPC table's type to `Rpc` in code. |
-| O2 | Also take an `Idempotency-Key` (kept 24 h) for actions whose request doesn't name what they make? | Not in OP1. D6 covers every kind in §6. Add a key with the first kind that needs it. |
-| O3 | Is `?wait` on a VM write followed through an operation? | No. VM writes stay desired state (D1). |
-| O4 | Should controller steps of reconcilers (not operations) also be audited as `system:<controller>`? | Yes, but separately: 12-reconciliation.md's change, not this spec's. |
-| O5 | How long are finished operations kept? | A week, as hyperstor; a setting later if asked for. |
+| O6 | Export operations, and glidex's other health (the reconcile queue, Raft stalls), to a monitoring system such as Prometheus? | Not in this spec: glidex has no export of any kind yet (§0 #8), and one for operations alone would be the odd one out. Decide it for all of glidex's health at once. |
 
 ## 10. Status
 
 | | |
 |---|---|
-| Spec \| Code | Draft; no code |
+| Spec \| Code | Design settled (2026-11-29); no code |
 | Tests | — |
-| Not yet | Everything; O1–O5 open |
+| Not yet | Everything (OP0 first); O6 open |
