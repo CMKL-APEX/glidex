@@ -191,6 +191,7 @@ fn migration_pb(m: &m::Migration) -> pb::VmMigration {
         iteration: m.iteration,
         dirty_rate: m.dirty_rate,
         reason: m.reason.clone(),
+        operation: m.operation.clone(),
         ..Default::default()
     }
 }
@@ -248,6 +249,7 @@ pub fn vm_pb_plain(vm: &Vm) -> pb::Vm {
         kernel_from_disk: config.kernel_from_disk.then_some(true),
         booted_kernel: vm.status.disk_kernel.as_ref().map(|k| k.image.clone()),
         migration: vm.status.migration.as_ref().map(migration_pb).into(),
+        operation: vm.status.operation.clone(),
         previous_kernel: vm
             .status
             .disk_kernel
@@ -1087,20 +1089,35 @@ pub async fn place_vm(call: &Call, req: pb::PlaceVmRequest) -> ServiceResult<pb:
 
 /// `POST /vms/{id}/migrate` (spec/32-live-migration.md §10): with `check`,
 /// what may move where (§5), moving nothing; without, the migration's
-/// start (§4), answered with the VM and its record.
+/// start (§4), answered with the VM and its record, and with operations on,
+/// the `migrate` operation that follows it (spec/34-operations.md D20). A
+/// start for the migration running (the same node, or none) answers its
+/// operation (D6); one to another node is `409 migrating`, with the
+/// operation in `details.operation`.
 pub async fn migrate_vm(
     call: &Call,
     req: pb::MigrateVmRequest,
 ) -> ServiceResult<pb::MigrateVmResponse> {
     let (vm, _, _) = visible_vm(call, &req.id).await?;
     if !req.check {
-        let vm = call
+        let started = call
             .manager()
             .start_migration(&vm.id, req.node.as_deref(), req.downtime_ms, &call.actor())
             .await
-            .map_err(manager_err)?;
+            .map_err(|e| {
+                super::operation::with_running(
+                    call.manager(),
+                    &crate::operations::vm_target(&vm.id),
+                    manager_err(e),
+                )
+            })?;
+        let operation = started.operation.map(|(op, new)| {
+            super::operation::started(call, &op, new);
+            super::operation::op_pb(&op)
+        });
         return Ok(pb::MigrateVmResponse {
-            vm: vm_pb(call, &vm).into(),
+            vm: vm_pb(call, &started.vm).into(),
+            operation: operation.into(),
             ..Default::default()
         });
     }

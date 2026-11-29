@@ -6,6 +6,7 @@ use crate::controller::queue::Key;
 use crate::datastore::record::NodeRow;
 use crate::hypervisor::HypervisorType;
 use crate::models::{Migration, MigrationPhase, PowerState, Vm, VmPhase};
+use crate::operations::{Op, Scope, Work};
 use crate::state::{VmManager, VmManagerError};
 use crate::store::{Event, EventKind};
 
@@ -482,17 +483,148 @@ pub fn source_may_write(cur: Option<&Migration>, new: Option<&Migration>) -> Res
     Ok(())
 }
 
+/// A migration's start: the VM, and the `migrate` operation that follows
+/// it with whether this start made it (`false`: a start for the same
+/// migration, answered with the one running, spec/34-operations.md D6).
+/// No operation below the operations' feature level (D20).
+#[derive(Debug, Clone)]
+pub struct MigrationStart {
+    pub vm: Vm,
+    pub operation: Option<(Op, bool)>,
+}
+
+fn ops_err(e: crate::operations::Error) -> VmManagerError {
+    VmManagerError::PersistenceError(e.to_string())
+}
+
 impl VmManager {
+    /// What a start for VM `vm` to `want` (a node id; `None`: anywhere)
+    /// answers before it checks anything, if the VM is busy: the running
+    /// operation of its migration in progress, when the start asks for the
+    /// same (D6); `409 migrating` otherwise, also for a migration from
+    /// before operations (D23), and while the operation of a migration
+    /// that has ended hasn't ended yet. `None`: free to start.
+    fn running_start(
+        &self,
+        vm: &Vm,
+        want: Option<&str>,
+        ops_on: bool,
+    ) -> Result<Option<MigrationStart>, VmManagerError> {
+        if let Some(m) = vm.status.migrating() {
+            if ops_on
+                && want.is_none_or(|w| w == m.target)
+                && let Some(id) = &m.operation
+                && let Some(op) = self.operations().get(id).map_err(ops_err)?
+                && op.running()
+            {
+                return Ok(Some(MigrationStart {
+                    vm: vm.clone(),
+                    operation: Some((op, false)),
+                }));
+            }
+            return Err(VmManagerError::Migrating(vm.name.clone()));
+        }
+        if ops_on
+            && self
+                .operations()
+                .running_on(&crate::operations::vm_target(&vm.id))
+                .map_err(ops_err)?
+                .is_some()
+        {
+            // Its migration has ended, and its operation is about to (its
+            // step follows the record): one operation per VM.
+            return Err(VmManagerError::Migrating(vm.name.clone()));
+        }
+        Ok(None)
+    }
+
+    /// Whether node `id` runs a release that keeps a migration record's
+    /// `operation` when it writes the record: a node of the release before
+    /// would drop it, and the leader would refuse its every step (the
+    /// record is compared whole, decision 13). Always on a standalone host.
+    fn keeps_operations(&self, id: &str) -> bool {
+        self.cluster().is_none()
+            || self.nodes().get(id).ok().flatten().is_some_and(|n| {
+                n.status.features.feature_level >= crate::operations::OPERATIONS_FEATURE_LEVEL
+            })
+    }
+
+    /// The start's write (§4, step 1): the record, and with operations on,
+    /// a new `migrate` operation doing `work`, the record and the VM naming
+    /// it (D7, D19), all in one write of the API's (D20). So neither is
+    /// ever stored without the other: no operation follows a migration
+    /// that never started, and no migration started with operations on
+    /// runs without its operation. Operations are on when every server has
+    /// them (D15) and so do the migration's two nodes (an agent may still
+    /// run the release before). The caller holds `vms` and has found the
+    /// VM free ([`VmManager::running_start`]).
+    fn record_start(
+        &self,
+        vms: &mut std::collections::HashMap<String, Vm>,
+        mut vm: Vm,
+        mut m: Migration,
+        work: Work,
+        actor: &str,
+        ev: Event,
+    ) -> Result<MigrationStart, VmManagerError> {
+        let source = vm.status.placement.as_ref().map(|p| p.node.clone());
+        let ops_on = self.operations_supported()
+            && source.as_deref().is_none_or(|n| self.keeps_operations(n))
+            && self.keeps_operations(&m.target);
+        let op = ops_on.then(|| {
+            let scope = Scope {
+                project: (!vm.project.is_empty()).then(|| vm.project.clone()),
+                tenant: self
+                    .projects
+                    .get(&vm.project)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.tenant_id),
+            };
+            crate::operations::new_op(
+                work,
+                crate::operations::vm_target(&vm.id),
+                actor.to_string(),
+                scope,
+                None,
+                glidex_ops::now_ms(),
+            )
+        });
+        m.operation = op.as_ref().map(|o| o.meta.id.clone());
+        vm.status.operation = m.operation.clone();
+        vm.status.migration = Some(m);
+        vm.resource_version += 1;
+        self.store.commit(crate::store::Commit {
+            put_vm: Some(&vm),
+            events: vec![(crate::store::event_key("vm", &vm.id), ev)],
+            begin_operation: op.as_ref(),
+            origin: op.as_ref().map(|_| crate::store::Origin::Api),
+            ..Default::default()
+        })?;
+        vms.insert(vm.id.clone(), vm.clone());
+        self.notify_changed();
+        self.queue.add(Key::Vm(vm.id.clone()));
+        if op.is_some() {
+            self.operations().wake();
+        }
+        Ok(MigrationStart {
+            vm,
+            operation: op.map(|o| (o, true)),
+        })
+    }
+
     /// `POST /vms/{id}/migrate` (§4, step 1), on the leader: the checks of
-    /// §5, then the record, with the target's placement reserved. Without
-    /// `node`, the scheduler's choice among the targets that fit.
+    /// §5, then the record, with the target's placement reserved, and its
+    /// operation ([`VmManager::record_start`]). Without `node`, the
+    /// scheduler's choice among the targets that fit. A start for the
+    /// migration running answers it ([`VmManager::running_start`]).
     pub async fn start_migration(
         &self,
         vm_id: &str,
         node: Option<&str>,
         downtime_ms: Option<u32>,
         actor: &str,
-    ) -> Result<Vm, VmManagerError> {
+    ) -> Result<MigrationStart, VmManagerError> {
         if !self.store.database().can_write() {
             return Err(crate::state::invalid(
                 "only the cluster's leader starts a migration",
@@ -501,13 +633,18 @@ impl VmManager {
         if downtime_ms == Some(0) {
             return Err(crate::state::invalid("downtime_ms must be at least 1"));
         }
+        let ops_on = self.operations_supported();
+        let want = match node {
+            Some(n) if self.cluster().is_some() => Some(self.resolve_node(n)?),
+            _ => None,
+        };
         {
             let vms = self.vms.read().await;
             let vm = vms
                 .get(vm_id)
                 .ok_or_else(|| VmManagerError::VmNotFound(vm_id.to_string()))?;
-            if vm.status.migrating().is_some() {
-                return Err(VmManagerError::Migrating(vm.name.clone()));
+            if let Some(r) = self.running_start(vm, want.as_deref(), ops_on)? {
+                return Ok(r);
             }
         }
         let check = self.migration_check(vm_id, node).await?;
@@ -530,12 +667,12 @@ impl VmManager {
             )));
         }
         let mut vms = self.vms.write().await;
-        let mut vm = vms
+        let vm = vms
             .get(vm_id)
             .cloned()
             .ok_or_else(|| VmManagerError::VmNotFound(vm_id.to_string()))?;
-        if vm.status.migrating().is_some() {
-            return Err(VmManagerError::Migrating(vm.name.clone()));
+        if let Some(r) = self.running_start(&vm, want.as_deref(), ops_on)? {
+            return Ok(r);
         }
         let mut disks = Vec::new();
         for id in vm
@@ -556,7 +693,7 @@ impl VmManager {
             .ok_or_else(|| crate::state::invalid("no node can take it now"))?;
         let now = crate::tenancy::now();
         let target = fit.id.clone();
-        vm.status.migration = Some(Migration {
+        let m = Migration {
             target: target.clone(),
             phase: MigrationPhase::Preparing,
             started_at: now,
@@ -573,24 +710,86 @@ impl VmManager {
                 dpu_nics: fit.dpu_nics,
             }),
             ..Default::default()
-        });
-        vm.resource_version += 1;
+        };
         let ev = Event::new(
             actor,
             EventKind::Normal,
             "MigrationStarted",
             format!("migrating to node {}", fit.name),
         );
-        let vm = self.put_locked(&mut vms, vm, vec![ev])?;
-        self.queue.add(Key::Vm(vm.id.clone()));
-        tracing::info!(vm = %vm.name, target = %fit.name, "migration started");
-        Ok(vm)
+        let work = Work::Migrate {
+            vm: vm.id.clone(),
+            node: want,
+            downtime_ms,
+        };
+        let r = self.record_start(&mut vms, vm, m, work, actor, ev)?;
+        tracing::info!(vm = %r.vm.name, target = %fit.name, "migration started");
+        Ok(r)
+    }
+
+    /// A start asking for `node` (`None`: anywhere) that writes record `m`
+    /// as [`VmManager::start_migration`] does, with its operation when
+    /// operations are on, and answers a repeated start as it does, but
+    /// without the checks of §5: for tests of the steps that follow.
+    #[doc(hidden)]
+    pub async fn __start_migration_for_tests(
+        &self,
+        vm_id: &str,
+        node: Option<&str>,
+        m: Migration,
+        actor: &str,
+    ) -> Result<MigrationStart, VmManagerError> {
+        let mut vms = self.vms.write().await;
+        let vm = vms
+            .get(vm_id)
+            .cloned()
+            .ok_or_else(|| VmManagerError::VmNotFound(vm_id.to_string()))?;
+        let ops_on = self.operations_supported();
+        if let Some(r) = self.running_start(&vm, node, ops_on)? {
+            return Ok(r);
+        }
+        let ev = Event::new(
+            actor,
+            EventKind::Normal,
+            "MigrationStarted",
+            format!("migrating to node {}", m.target),
+        );
+        let work = Work::Migrate {
+            vm: vm.id.clone(),
+            node: node.map(str::to_string),
+            downtime_ms: Some(m.downtime_ms),
+        };
+        self.record_start(&mut vms, vm, m, work, actor, ev)
+    }
+
+    /// The leader's commit of VM `vm_id`'s migration (§4, step 5), as its
+    /// loop makes it, for tests without a cluster.
+    #[cfg(test)]
+    pub(crate) async fn commit_for_tests(&self, vm_id: &str) -> Result<(), VmManagerError> {
+        let mut vms = self.vms.write().await;
+        let vm = vms
+            .get(vm_id)
+            .cloned()
+            .ok_or_else(|| VmManagerError::VmNotFound(vm_id.to_string()))?;
+        self.commit_migration(&mut vms, vm, crate::tenancy::now())
     }
 
     /// `POST /vms/{id}/migrate/cancel` (§4), on the leader. Once the guest
     /// has moved, or while already cancelling, the record is left as it is:
     /// the migration finishes (decision 14).
     pub async fn cancel_migration(&self, vm_id: &str, actor: &str) -> Result<Vm, VmManagerError> {
+        self.cancel_migration_of(vm_id, actor, None).await
+    }
+
+    /// [`VmManager::cancel_migration`], only of the migration that
+    /// `operation` follows, when one is named: the `migrate` operation's
+    /// cancel (spec/34-operations.md D21). Another's is not migrating.
+    pub async fn cancel_migration_of(
+        &self,
+        vm_id: &str,
+        actor: &str,
+        operation: Option<&str>,
+    ) -> Result<Vm, VmManagerError> {
         if !self.store.database().can_write() {
             return Err(crate::state::invalid(
                 "only the cluster's leader cancels a migration",
@@ -601,7 +800,13 @@ impl VmManager {
             .get(vm_id)
             .cloned()
             .ok_or_else(|| VmManagerError::VmNotFound(vm_id.to_string()))?;
-        let Some(m) = vm.status.migration.as_mut().filter(|m| m.in_progress()) else {
+        let Some(m) = vm
+            .status
+            .migration
+            .as_mut()
+            .filter(|m| m.in_progress())
+            .filter(|m| operation.is_none_or(|o| m.operation.as_deref() == Some(o)))
+        else {
             return Err(VmManagerError::NotMigrating(vm.name.clone()));
         };
         if m.moved() || m.phase != MigrationPhase::Preparing && m.phase != MigrationPhase::Copying {
@@ -680,6 +885,7 @@ impl VmManager {
                         m.updated_at = now;
                         ev = Some(failed_event(m));
                     }
+                    ended(&mut vm);
                     vm.resource_version += 1;
                     self.put_locked(&mut vms, vm, ev.into_iter().collect())
                         .map(|_| ())
@@ -703,6 +909,9 @@ impl VmManager {
         let Some(m) = vm.status.migration.take() else {
             return Ok(());
         };
+        if vm.status.operation.is_some() && vm.status.operation == m.operation {
+            vm.status.operation = None;
+        }
         let source = vm.status.placement.as_ref().map(|p| p.node.clone());
         // The start always reserves one; a record without it moves the
         // VM's own, which holds no host CPUs or NUMA node (decision 17).
@@ -784,9 +993,25 @@ impl VmManager {
         m.updated_at = crate::tenancy::now();
         let ev = (m.phase == MigrationPhase::Failed && before.phase != MigrationPhase::Failed)
             .then(|| failed_event(m));
+        if ev.is_some() {
+            ended(&mut vm);
+        }
         vm.resource_version += 1;
         self.put_locked(&mut vms, vm, ev.into_iter().collect())
             .map(Some)
+    }
+}
+
+/// A migration that has failed no longer holds the VM: its link to the
+/// migration's operation goes (D7), which ends at its next step.
+fn ended(vm: &mut Vm) {
+    let of_record = vm
+        .status
+        .migration
+        .as_ref()
+        .and_then(|m| m.operation.clone());
+    if vm.status.operation.is_some() && vm.status.operation == of_record {
+        vm.status.operation = None;
     }
 }
 

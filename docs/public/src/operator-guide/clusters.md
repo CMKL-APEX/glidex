@@ -326,6 +326,26 @@ placing or deleting the VM answers `409 migrating` until it ends.
 `gxctl migrate <vm> --cancel` cancels it while the guest is still on its
 node; once the guest has moved, the migration finishes.
 
+Each migration is also a [long operation](../reference/gxctl.md#long-operations)
+of kind `migrate`, once every server runs a release with long operations.
+Its id is the VM's `operation` (and its `migration.operation`) while it
+runs, and the answer to `POST /vms/{id}/migrate` carries it:
+
+```console
+$ gxctl op list --kind migrate --state running
+$ gxctl op watch <id>     # its phase, and the memory sent against the VM's
+$ gxctl op cancel <id>    # as `migrate <vm> --cancel`
+```
+
+The operation ends `done` when the VM has moved, `failed` with the
+migration's reason, or `cancelled` when it stopped after a cancel was
+asked. A cancel after the guest has moved changes nothing: the migration
+finishes, and the operation ends `done`. Starting the same migration
+again (to the same node, or to none) answers the operation running; one
+to another node is `409 migrating`, with the running operation in
+`details.operation`. A migration started before the upgrade has no
+operation, and runs to its end as before.
+
 In the web UI, a running VM's page has **Migrate…** for those with
 `migrateVm`. The dialog lists each node: one that can't take the VM
 shows why and can't be chosen, and **Where it fits best** leaves the

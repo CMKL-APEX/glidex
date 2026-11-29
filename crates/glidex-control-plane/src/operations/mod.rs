@@ -16,9 +16,11 @@
 //!
 //! How they go, for those who watch the cluster, is [`summary`] (D13).
 //!
-//! OP1 has no real kinds. The `sleep` kind, which only steps and waits,
-//! exists when the `test-kinds` feature is on (D16), for tests.
+//! The kinds: `migrate` (OP2, [`migrate`]), which follows a live
+//! migration's record on the VM (D19); and `sleep`, which only steps and
+//! waits, when the `test-kinds` feature is on (D16), for tests.
 
+pub mod migrate;
 pub mod runner;
 pub mod summary;
 
@@ -58,10 +60,39 @@ pub enum Work {
     #[serde(skip)]
     #[doc(hidden)]
     None,
+    /// A live migration of VM `vm` (spec/32-live-migration.md), to `node`
+    /// (an id) or where the scheduler finds room, with the longest pause
+    /// at the switch: `POST /vms/{id}/migrate`'s request. Its step follows
+    /// the VM's `status.migration` (D19).
+    Migrate {
+        vm: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        downtime_ms: Option<u32>,
+    },
     /// Test only (D16): `steps` steps, `ms` apart. The first `fail` tries
     /// fail (retried with backoff, D4).
     #[cfg(feature = "test-kinds")]
     Sleep { ms: u64, steps: u32, fail: u32 },
+}
+
+/// How a kind takes a cancel (D5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnCancel {
+    /// The runner ends it `cancelled` at its next step, after undoing what
+    /// the kind can.
+    Undo,
+    /// The runner asks the work it follows to stop, once, and follows it
+    /// on to its own end, which says how it ended: a migration past its
+    /// point of no return finishes, and its operation ends `done` (D21).
+    Follow,
+}
+
+/// The target of an operation on VM `id`, as the API and the audit name it
+/// (`vm:<id>`, the target of the VM's own requests' audit lines).
+pub fn vm_target(id: &str) -> String {
+    format!("vm:{id}")
 }
 
 impl Work {
@@ -69,6 +100,7 @@ impl Work {
     pub fn kind(&self) -> &'static str {
         match *self {
             Work::None => "none",
+            Work::Migrate { .. } => "migrate",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "sleep",
         }
@@ -78,6 +110,8 @@ impl Work {
     pub fn unit(&self) -> &'static str {
         match *self {
             Work::None => "",
+            // The memory sent, against the VM's (O8).
+            Work::Migrate { .. } => "bytes",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "steps",
         }
@@ -85,7 +119,10 @@ impl Work {
 
     /// The controller that runs it: the audit's `system:<controller>` (D9).
     pub fn controller(&self) -> &'static str {
-        self.kind()
+        match *self {
+            Work::Migrate { .. } => "migration",
+            _ => self.kind(),
+        }
     }
 
     /// The Cedar action that starts it, which cancelling it needs too, and
@@ -94,33 +131,53 @@ impl Work {
     pub fn start_action(&self) -> &'static str {
         match *self {
             Work::None => "snapshotCluster",
+            Work::Migrate { .. } => "migrateVm",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "snapshotCluster",
         }
     }
 
-    /// The action, entity and entities that reading its target takes:
-    /// seeing the operation takes the same (§5, D17).
-    pub fn read_on(&self) -> (&'static str, Ent, EntitySet) {
-        match *self {
+    /// The action, entity and entities that reading its target, which
+    /// belongs to `scope`, takes: seeing the operation takes the same (§5,
+    /// D17).
+    pub fn read_on(&self, scope: &Scope) -> (&'static str, Ent, EntitySet) {
+        match self {
             Work::None => ("readCluster", Ent::Cluster, EntitySet::new()),
+            Work::Migrate { vm, .. } => {
+                let e = Ent::Vm(vm.clone());
+                let mut es = EntitySet::new();
+                if let Some(p) = &scope.project {
+                    es.in_project(e.clone(), p);
+                }
+                ("readVm", e, es)
+            }
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => ("readCluster", Ent::Cluster, EntitySet::new()),
         }
     }
 
     /// Where the start action is checked: the target's entity.
-    pub fn target_entity(&self) -> (Ent, EntitySet) {
-        let (_, e, es) = self.read_on();
+    pub fn target_entity(&self, scope: &Scope) -> (Ent, EntitySet) {
+        let (_, e, es) = self.read_on(scope);
         (e, es)
     }
 
-    /// How long it may run when its start names no deadline (D4).
+    /// How long it may run when its start names no deadline (D4). A
+    /// migration has none of its own: its record's time limits end it
+    /// (O7).
     pub fn default_deadline(&self) -> Option<Duration> {
         match *self {
-            Work::None => None,
+            Work::None | Work::Migrate { .. } => None,
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => Some(Duration::from_secs(600)),
+        }
+    }
+
+    /// How it takes a cancel (D5, D21).
+    pub fn on_cancel(&self) -> OnCancel {
+        match *self {
+            Work::Migrate { .. } => OnCancel::Follow,
+            _ => OnCancel::Undo,
         }
     }
 }
@@ -129,6 +186,23 @@ impl glidex_ops::Work for Work {
     fn kind(&self) -> &'static str {
         Work::kind(self)
     }
+
+    /// A migration of the same VM is the same work, wherever it goes (D6):
+    /// one runs per VM. Whether a start answers it or `409` is the
+    /// start's to say, from the node it names (D20).
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Work::Migrate { vm: a, .. }, Work::Migrate { vm: b, .. }) => a == b,
+            _ => self == other,
+        }
+    }
+}
+
+/// Operation `op`'s row, as `glidex-ops` writes it (glidex reads and writes
+/// rows in its own shape only): for a start that records the operation in
+/// the same write as its target ([`crate::store::Commit::begin_operation`]).
+pub fn row(op: &Op) -> Result<Vec<u8>, serde_json::Error> {
+    serde_json::to_vec(op)
 }
 
 /// One operation.
@@ -149,9 +223,28 @@ pub fn new_id() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// A new running operation of `work` on `target`, started by `created_by`
+/// at Unix ms `now`, with `deadline` (else its kind's, D4): the start path
+/// of every kind (§4), recorded by [`Operations::begin`] or in the same
+/// write as its target's link ([`crate::store::Commit::begin_operation`]).
+pub fn new_op(
+    work: Work,
+    target: String,
+    created_by: String,
+    scope: Scope,
+    deadline: Option<Duration>,
+    now: u64,
+) -> Op {
+    let deadline = deadline.or_else(|| work.default_deadline());
+    let mut op = Op::new(new_id(), work, target, created_by, scope, now);
+    op.spec.deadline_ms = deadline.map(|d| now.saturating_add(d.as_millis() as u64));
+    op
+}
+
 /// The operations table. The API's writes and the runner's go through the
 /// same rows with their own origin each.
 pub struct Operations {
+    db: Arc<Db>,
     api: glidex_ops::Ops<Glidex, Work, Scope>,
     runner: glidex_ops::Ops<Glidex, Work, Scope>,
     /// Wakes the runner: a start or a cancel to act on now.
@@ -161,6 +254,7 @@ pub struct Operations {
 impl Operations {
     pub fn new(db: Arc<Db>) -> Operations {
         Operations {
+            db: db.clone(),
             api: glidex_ops::Ops::replicated(db.clone(), TableId::Operations, Origin::Api),
             runner: glidex_ops::Ops::replicated(db, TableId::Operations, Origin::Operations),
             wake: tokio::sync::Notify::new(),
@@ -169,6 +263,12 @@ impl Operations {
 
     pub fn get(&self, id: &str) -> Result<Option<Op>, Error> {
         self.api.get(id)
+    }
+
+    /// VM `id` as the store has it now: what a `migrate` step follows,
+    /// read after the operation's record, so never older than it.
+    pub fn vm(&self, id: &str) -> Result<Option<crate::models::Vm>, Error> {
+        Ok(crate::store::stored_vm(&self.db, id)?)
     }
 
     /// Every operation kept, newest first.
@@ -230,3 +330,6 @@ impl Operations {
 
 #[cfg(all(test, feature = "test-kinds"))]
 mod tests;
+
+#[cfg(test)]
+mod migrate_tests;

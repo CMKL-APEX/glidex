@@ -398,6 +398,9 @@ impl VmManager {
         // leader's steps), which a round started before them mustn't undo
         // (spec/32-live-migration.md §4).
         status.migration = cur.status.migration.clone();
+        // So does the link to the operation running on the VM, written with
+        // the record (spec/34-operations.md D7).
+        status.operation = cur.status.operation.clone();
         if status.phase != cur.status.phase {
             status.phase_since = Some(now);
         }

@@ -3039,6 +3039,361 @@ async fn a_migrations_record_is_written_by_its_nodes_and_committed_by_the_leader
     );
 }
 
+/// A migration's operation (spec/34-operations.md D19–D21), beside the
+/// record its nodes write as in the test above: the start writes both,
+/// and the API shows it on the VM; a repeated start answers it (D6) and one
+/// to another node is `409 migrating` with it (D20); it follows the record
+/// to the commit (done); a cancel through `CancelOperation` before the
+/// switch ends it cancelled, after the switch done (D21). Below the
+/// feature level a start has none (D23).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_migrations_operation_follows_its_record() {
+    use glidex_control_plane::models::{InstanceRef, Migration, MigrationPhase};
+    use glidex_control_plane::operations::State;
+    let _one = serial().await;
+    let (server, other) = server_and_agent().await;
+    let agent = idle_agent(&server, "agent2").await;
+    let server_id = server.manager.local_node_id();
+    let agent_id = agent.manager.local_node_id();
+    let other_id = other.manager.local_node_id();
+    let mut ids = Vec::new();
+    for name in ["moved", "cancelled", "late", "old"] {
+        let (s, v) = call(
+            &server,
+            "POST",
+            "/vms",
+            Some(vm_body(name, &server_id)),
+            &[],
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        ids.push(vm_of(&v)["id"].as_str().unwrap().to_string());
+    }
+    for id in &ids {
+        wait_for("the VMs placed", || async {
+            server
+                .manager
+                .get_vm(id)
+                .await
+                .unwrap()
+                .status
+                .placement
+                .is_some()
+        })
+        .await;
+    }
+    let (moved, cancelled, late, old) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    let placement = server
+        .manager
+        .get_vm(moved)
+        .await
+        .unwrap()
+        .status
+        .placement
+        .unwrap();
+    let record = || {
+        let mut p = placement.clone();
+        p.node = agent_id.clone();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        Migration {
+            target: agent_id.clone(),
+            phase: MigrationPhase::Preparing,
+            started_at: now,
+            updated_at: now,
+            downtime_ms: 300,
+            placement: Some(p),
+            ..Default::default()
+        }
+    };
+    let start = |id: &str| {
+        let (mgr, id, m, node) = (
+            server.manager.clone(),
+            id.to_string(),
+            record(),
+            agent_id.clone(),
+        );
+        async move {
+            mgr.__start_migration_for_tests(&id, Some(&node), m, "user:test")
+                .await
+                .unwrap()
+        }
+    };
+    // An agent knows the VM only once the record names it.
+    let phase = |mgr: Arc<VmManager>, id: String| async move {
+        mgr.get_vm(&id)
+            .await
+            .ok()
+            .and_then(|v| v.status.migration)
+            .map(|m| m.phase)
+    };
+    let received: InstanceRef = serde_json::from_value(json!({
+        "instance_id": "received-1", "runner": { "kind": "detached" }, "boot_id": "b",
+        "launched_generation": 1, "launched_at": 5,
+    }))
+    .unwrap();
+    // The source's and the target's steps up to the switch, and after it.
+    let switch = |id: String| {
+        let (server, agent) = (server.manager.clone(), agent.manager.clone());
+        async move {
+            wait_for("the target to see the record", || async {
+                agent
+                    .get_vm(&id)
+                    .await
+                    .ok()
+                    .and_then(|v| v.status.migration)
+                    .is_some()
+            })
+            .await;
+            agent
+                .write_migration(&id, |m| m.phase = MigrationPhase::Copying)
+                .await
+                .expect("the target's ready");
+            server
+                .write_migration(&id, |m| {
+                    m.sent = true;
+                    m.phase = MigrationPhase::Switching;
+                })
+                .await
+                .unwrap();
+        }
+    };
+    let commit = |id: String| {
+        let (server, agent, inst) = (
+            server.manager.clone(),
+            agent.manager.clone(),
+            received.clone(),
+        );
+        async move {
+            wait_for("the target to see Switching", || async {
+                agent
+                    .get_vm(&id)
+                    .await
+                    .ok()
+                    .and_then(|v| v.status.migration)
+                    .is_some_and(|m| m.phase == MigrationPhase::Switching)
+            })
+            .await;
+            agent
+                .write_migration(&id, |m| m.received = Some(inst.clone()))
+                .await
+                .expect("the target's received");
+            server
+                .write_migration(&id, |m| m.source_released = true)
+                .await
+                .unwrap();
+            wait_for("the commit", || async {
+                server.get_vm(&id).await.unwrap().status.migration.is_none()
+            })
+            .await;
+        }
+    };
+    let ended = |id: String| {
+        let server = &server;
+        async move {
+            wait_for("the operation's end", || async {
+                !operation(server, &id).running()
+            })
+            .await;
+            operation(server, &id)
+        }
+    };
+
+    // Below the feature level: the record alone, as before (D20, D23).
+    set_feature_level(&server, 2).await;
+    assert!(start(old).await.operation.is_none());
+    let vm = server.manager.get_vm(old).await.unwrap();
+    assert!(vm.status.operation.is_none() && vm.status.migration.unwrap().operation.is_none());
+    set_feature_level(&server, glidex_control_plane::node::FEATURE_LEVEL).await;
+    wait_for("the feature level to come back", || async {
+        server.manager.operations_supported()
+    })
+    .await;
+
+    // The start: the record and its operation, named on the VM.
+    let (op, new) = start(moved).await.operation.unwrap();
+    assert!(new);
+    let op = op.meta.id;
+    let (s, v) = call(&server, "GET", &format!("/vms/{moved}"), None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(vm_of(&v)["operation"], op.as_str(), "{v}");
+    assert_eq!(vm_of(&v)["migration"]["operation"], op.as_str(), "{v}");
+    let (s, v) = call(&server, "GET", &format!("/operations/{op}"), None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let o = &v["operation"];
+    assert_eq!(o["kind"], "migrate", "{v}");
+    assert_eq!(o["target"], format!("vm:{moved}"), "{v}");
+    assert_eq!(o["state"], "OPERATION_STATE_RUNNING", "{v}");
+    assert_eq!(o["unit"], "bytes", "{v}");
+    assert_eq!(o["created_by"], "user:test", "{v}");
+    // Asked again, to its node or anywhere: the running one (D6).
+    for body in [json!({ "node": agent_id }), json!({})] {
+        let (s, v) = call(
+            &server,
+            "POST",
+            &format!("/vms/{moved}/migrate"),
+            Some(body.clone()),
+            &[],
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}: {v}");
+        assert_eq!(v["operation"]["id"], op.as_str(), "{body}: {v}");
+        assert_eq!(vm_of(&v)["migration"]["phase"], "MIGRATION_PHASE_PREPARING");
+    }
+    // To another node: migrating, with the operation (D20, D7).
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{moved}/migrate"),
+        Some(json!({ "node": other_id })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"], "migrating", "{v}");
+    assert_eq!(v["details"]["operation"], op.as_str(), "{v}");
+
+    // It follows the record: preparing, copying, and done at the commit.
+    wait_for("the operation to say preparing", || async {
+        operation(&server, &op).status.phase == "preparing"
+    })
+    .await;
+    switch(moved.clone()).await;
+    wait_for("the operation to say switching", || async {
+        operation(&server, &op).status.phase == "switching"
+    })
+    .await;
+    assert_eq!(operation(&server, &op).status.total, 256 * 1024 * 1024);
+    commit(moved.clone()).await;
+    let o = ended(op.clone()).await;
+    assert_eq!(o.status.state, State::Done, "{o:?}");
+    assert_eq!(o.status.message, format!("migrated to node {agent_id}"));
+    assert!(
+        server
+            .manager
+            .get_vm(moved)
+            .await
+            .unwrap()
+            .status
+            .operation
+            .is_none()
+    );
+
+    // Cancelled through the operation before the switch: the runner asks
+    // the migration to cancel, the nodes let go, and it ends cancelled.
+    let op2 = start(cancelled).await.operation.unwrap().0.meta.id;
+    wait_for("the target to see the record", || async {
+        phase(agent.manager.clone(), cancelled.clone()).await == Some(MigrationPhase::Preparing)
+    })
+    .await;
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/operations/{op2}/cancel"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the target to see Cancelling", || async {
+        phase(agent.manager.clone(), cancelled.clone()).await == Some(MigrationPhase::Cancelling)
+    })
+    .await;
+    let m = server
+        .manager
+        .get_vm(cancelled)
+        .await
+        .unwrap()
+        .status
+        .migration
+        .unwrap();
+    assert!(
+        m.cancel_asked && m.reason.starts_with("cancelled by"),
+        "{m:?}"
+    );
+    agent
+        .manager
+        .write_migration(cancelled, |m| m.target_released = true)
+        .await
+        .expect("the target's release");
+    server
+        .manager
+        .write_migration(cancelled, |m| m.phase = MigrationPhase::Failed)
+        .await
+        .unwrap();
+    let o = ended(op2.clone()).await;
+    assert_eq!(o.status.state, State::Cancelled, "{o:?}");
+    assert!(o.status.message.starts_with("cancelled by"), "{o:?}");
+    assert!(
+        server
+            .manager
+            .get_vm(cancelled)
+            .await
+            .unwrap()
+            .status
+            .operation
+            .is_none()
+    );
+
+    // Cancelled after the switch: ignored, and it ends done (decision 14).
+    let op3 = start(late).await.operation.unwrap().0.meta.id;
+    switch(late.clone()).await;
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/operations/{op3}/cancel"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the runner to have asked", || async {
+        operation(&server, &op3).status.cursor == b"stop-asked"
+    })
+    .await;
+    assert_eq!(
+        phase(server.manager.clone(), late.clone()).await,
+        Some(MigrationPhase::Switching)
+    );
+    commit(late.clone()).await;
+    let o = ended(op3.clone()).await;
+    assert_eq!(o.status.state, State::Done, "{o:?}");
+
+    // Each end audited once, as the migration's controller, and each cancel
+    // the runner made. The end is audited just after the record ends.
+    for id in [&op, &op2, &op3] {
+        wait_for("the end's audit line", || async {
+            !op_ends(&server, id).is_empty()
+        })
+        .await;
+        let ends = op_ends(&server, id);
+        assert_eq!(ends.len(), 1, "{id}: {ends:?}");
+        assert_eq!(ends[0]["principal"], json!({ "system": "migration" }));
+        assert_eq!(ends[0]["action"], "migrateVm", "{ends:?}");
+    }
+    let db = server.manager.database();
+    let txn = db.begin_read().unwrap();
+    let t = txn
+        .open_table(glidex_control_plane::store::TableId::Audit.definition())
+        .unwrap();
+    let cancels: Vec<Value> = t
+        .iter()
+        .unwrap()
+        .map(|r| serde_json::from_slice::<Value>(r.unwrap().1.value()).unwrap())
+        .filter(|e| e["details"]["step"] == "cancel")
+        .collect();
+    let mut asked: Vec<&str> = cancels
+        .iter()
+        .map(|e| e["details"]["operation"].as_str().unwrap())
+        .collect();
+    asked.sort();
+    let mut want = vec![op2.as_str(), op3.as_str()];
+    want.sort();
+    assert_eq!(asked, want, "{cancels:?}");
+}
+
 /// Points `GLIDEX_VM_SHIM` at the workspace's built shim, for tests that
 /// run real shims. Cargo may put a test binary deep under `target/`
 /// (`target/debug/build/<crate>/<hash>/out/`), so the runner's own search

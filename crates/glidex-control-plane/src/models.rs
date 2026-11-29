@@ -568,6 +568,11 @@ pub struct VmStatus {
     /// its commit the VM is the source's, and this says how far it got.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migration: Option<Migration>,
+    /// The long operation running on this VM, if any (spec/34-operations.md
+    /// D7): a migration's, set with its record and cleared when the
+    /// migration ends. Absent in records from before operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
 }
 
 /// `status.migration` (spec/32-live-migration.md §4).
@@ -621,6 +626,12 @@ pub struct Migration {
     /// failure or a time limit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancel_asked: bool,
+    /// The `migrate` operation that follows it (spec/34-operations.md D19),
+    /// written with the record by the leader's start; `None` for one
+    /// started below the operations' feature level (D23). No node changes
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
 }
 
 fn is_zero_u64(n: &u64) -> bool {

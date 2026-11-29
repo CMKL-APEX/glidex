@@ -4,8 +4,14 @@
 //! A step is [`advance`]: it reads the record and, in one write conditional
 //! on what it read, ends it (cancelled, past its deadline, done or failed),
 //! records a failed try to retry after a backoff, or records the kind's
-//! progress. Each kind's step only looks at the record, so it is safe to
-//! repeat, and a new leader carries on where the record says.
+//! progress. Each kind's step looks only at the record and at what the kind
+//! follows, read after it ([`Seen`]: a `migrate` operation's VM, D19), so it
+//! is safe to repeat, and a new leader carries on where the record says.
+//!
+//! A cancel is taken as the kind says ([`OnCancel`]): most kinds end at
+//! their next step, after undoing what they can; a kind that follows work
+//! it doesn't drive asks that work to stop, once ([`Next::Act`], then
+//! [`acted`]), and follows it on to its own end (D21).
 //!
 //! [`run`] runs while this member is a server: whenever it leads (and every
 //! server has the operations table, D15) it follows every running operation
@@ -13,8 +19,9 @@
 //! ones past a week. Writes are `Origin::Operations`: on a member that no
 //! longer leads they fail, and its task lets the operation go.
 
-use super::{Op, Operations, State, Work};
-use crate::state::VmManager;
+use super::{OnCancel, Op, Operations, State, Work};
+use crate::models::Vm;
+use crate::state::{VmManager, VmManagerError};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -45,7 +52,36 @@ pub enum Step {
     Retry(String),
     /// It failed for good.
     Fail(String),
+    /// What it follows ended after a cancel asked for (D21).
+    Cancelled(String),
 }
+
+/// What a kind's step reads besides its record, read after it (so never
+/// older than the record).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Seen {
+    Nothing,
+    /// A `migrate` operation's VM as the store has it; `None`: deleted.
+    Vm(Option<Box<Vm>>),
+}
+
+/// What a step asks the runner to do outside the store, before it steps
+/// again; recorded as done with [`acted`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Act {
+    /// Cancel VM `vm`'s migration, as `by` asked (D21): today's cancel,
+    /// which writes `Cancelling` before the guest has moved and does
+    /// nothing after (decision 14). Only while the record names
+    /// `operation`.
+    CancelMigration {
+        vm: String,
+        by: String,
+        operation: String,
+    },
+}
+
+/// The cursor of a following kind once it has asked its work to stop.
+pub const STOP_ASKED: &[u8] = b"stop-asked";
 
 /// What the runner does next with an operation.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +95,8 @@ pub enum Next {
     After(Duration),
     /// Step again now.
     Now,
+    /// Do this, record it with [`acted`], then step again.
+    Act(Act),
 }
 
 /// One step of operation `id` at Unix ms `now`.
@@ -70,10 +108,19 @@ pub fn advance(ops: &Operations, id: &str, now: u64) -> Result<Next, super::Erro
         return Ok(Next::Over);
     }
     // A cancel is honoured at the next step (D5), and a deadline ends it
-    // as failed (D4), each after the kind's compensation.
+    // as failed (D4), each after the kind's compensation. A kind that
+    // follows its work asks it to stop, once, and follows it on (D21).
     if op.cancelling() {
-        let m = format!("cancelled; {}", undo(&op));
-        return finish(ops, id, State::Cancelled, m, now);
+        match (op.spec.work.on_cancel(), stop(&op)) {
+            (OnCancel::Follow, Some(act)) if op.status.cursor != STOP_ASKED => {
+                return Ok(Next::Act(act));
+            }
+            (OnCancel::Follow, Some(_)) => {}
+            _ => {
+                let m = format!("cancelled; {}", undo(&op));
+                return finish(ops, id, State::Cancelled, m, now);
+            }
+        }
     }
     if op.past_deadline(now) {
         let mut m = format!("deadline passed; {}", undo(&op));
@@ -98,7 +145,8 @@ pub fn advance(ops: &Operations, id: &str, now: u64) -> Result<Next, super::Erro
             && o.status.cursor == read.cursor
             && o.status.attempts == read.attempts
     };
-    match step(&op, now) {
+    let seen = look(ops, &op)?;
+    match step(&op, &seen, now) {
         Step::Wait(due) => Ok(Next::After(wait(&op, due, now))),
         Step::Progress {
             phase,
@@ -133,6 +181,41 @@ pub fn advance(ops: &Operations, id: &str, now: u64) -> Result<Next, super::Erro
         }
         Step::Done(m) => finish(ops, id, State::Done, m, now),
         Step::Fail(e) => finish(ops, id, State::Failed, e, now),
+        Step::Cancelled(m) => finish(ops, id, State::Cancelled, m, now),
+    }
+}
+
+/// Records that what [`Next::Act`] asked of running operation `id` is done,
+/// so it isn't asked again (a new leader may ask once more: each act is
+/// idempotent). Its new self, if it is still running.
+pub fn acted(ops: &Operations, id: &str) -> Result<Option<Op>, super::Error> {
+    let mut marked = false;
+    let o = ops.update(id, |o| {
+        if o.cancelling() {
+            o.status.cursor = STOP_ASKED.to_vec();
+            marked = true;
+        }
+    })?;
+    Ok(o.filter(|_| marked))
+}
+
+/// What the kind reads besides the record, read after it.
+fn look(ops: &Operations, op: &Op) -> Result<Seen, super::Error> {
+    Ok(match &op.spec.work {
+        Work::Migrate { vm, .. } => Seen::Vm(ops.vm(vm)?.map(Box::new)),
+        _ => Seen::Nothing,
+    })
+}
+
+/// How a following kind asks its work to stop (D21).
+fn stop(op: &Op) -> Option<Act> {
+    match &op.spec.work {
+        Work::Migrate { vm, .. } => Some(Act::CancelMigration {
+            vm: vm.clone(),
+            by: op.spec.cancel.as_ref().map(|c| c.by.clone())?,
+            operation: op.meta.id.clone(),
+        }),
+        _ => None,
     }
 }
 
@@ -159,11 +242,14 @@ fn wait(op: &Op, due: u64, now: u64) -> Duration {
     Duration::from_millis(until.saturating_sub(now).max(1)).min(LOOK_AGAIN)
 }
 
-/// The kind's step, from the record (D3).
-#[cfg_attr(not(feature = "test-kinds"), allow(unused_variables))]
-fn step(op: &Op, now: u64) -> Step {
+/// The kind's step, from the record and what it follows (D3).
+fn step(op: &Op, seen: &Seen, now: u64) -> Step {
     match op.spec.work {
         Work::None => Step::Fail("no such kind".into()),
+        Work::Migrate { .. } => match seen {
+            Seen::Vm(vm) => super::migrate::step(op, vm.as_deref(), now),
+            Seen::Nothing => Step::Fail("the VM wasn't read".into()),
+        },
         #[cfg(feature = "test-kinds")]
         Work::Sleep { ms, steps, fail } => {
             // The cursor is when the next step is due.
@@ -194,6 +280,7 @@ fn step(op: &Op, now: u64) -> Step {
 fn undo(op: &Op) -> String {
     match op.spec.work {
         Work::None => "nothing to undo".into(),
+        Work::Migrate { .. } => "the migration was asked to cancel".into(),
         #[cfg(feature = "test-kinds")]
         Work::Sleep { steps, .. } => {
             format!("stopped after step {} of {steps}", op.status.done)
@@ -295,6 +382,11 @@ async fn follow(m: Arc<VmManager>, id: String, _f: Followed) {
                 return;
             }
             Ok(Ok(Next::Over)) => return,
+            Ok(Ok(Next::Act(act))) => {
+                if !perform(&m, &id, act).await {
+                    return;
+                }
+            }
             Ok(Err(e)) => {
                 // Another leader (or this one's next scan) carries on.
                 if !super::not_leader(&e) {
@@ -304,6 +396,42 @@ async fn follow(m: Arc<VmManager>, id: String, _f: Followed) {
             }
             Err(_) => return,
         }
+    }
+}
+
+/// Does what a step asked (D21), then records it done and audits it as a
+/// step that acts outside the record (D9). `false`: it couldn't, and the
+/// task lets the operation go (this member's next scan, or another
+/// leader's, carries on).
+async fn perform(m: &Arc<VmManager>, id: &str, act: Act) -> bool {
+    let details = match &act {
+        Act::CancelMigration { vm, by, operation } => {
+            match m.cancel_migration_of(vm, by, Some(operation)).await {
+                // Ended, gone, or another's: the step sees which.
+                Ok(_) | Err(VmManagerError::NotMigrating(_) | VmManagerError::VmNotFound(_)) => {}
+                Err(e) => {
+                    tracing::warn!(operation = %id, "cancelling the migration: {e}");
+                    return false;
+                }
+            }
+            serde_json::json!({ "cancelled_by": by })
+        }
+    };
+    let (ops, i) = (m.operations().clone(), id.to_string());
+    match tokio::task::spawn_blocking(move || acted(&ops, &i)).await {
+        Ok(Ok(Some(op))) => {
+            let m2 = m.clone();
+            let _ = tokio::task::spawn_blocking(move || audit(&m2, &op, "cancel", details)).await;
+            true
+        }
+        Ok(Ok(None)) => true,
+        Ok(Err(e)) => {
+            if !super::not_leader(&e) {
+                tracing::warn!(operation = %id, "operation step: {e}");
+            }
+            false
+        }
+        Err(_) => false,
     }
 }
 

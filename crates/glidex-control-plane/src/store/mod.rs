@@ -193,6 +193,13 @@ pub struct Commit<'a> {
     /// Addresses to reserve on cluster networks, in the same write:
     /// `(network, mac, vm id, nic)` (spec/14-clustering.md §11.4).
     pub reserve_ips: Vec<(String, String, String, u8)>,
+    /// A new long operation, recorded in the same write
+    /// (spec/34-operations.md D20: a migration's start and its operation
+    /// are one write). Its row as `glidex-ops` writes it.
+    pub begin_operation: Option<&'a crate::operations::Op>,
+    /// Who asks for the write; `None`: [`Origin::Controller`]. A start
+    /// that records an operation is the API's ([`Origin::Api`], D15).
+    pub origin: Option<Origin>,
 }
 
 pub struct VmStore {
@@ -536,7 +543,9 @@ impl VmStore {
 
     /// Apply a `Commit` in a single write transaction.
     pub fn commit(&self, c: Commit<'_>) -> Result<(), PersistenceError> {
-        let write_txn = self.db.begin(crate::store::Origin::Controller)?;
+        let write_txn = self
+            .db
+            .begin(c.origin.unwrap_or(crate::store::Origin::Controller))?;
         // The VM as stored before this write: the NICs it already had.
         let before = match c.put_vm {
             Some(vm) => read_vm(&write_txn, &vm.id)?,
@@ -562,6 +571,12 @@ impl VmStore {
         }
         for (network, mac, vm_id, nic) in &c.reserve_ips {
             reserve_nic(&write_txn, before.as_ref(), network, mac, vm_id, *nic)?;
+        }
+        if let Some(op) = c.begin_operation {
+            let row = crate::operations::row(op)?;
+            write_txn
+                .open_table(TableId::Operations.definition())?
+                .insert(op.meta.id.as_str(), row.as_slice())?;
         }
         for (key, event) in c.events {
             if c.delete_vm.is_some_and(|id| key == event_key("vm", id)) {
@@ -649,6 +664,20 @@ pub fn audit_system(
     if let Err(e) = write() {
         tracing::error!("audit write failed: {}", e);
     }
+}
+
+/// VM `id` as the store has it now, read on its own (not from a manager's
+/// cache): what a long operation's step reads after its record
+/// (spec/34-operations.md D19).
+pub fn stored_vm(db: &Db, id: &str) -> Result<Option<Vm>, StoreError> {
+    let txn = db.begin_read()?;
+    let Ok(table) = txn.open_table(VMS_TABLE) else {
+        return Ok(None);
+    };
+    let vm = table
+        .get(id)?
+        .and_then(|v| serde_json::from_slice::<Vm>(v.value()).ok());
+    Ok(vm)
 }
 
 fn read_vm(tx: &Tx<'_>, id: &str) -> Result<Option<Vm>, PersistenceError> {

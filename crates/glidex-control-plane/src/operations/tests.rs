@@ -391,6 +391,7 @@ fn step_and_check(
             following.remove(id);
         }
         Next::Now | Next::After(_) => {}
+        Next::Act(a) => panic!("seed {seed}: the test kind acts on nothing: {a:?}"),
     }
 }
 
