@@ -15,6 +15,7 @@ mod dirlogin;
 mod dpu;
 mod host;
 mod network;
+mod op;
 mod storage;
 mod tenancy;
 mod usage;
@@ -685,6 +686,10 @@ fn help_text() -> String {
         "  {}             - List the cluster's nodes (a standalone host has one)",
         "nodes".cyan()
     );
+    line!(
+        "  {} - Long operations: list, show, follow until they end, cancel",
+        "op list [--kind K] [--target T] [--state S] [--project P] | op get <id> | op watch <id> | op cancel <id>".cyan()
+    );
     line!("  {}               - List host PCI devices", "pci".cyan());
     line!(
         "  {} - Each node's DPU: state, VFs, chassis, gaps",
@@ -1174,6 +1179,8 @@ const COMMANDS: &[&str] = &[
     "nodes",
     "node",
     "cluster",
+    "op",
+    "ops",
     "attach-device",
     "detach-device",
     "attach-disk",
@@ -1325,6 +1332,7 @@ const SUBCOMMANDS: &[(&str, &[&str])] = &[
         ],
     ),
     ("ovs", &["status", "install", "dpdk-init"]),
+    ("op", &["list", "get", "watch", "cancel"]),
     (
         "cluster",
         &[
@@ -1403,6 +1411,7 @@ const PATH_ARGS: &[(&str, usize)] = &[("attach-device", 1), ("detach-device", 1)
 fn subcommands(cmd: &str) -> &'static [&'static str] {
     let cmd = match cmd {
         "images" => "image",
+        "ops" => "op",
         "disks" => "disk",
         "datastores" => "datastore",
         "tokens" => "token",
@@ -1691,6 +1700,7 @@ async fn handle_words(words: &[String], client: &CliClient) -> bool {
         "network" | "net" => network::network(client, &parts[1..]).await,
         "whoami" => access::whoami(client).await,
         "cluster" => cluster::cluster(client, &parts[1..]).await,
+        "op" | "ops" => op::op(client, &parts[1..]).await,
         "auth" => admin::auth(client, &parts[1..]).await,
         "login" => admin::login(client, &parts[1..]).await,
         "logout" => admin::logout(client, &parts[1..]).await,
