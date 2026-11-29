@@ -18,7 +18,7 @@ async fn rpc(client: &ApiClient) -> Result<OperationServiceClient<RpcTransport>,
 }
 
 /// `running`, `done`, …
-fn state(o: &Operation) -> String {
+pub(crate) fn state(o: &Operation) -> String {
     enum_word(&o.state, "OPERATION_STATE_")
 }
 
@@ -240,9 +240,29 @@ async fn list(client: &ApiClient, args: &[&str]) {
 /// Follows one operation until it ends (Ctrl-C stops following, not the
 /// operation); a dropped stream is opened again.
 async fn watch(client: &ApiClient, id: &str) {
+    if let Some(o) = follow(client, id, watch_line).await
+        && state(&o) != "done"
+    {
+        crate::tenancy::set_failed();
+    }
+}
+
+/// Prints `line` of operation `id` each time it changes, over
+/// `WatchOperation` (opened again when the stream drops), until the
+/// operation ends; answers the ended operation. `None` when it can't be
+/// followed (the error printed) or Ctrl-C stopped following, which leaves
+/// the operation running.
+pub(crate) async fn follow(
+    client: &ApiClient,
+    id: &str,
+    line: impl Fn(&Operation) -> String,
+) -> Option<Operation> {
     let c = match rpc(client).await {
         Ok(c) => c,
-        Err(e) => return err(e),
+        Err(e) => {
+            err(e);
+            return None;
+        }
     };
     let req = WatchOperationRequest {
         id: id.into(),
@@ -253,7 +273,10 @@ async fn watch(client: &ApiClient, id: &str) {
         loop {
             let mut stream = match c.watch_operation(req.clone()).await {
                 Ok(s) => s,
-                Err(e) => return err(rpc_err(e)),
+                Err(e) => {
+                    err(rpc_err(e));
+                    return None;
+                }
             };
             loop {
                 let o = match stream.message().await {
@@ -261,24 +284,24 @@ async fn watch(client: &ApiClient, id: &str) {
                     Ok(None) | Err(_) => break,
                 };
                 let Some(o) = o else { continue };
-                let line = watch_line(&o);
-                if line != last {
-                    println!("{line}");
-                    last = line;
+                let l = line(&o);
+                if l != last {
+                    println!("{l}");
+                    last = l;
                 }
                 if state(&o) != "running" {
-                    if state(&o) != "done" {
-                        crate::tenancy::set_failed();
-                    }
-                    return;
+                    return Some(o);
                 }
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     };
     tokio::select! {
-        _ = follow => {}
-        _ = tokio::signal::ctrl_c() => println!("Stopped following; the operation goes on."),
+        o = follow => o,
+        _ = tokio::signal::ctrl_c() => {
+            println!("Stopped following; the operation goes on.");
+            None
+        }
     }
 }
 
