@@ -290,7 +290,9 @@ first. See
 
 `gxctl migrate <vm> [--node N] [--downtime-ms MS]` live-migrates a
 running VM to `N`, or to the node the scheduler picks among those that
-fit, and follows it to its end. The guest pauses for about the downtime
+fit, and follows it to its end: through its long operation (below), a
+line per phase with the pass and the memory sent, and an exit status
+that isn't 0 when it fails or is cancelled. The guest pauses for about the downtime
 (300 ms by default) at the switch, and keeps its addresses, disks and
 console log; a `gxctl connect` session ends at the switch, so connect
 again. Live migration is new: try it on a VM you can lose before you
@@ -321,7 +323,15 @@ rows (`GET /datastores/<id>`) show both per node. It needs
 check also refuses a VM with dedicated CPUs or a NUMA policy.
 
 While a VM migrates, `gxctl get <vm>` and `GET /vms/{id}` show its
-`migration`: the target and the phase. Stopping, pausing, changing,
+`migration`: the target and the phase. While it copies, the VM's
+`migration` in `GET /vms/{id}` also has `bytes`, what the source has
+sent the target so far (the guest's memory, a pass
+over pages the guest dirtied again, and its device state, so it can pass
+the VM's memory), and `iteration`, the pass under way. The source writes
+them every 2 s or so. `iteration` is 0 for a guest started before this
+release (Cloud Hypervisor reports passes only to a VM launched to report
+them, and so after its next start or migration), and `dirty_rate` stays
+0: Cloud Hypervisor doesn't report it. Stopping, pausing, changing,
 placing or deleting the VM answers `409 migrating` until it ends, with
 the migration's operation (below) in `details.operation`.
 `gxctl migrate <vm> --cancel` cancels it while the guest is still on its
@@ -352,7 +362,9 @@ In the web UI, a running VM's page has **Migrate…** for those with
 shows why and can't be chosen, and **Where it fits best** leaves the
 choice to the scheduler. It asks for the longest pause at the switch.
 While the VM migrates, its page shows the phase and the target, with
-**Cancel migration** until the guest has moved; a migration that failed
+**Cancel migration** until the guest has moved; with an operation, also
+a bar of the memory sent against the VM's and the operation's message
+(the pass), and **Cancel migration** cancels the operation; a migration that failed
 shows its reason until the next one. The VM's events record each
 migration: `MigrationStarted`, then `Migrated`, `MigrationFailed` or
 `MigrationCancelled`.

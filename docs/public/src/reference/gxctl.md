@@ -94,7 +94,7 @@ See [Logging in](../user-guide/logging-in.md).
 | `start <vm> [--no-wait]` | Start or resume; waits up to 60 s for the VM to run |
 | `stop <vm> [--graceful [secs]] [--no-wait]` | Stop. `--graceful` presses the power button and stops it hard after `secs` (default 60) |
 | `pause <vm> [--no-wait]` | Pause |
-| `migrate <vm> [--node N] [--downtime-ms MS] [--no-wait]` | Live-migrate a running VM to `N`, or where it fits best, and follow it to `Migrated` or the reason it failed (cluster operators, `migrateVm`) |
+| `migrate <vm> [--node N] [--downtime-ms MS] [--no-wait]` | Live-migrate a running VM to `N`, or where it fits best, and follow it to `Migrated` or the reason it failed (cluster operators, `migrateVm`). With a [long operation](#long-operations) (its id printed), it follows that: a line per change of the phase, the pass and the memory sent (`copying to node b1, pass 2 (1.2 GiB of 4.0 GiB)`), exiting non-zero when the migration fails or is cancelled, as `op watch` does; without one (a server without long operations), it follows the VM's phase. Ctrl-C stops following, not the migration |
 | `migrate <vm> --check [--node N]` | Whether a running VM can live-migrate, and to which nodes, moving nothing |
 | `migrate <vm> --cancel` | Cancel a live migration while the guest hasn't moved; through its [operation](#long-operations), whose id it prints, when it has one |
 | `service-account <vm> [--set <account> \| --none]` | Show or change the VM's service account, the identity its guest gets glidex tokens for (from its next token) |
