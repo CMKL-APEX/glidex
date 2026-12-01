@@ -462,6 +462,97 @@ async fn three_control_planes_survive_losing_the_leader() {
     }
 }
 
+/// Leadership moves to another voter on request (spec/14-clustering.md
+/// D38): to the one named, with writes running that all land; then, asked
+/// through a follower with none named, to another. Afterwards the old leader
+/// can get a rejoin token, which it couldn't while it led (#652).
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn leadership_moves_to_another_voter_on_request() {
+    let _one = serial().await;
+    let cps = form(3).await;
+    let id = |i: usize| cluster(&cps[i]).identity.node_id.clone();
+    let name = |i: usize| cluster(&cps[i]).identity.name.clone();
+    let leader = leader_index(&cps, &[0, 1, 2]).await;
+    let target = (0..3).find(|i| *i != leader).unwrap();
+    let writer = (0..3).find(|i| *i != leader && *i != target).unwrap();
+
+    // Refused: the leader itself, and a node that isn't one.
+    for (node, why) in [
+        (id(leader), "already leads"),
+        ("nope".into(), "no node nope"),
+    ] {
+        let (s, v) = call(
+            &cps[leader],
+            "POST",
+            "/cluster/transfer-leader",
+            Some(json!({ "node": node })),
+            &[],
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{v}");
+        assert!(v.to_string().contains(why), "{v}");
+    }
+
+    let writes = async {
+        let mut made = Vec::new();
+        for i in 0..6 {
+            let p = format!("during-{i}");
+            let (s, v) = create_project(&cps[writer], &p).await;
+            assert_eq!(s, StatusCode::CREATED, "{p}: {v}");
+            made.push(p);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        made
+    };
+    let moved = call(
+        &cps[leader],
+        "POST",
+        "/cluster/transfer-leader",
+        Some(json!({ "node": id(target) })),
+        &[],
+    );
+    let (made, (s, v)) = tokio::join!(writes, moved);
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["to"], json!(name(target)), "{v}");
+    assert_eq!(v["from"], json!(name(leader)), "{v}");
+    assert!(cluster(&cps[target]).is_leader());
+    for (i, cp) in cps.iter().enumerate() {
+        let names = project_names(cp).await;
+        for p in &made {
+            assert!(names.contains(p), "{i} lacks {p}: {names:?}");
+        }
+    }
+
+    // #652: the old leader can rejoin now. The token is issued by the new
+    // leader, wherever it is asked.
+    let (s, t) = call(
+        &cps[leader],
+        "POST",
+        &format!("/nodes/{}/rejoin-token", name(leader)),
+        Some(json!({ "raft_intact": true })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+
+    // None named, through a follower: forwarded to the leader, which hands
+    // over to the other voter.
+    let (s, v) = call(
+        &cps[writer],
+        "POST",
+        "/cluster/transfer-leader",
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["from"], json!(name(target)), "{v}");
+    assert_ne!(v["to"], json!(name(target)), "{v}");
+    let now = leader_index(&cps, &[0, 1, 2]).await;
+    assert_ne!(now, target);
+    assert_eq!(v["to"], json!(name(now)), "{v}");
+}
+
 /// Servers heartbeat the leader like any node (spec/14-clustering.md §7.2):
 /// past the grace, the followers are still Ready.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]

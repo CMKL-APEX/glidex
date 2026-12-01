@@ -113,6 +113,13 @@ pub struct Cluster {
     pub(crate) app: OnceLock<Arc<crate::api::App>>,
     stop: tokio::sync::watch::Sender<bool>,
     barrier: Arc<Barrier>,
+    /// `true` while this leader hands leadership over (D38): ReadIndex
+    /// checks wait, as their heartbeat round would renew the voters' lease.
+    pub(crate) transfer: tokio::sync::watch::Sender<bool>,
+    /// API writes this leader is running (the gate counts them): a
+    /// transfer waits for them before it pauses writes, so none is caught
+    /// half way and refused (D38).
+    pub(crate) leader_writes: Arc<std::sync::atomic::AtomicUsize>,
     /// Servers only: recent applied write sets for watches.
     pub(crate) log: Option<Arc<super::sync::WriteLog>>,
     pub(crate) liveness: super::sync::Liveness,
@@ -293,6 +300,8 @@ impl Cluster {
             secrets: OnceLock::new(),
             stop,
             barrier: Arc::new(Barrier::default()),
+            transfer: tokio::sync::watch::Sender::new(false),
+            leader_writes: Default::default(),
             log,
             liveness: Default::default(),
             handlers: OnceLock::new(),
@@ -332,6 +341,12 @@ impl Cluster {
 
     pub fn is_leader(&self) -> bool {
         self.node.as_ref().is_some_and(|n| n.is_leader())
+    }
+
+    /// Wait while a leadership transfer runs here (D38), at most `limit`.
+    pub(crate) async fn transfer_settled(&self, limit: Duration) {
+        let mut rx = self.transfer.subscribe();
+        let _ = tokio::time::timeout(limit, rx.wait_for(|t| !*t)).await;
     }
 
     pub fn leader_addr(&self) -> Option<String> {
@@ -467,6 +482,8 @@ impl Cluster {
             .index(move || {
                 let (me, node) = (me.clone(), node.clone());
                 async move {
+                    me.transfer_settled(super::transfer::settle_limit(&node))
+                        .await;
                     if node.is_leader() {
                         let (read, _) = node
                             .raft

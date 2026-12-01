@@ -19,5 +19,6 @@ pub mod lifecycle;
 pub mod membership;
 pub mod rotation;
 pub mod sync;
+pub mod transfer;
 
 pub(crate) use glidex_raftstore::raft::wait_on;

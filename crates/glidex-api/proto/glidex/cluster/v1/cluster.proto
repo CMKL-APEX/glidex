@@ -70,6 +70,14 @@ service ClusterService {
       rest: "POST /cluster/promote"
     };
   }
+  // Move Raft leadership to another voter (spec/14-clustering.md D38).
+  rpc TransferLeader(TransferLeaderRequest) returns (TransferLeaderResponse) {
+    option (glidex.api.v1.op) = {
+      action: "transferLeader"
+      kind: KIND_WRITE
+      rest: "POST /cluster/transfer-leader"
+    };
+  }
   // The last node leaves with everything (keeps a final snapshot).
   rpc DissolveCluster(DissolveClusterRequest) returns (DissolveClusterResponse) {
     option (glidex.api.v1.op) = {
@@ -402,6 +410,17 @@ message PromoteNodesRequest {
 }
 message PromoteNodesResponse {
   uint32 voters = 1;
+}
+
+message TransferLeaderRequest {
+  // The voter to take over, a name or an id; empty: the voter that has
+  // replicated the most.
+  string node = 1;
+}
+message TransferLeaderResponse {
+  // The node that led, and the one that leads now (names).
+  string from = 1;
+  string to = 2;
 }
 
 message DissolveClusterRequest {

@@ -41,6 +41,8 @@ Removing a server rotates the CA afterwards (it held the key).
 
 ## A repaired host comes back as itself
 
+0. If the node leads the cluster: `gxctl cluster transfer-leader` first
+   (spec/14-clustering.md D38); the leader can't issue its own token.
 1. `gxctl node rejoin-token <node>` (add `--raft-lost` if the host's
    `cluster/raft` directory is gone or older than its last vote: the node then
    returns as a learner with fresh state, never as the same voter).

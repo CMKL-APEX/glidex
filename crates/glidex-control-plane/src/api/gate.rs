@@ -163,6 +163,16 @@ pub async fn cluster_gate(State(app): State<AppState>, req: Request, next: Next)
         .unwrap_or(Listener::Tcp);
     // The leader executing a request a server forwarded, or a node's own host.
     if listener == Listener::Cluster || cluster.node.is_none() {
+        let Some(_counted) = LeaderWrite::enter(&cluster, req.uri().path()).await else {
+            // A write forwarded during a handover goes back to be sent on to
+            // the new leader.
+            let leader = cluster.leader_addr();
+            return (
+                StatusCode::MISDIRECTED_REQUEST,
+                axum::Json(serde_json::json!({ "error": "not_leader", "message": "this server is not the leader", "leader": leader })),
+            )
+                .into_response();
+        };
         drop(cluster);
         return next.run(req).await;
     }
@@ -206,11 +216,59 @@ pub async fn cluster_gate(State(app): State<AppState>, req: Request, next: Next)
         }
         return resp;
     }
-    if cluster.is_leader() {
+    if cluster.is_leader()
+        && let Some(_counted) = LeaderWrite::enter(&cluster, req.uri().path()).await
+    {
         drop(cluster);
         return next.run(req).await;
     }
     forward(&app, cluster, req).await
+}
+
+/// An API write this leader runs, counted while it runs (D38): a leadership
+/// transfer waits for the writes counted, and a write that finds one
+/// running waits for it, so no write is caught half way by the pause.
+struct LeaderWrite(Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>);
+
+impl LeaderWrite {
+    /// Count the write in, waiting out a transfer. `None`: this server no
+    /// longer leads after one. Counted before the transfer flag is read, as
+    /// the transfer sets the flag before it reads the count. The transfer's
+    /// own request and a node without Raft aren't counted.
+    async fn enter(cluster: &crate::cluster::Cluster, path: &str) -> Option<LeaderWrite> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let Some(node) = cluster.node.clone() else {
+            return Some(LeaderWrite(None));
+        };
+        if path == "/cluster/transfer-leader"
+            || glidex_api::rpc(path).is_some_and(|o| o.action == "transferLeader")
+        {
+            return Some(LeaderWrite(None));
+        }
+        loop {
+            let n = cluster.leader_writes.clone();
+            n.fetch_add(1, SeqCst);
+            let counted = LeaderWrite(Some(n));
+            if !*cluster.transfer.borrow() {
+                return Some(counted);
+            }
+            drop(counted);
+            cluster
+                .transfer_settled(crate::cluster::transfer::settle_limit(&node))
+                .await;
+            if !node.is_leader() {
+                return None;
+            }
+        }
+    }
+}
+
+impl Drop for LeaderWrite {
+    fn drop(&mut self) {
+        if let Some(n) = &self.0 {
+            n.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 }
 
 async fn forward(

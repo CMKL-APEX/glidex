@@ -509,6 +509,7 @@ same ids and names.
 |  | `GetClusterStatus` | `GET /cluster/status` |
 |  | `CreateJoinToken` | `POST /cluster/join-tokens` |
 |  | `PromoteNodes` | `POST /cluster/promote` |
+|  | `TransferLeader` | `POST /cluster/transfer-leader` |
 |  | `DissolveCluster` | `POST /cluster/dissolve` |
 |  | `LeaveCluster` | `POST /cluster/leave` |
 |  | `RotateCa` | `POST /cluster/rotate-ca` |

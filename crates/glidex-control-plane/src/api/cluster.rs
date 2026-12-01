@@ -93,6 +93,15 @@ pub async fn promote(c: Caller, b: Option<Json<Value>>) -> Result<impl IntoRespo
     Ok(Proto(StatusCode::OK, svc::promote(&c, req).await?))
 }
 
+/// `gxctl cluster transfer-leader [<node>]` (spec/14-clustering.md D38).
+pub async fn transfer_leader(
+    c: Caller,
+    b: Option<Json<Value>>,
+) -> Result<impl IntoResponse, ApiErr> {
+    let req = body(b, &[])?;
+    Ok(Proto(StatusCode::OK, svc::transfer_leader(&c, req).await?))
+}
+
 /// `gxctl cluster rotate-ca [--grace <secs>]` (§12.5).
 pub async fn rotate_ca(c: Caller, b: Option<Json<Value>>) -> Result<impl IntoResponse, ApiErr> {
     let req = body(b, &[])?;

@@ -344,7 +344,7 @@ namespace Glidex {
     appliesTo { principal: [User, Token], resource: [Cluster], context: Ctx };
   action initCluster, joinCluster, importCluster, rejoinCluster, leaveCluster in ["host.cluster.critical", "host-scoped"]
     appliesTo { principal: [User, Token], resource: [Host], context: Ctx };
-  action createJoinToken, promoteNode, snapshotCluster in ["host.cluster.critical", "host-scoped"]
+  action createJoinToken, promoteNode, transferLeader, snapshotCluster in ["host.cluster.critical", "host-scoped"]
     appliesTo { principal: [User, Token], resource: [Cluster], context: Ctx };
   // Membership (spec/14-clustering.md §5.5-5.7).
   action removeNode, forgetNode, purgeNode, createRejoinToken, rotateCa, rotateSecretsKey, detachNode, approveImport, rejectImport, dissolveCluster in ["host.cluster.critical", "host-scoped"]

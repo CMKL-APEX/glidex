@@ -2277,6 +2277,25 @@ Deviations and not done:
 2. A check on the three-server test cluster, when the person steering
    agrees: move leadership off the leader with VMs running, and back.
 
+Built (task 1): `cluster/transfer.rs` (`transfer_leader`, `pick_target`),
+the peer route `POST /cluster/v1/elect` (`server.rs`, only from the
+leader the target knows), ReadIndex held while `Cluster::transfer` is set
+(`read_barrier`, `read_index`), and the API gate: it counts the API writes
+the leader runs, the transfer waits for them before it pauses writes, and
+a write that reaches the leader during a handover, or is forwarded to it,
+waits for the handover and then goes to whoever leads. Background writes
+(controllers) that meet the pause fail as not-leader, as in any
+election, and are made again. `ClusterService.TransferLeader`,
+`POST /cluster/transfer-leader`, Cedar `transferLeader`, `gxctl cluster
+transfer-leader`, the operator guide's "Move the leadership", the runbook.
+Tests: `transfer::tests` (the target's choice and refusals) and
+`cluster_tests.rs` `leadership_moves_to_another_voter_on_request` (three
+servers: refusals for the leader itself and an unknown node; a handover to
+the voter named while writes run through the third server, all landing;
+the old leader then gets a rejoin token, #652; one through a follower with
+none named). Not run on the test cluster yet. Removal and detach don't
+call it by themselves yet.
+
 ### C8: detach and import
 
 Built (tests in `cluster_tests.rs`, `netd_tests.rs`):
