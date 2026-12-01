@@ -389,6 +389,12 @@ commands and what is refused.
   destination, copies it into the destination, checks the copy, and
   only then switches the disk over and removes the old file. If the copy
   fails, the disk stays where it was (event `MoveFailed`).
+- The move is a long operation of kind `move-disk`
+  ([`gxctl op`](../reference/gxctl.md#long-operations)), done when the
+  disk is on the destination and failed, with the reason, when it isn't.
+  While it runs the disk can't be deleted (`409 conflict`): wait for the
+  move to end. The node that copies needs feature level 5; a move by a
+  node of the release before runs as before, without an operation.
 - Onto or off an LVM-thin datastore, the copy is always full, and raw
   on it (see [Moving disks on and off](#moving-disks-on-and-off)).
 - A linked disk that isn't flattened is rebased onto the image's copy

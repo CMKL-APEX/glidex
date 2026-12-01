@@ -818,7 +818,11 @@ preconditions: Ready, not deleting, not already moving, no running VM using it,
                destination reachable from the mover and the VM's node, space
 choose one mover node: the disk's node (node-local), else its worker if that
     reaches the destination, else a node reaching both datastores
+already moving to the same datastore, with an operation: answer it (200)
+already moving elsewhere, or a just-ended move's operation still running: 409
 record disk.moving = {datastore, node, mover, flatten}; the disk stays Ready
+    operations on and the mover at feature level 5: in the same write, a
+    move-disk operation, named in moving.operation and disk.operation
 mover:
     take source and destination volume locks
     destination already there? done (resume after a crash)
@@ -826,13 +830,20 @@ mover:
     linked, not flattened: rebase (-u) onto the destination's image copy
         (not there yet -> MovePending, retry every 5 s)
     qemu-img check (qcow2), rename into place
-one write: datastore, node, worker, origin mode; clear moving; event Moved
+one write: datastore, node, worker, origin mode; clear moving (and the
+    disk's operation); event Moved
 delete the source file
-any other error: clear moving, event MoveFailed; the source is untouched
+any other error: clear moving (and the disk's operation), event MoveFailed;
+    the source is untouched
 ```
 
 In a cluster, the mover's final write is accepted only if it ends exactly
-the move that was asked for (`cluster/sync.rs` `check_move_write()`).
+the move that was asked for (`cluster/sync.rs` `check_move_write()`), and
+the disk's `operation` only goes with `moving`. The `move-disk`
+operation's step (`operations/move_disk.rs`) only reads the disk: `moving`
+cleared with the disk on the destination is done, elsewhere failed (the
+`MoveFailed` event's message), the disk gone failed. A disk isn't deleted
+while it moves.
 Moving a node-local disk to another node goes through a shared datastore.
 
 **Tests.**

@@ -447,20 +447,26 @@ gxctl disk move web-root --datastore fast --flatten
 ```
 
 It waits up to five minutes and prints the disk, or that it is still
-moving; follow it with `gxctl disk show`. A linked disk moved to a
-shared datastore waits for the image to be copied there first.
+moving, with the move's [long operation](../reference/gxctl.md#long-operations):
+follow it with `gxctl op watch <id>` (or `gxctl disk show`). A linked
+disk moved to a shared datastore waits for the image to be copied there
+first. Asking for the same move again while it runs answers the move in
+progress and its operation.
 
 While a disk moves, the **Disks** page shows it *· moving*, with
-**Resize** and **Move** disabled. Resizing it is refused
-(`409 conflict`), adding it to a VM's data disks is refused
-(`400 invalid_config`), and a VM using it waits to start (condition
-`DisksReady` `False`, reason `DiskNotReady`) until the move is done.
+**Resize** and **Move** disabled. Resizing it, extending its root,
+adding it to a VM's data disks, moving it elsewhere and deleting it are
+refused (`409 conflict`, naming the move's operation in
+`details.operation`): wait for the move to end. A move can't be
+cancelled yet. A VM using it waits to start (condition `DisksReady`
+`False`, reason `DiskMoving`) until the move is done.
 
 Moving needs the `editor` role in the disk's project, and the right to
 use the destination datastore. It is refused:
 
-- for a disk that is being deleted, already moving, not ready, or used
-  by a running VM (`409 conflict`);
+- for a disk that is being deleted, not ready, or used by a running VM
+  (`409 conflict`), or already moving to another datastore (`409
+  conflict`, with the move's operation in `details.operation`);
 - for the datastore the disk is already on, or one that the node with
   the disk, or its VM's node, doesn't reach (`400 invalid_disk`);
 - for an unknown datastore (`404 not_found`);

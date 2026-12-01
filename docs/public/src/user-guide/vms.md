@@ -712,8 +712,9 @@ fetched it, the VM waits with the condition `DisksReady` `False`
 on by itself once the copy is there.
 
 A VM also doesn't start while one of its disks is being moved to
-another datastore (`DisksReady` `False`, reason `DiskNotReady`: *disk …
-is moving to datastore …*), or while another node holds the lock of a
+another datastore (`DisksReady` `False`, reason `DiskMoving`: *disk …
+is moving to datastore …*; a start that waits for it is `409 conflict`,
+with the move's operation in `details.operation`), or while another node holds the lock of a
 disk on a shared datastore (reason `DiskBusy`: *disk … is in use
 elsewhere (… is locked)*). See
 [Volume locks](../operator-guide/datastores.md#volume-locks).

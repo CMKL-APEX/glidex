@@ -111,7 +111,7 @@ Branch on `error`, never on `message`. Common codes:
 | 403 | `agent_no_local_api` | A local request on a cluster agent, which has no API of its own: use a server |
 | 404 | `passkeys_disabled` | A passkey ceremony while `auth.passkeys.enabled` is `false` |
 | 404 | `not_found` | No such resource, or one you can't read |
-| 409 | `conflict` | A name already taken, a resource in use or being deleted, a concurrent change |
+| 409 | `conflict` | A name already taken, a resource in use or being deleted, a concurrent change. For a disk that moves to another datastore, `details.operation` is the id of the `move-disk` [operation](#long-operations) that follows the move (absent for a move without one) |
 | 409 | `ambiguous` | A name matches several resources; use the id |
 | 409 | `cannot_delete_self`, `last_admin`, `last_identity` | Deleting yourself, the last holder of `system-admin` or `directory-admin`, or a user's last sign-in method (or one that would leave a single passkey as the only one) |
 | 409 | `too_many_passkeys` | The user already has 10 passkeys |
@@ -386,14 +386,18 @@ for an aarch64 VM.
 | `GET` | `/disks` | List disks |
 | `POST` | `/disks` | Create a blank disk or one from an image (`?wait=`); `node` (name or id) binds it to a node now, an unknown node is `400 invalid_config`; `datastore` (name or id) puts it there instead of the default datastore. On an LVM-thin datastore a disk is raw: leave `format` out (`DISK_FORMAT_QCOW2` is `400 invalid_disk`); linked disks are thin snapshots |
 | `GET` | `/disks/{id}` | Get a disk and its partition table |
-| `DELETE` | `/disks/{id}` | Delete (`409` while attached) |
-| `POST` | `/disks/{id}/move` | Move a disk no running VM uses to another datastore: `{datastore, node, flatten, wait_secs}` (`wait_secs` or `?wait=`, at most 300); `200` once moved, else `202`. See [Moving a disk between datastores](../operator-guide/datastores.md#moving-a-disk-between-datastores) |
+| `DELETE` | `/disks/{id}` | Delete (`409` while attached; `409 conflict` while it moves, with its operation in `details.operation`) |
+| `POST` | `/disks/{id}/move` | Move a disk no running VM uses to another datastore: `{datastore, node, flatten, wait_secs}` (`wait_secs` or `?wait=`, at most 300); `200` once moved, else `202`. Answers `{disk, settled, operation}`: `operation` is the `move-disk` [operation](#long-operations) that follows the move (absent while some server runs a release without long operations, or when the node that moves the disk runs one before feature level 5). The same move again (the same datastore) while it runs answers it and its operation, `200`; a move elsewhere is `409 conflict` with the operation in `details.operation`. See [Moving a disk between datastores](../operator-guide/datastores.md#moving-a-disk-between-datastores) |
 | `POST` | `/disks/{id}/resize` | Grow or shrink (`?wait=`); a disk on an LVM-thin datastore only grows (`400 invalid_disk`) |
 | `POST` | `/disks/{id}/extend-root` | Grow the root partition, offline or at next boot (`?wait=`) |
 | `GET` | `/disks/{id}/events` | The disk's last events |
 
 A disk has `datastore` (an id, or `local`) and, while it moves,
-`moving_to`. A move onto or off an LVM-thin datastore always makes a
+`moving_to` and `operation`, the id of the move's long operation (when
+it has one). While it moves, deleting, resizing, extending the root of,
+attaching, extracting a kernel from or moving the disk elsewhere is
+`409 conflict`, with the operation in `details.operation`, and a VM
+using it waits to start (reason `DiskMoving`). A move onto or off an LVM-thin datastore always makes a
 full copy, raw on LVM-thin. On a shared datastore it has no `node`; `worker` and
 `worker_name` name the node that works on its file.
 
@@ -833,6 +837,7 @@ Kinds:
 | Kind | Target | Started by | Progress | Cancel |
 |---|---|---|---|---|
 | `migrate` | `vm:<id>`; read with `readVm` | `POST /vms/{id}/migrate` (`migrateVm`) | `phase` is the migration's (`preparing`, `copying`, `switching`, `cancelling`); `done` of `total` is the memory sent of the VM's, in `bytes` (the VM's `migration.bytes`, capped at `total`; 0 until the copy starts), and `message` names the pass | Takes `migrateVm`. Before the guest has moved, the migration is cancelled and the operation ends `…_CANCELLED` once both nodes have let go; after, the migration finishes and the operation ends `…_DONE` |
+| `move-disk` | `disk:<id>`; read with `readDisk` | `POST /disks/{id}/move` (`moveDisk`) | `phase` is `copying`, or `pending` while it waits for its image on the destination; `message` names the datastore and the node that copies. `done` and `total` stay 0 for now | Not yet: `409 conflict`, and the move runs to its end |
 
 A `migrate` operation follows the VM's `migration` and ends with it:
 `…_DONE` when the VM has moved, `…_FAILED` with the migration's reason,
@@ -844,6 +849,16 @@ migrating` with the operation's id in `details.operation`. Its cancel is
 audited as the user who asked, under `migrateVm`; the migration's cancel
 it then asks, and its end, as `system:migration`, with the operation id
 and who started it.
+
+A `move-disk` operation follows the disk's move and ends with it:
+`…_DONE` when the disk is on the destination datastore, `…_FAILED` when
+the move failed (the message says why, as the disk's `MoveFailed` event
+does) or the disk was deleted with its VM before the move ended. It has
+no deadline of its own. While it runs, the disk names it in `operation`,
+and what the move refuses answers `409 conflict` with its id in
+`details.operation`. Its end is audited as `system:disk-move`, under
+`moveDisk`. A move whose disk is moved by a node of a release before
+feature level 5 runs without an operation, as before.
 
 In a cluster where some servers still run a release without long
 operations, there are none: lists are empty, and starting one is `503
