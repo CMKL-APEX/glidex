@@ -1309,14 +1309,22 @@ async fn vms_create_attach_and_own_disks() {
 /// its files removed; the name is free again.
 /// Whether `path` answers 404 within 30 s.
 async fn gone(app: &Router, path: &str) -> bool {
-    for _ in 0..150 {
+    gone_within(app, path, Duration::from_secs(30)).await
+}
+
+/// Whether `path` answers 404 within `limit`.
+async fn gone_within(app: &Router, path: &str, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
         let (status, _) = request(app, "GET", path, None).await;
         if status == StatusCode::NOT_FOUND {
             return true;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    false
 }
 
 /// A VM, or a disk, whose disk is still being made can be deleted
@@ -1393,8 +1401,10 @@ async fn deleting_while_a_disk_is_being_made() {
     let (status, _) = request(&app, "GET", &format!("/disks/{disk_id}"), None).await;
     assert_eq!(status, StatusCode::OK, "kept until the create ends");
     drop(busy);
+    // Soon, not at the next resync (every 30 s): the delete's own round
+    // asked to be run again.
     assert!(
-        gone(&app, &format!("/disks/{disk_id}")).await,
+        gone_within(&app, &format!("/disks/{disk_id}"), Duration::from_secs(10)).await,
         "the disk went"
     );
 }

@@ -4718,7 +4718,7 @@ impl VmManager {
             }
             self.images.request_image_delete(key)?
         };
-        self.reconcile_image(&img.id).await?;
+        self.reconcile_now(Key::Image(img.id.clone())).await?;
         Ok(self
             .images
             .get_image(&img.id)
@@ -5069,7 +5069,7 @@ impl VmManager {
             self.images.put_disk(&d)?;
             d
         };
-        self.reconcile_disk(&disk.id).await?;
+        self.reconcile_now(Key::Disk(disk.id.clone())).await?;
         Ok(())
     }
 

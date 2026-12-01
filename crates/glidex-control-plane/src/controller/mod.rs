@@ -23,7 +23,7 @@ pub mod vm;
 
 use crate::config::{Config, VmRunnerKind};
 use crate::models::HostBootPolicy;
-use crate::state::VmManager;
+use crate::state::{VmManager, VmManagerError};
 use queue::Key;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
@@ -269,15 +269,39 @@ impl VmManager {
         self.controllers_started.store(false, Ordering::SeqCst);
     }
 
+    async fn reconcile_key(&self, key: &Key) -> Result<Option<Duration>, VmManagerError> {
+        match key {
+            Key::Vm(id) => self.reconcile_vm(id).await,
+            Key::Disk(id) => self.reconcile_disk(id).await,
+            Key::Image(id) => self.reconcile_image(id).await,
+            Key::Network(id) => self.reconcile_network(id).await,
+        }
+    }
+
+    /// One round for `key` run by the API itself, so that its answer can
+    /// say whether the object is gone. What the round asks for next is
+    /// queued, as a worker's would be: otherwise a deletion that waits (on
+    /// a disk's running create, S29) is found only by the next resync, up
+    /// to a minute later.
+    pub(crate) async fn reconcile_now(&self, key: Key) -> Result<(), VmManagerError> {
+        match self.reconcile_key(&key).await {
+            Ok(None) => Ok(()),
+            Ok(Some(after)) => {
+                self.queue.add_after(key, after);
+                Ok(())
+            }
+            Err(e) => {
+                // The worker retries it, with its backoff.
+                self.queue.add(key);
+                Err(e)
+            }
+        }
+    }
+
     async fn worker(self: Arc<Self>) {
         loop {
             let key = self.queue.next().await;
-            let result = match &key {
-                Key::Vm(id) => self.reconcile_vm(id).await,
-                Key::Disk(id) => self.reconcile_disk(id).await,
-                Key::Image(id) => self.reconcile_image(id).await,
-                Key::Network(id) => self.reconcile_network(id).await,
-            };
+            let result = self.reconcile_key(&key).await;
             match result {
                 Ok(next) => {
                     self.queue.succeeded(&key);
