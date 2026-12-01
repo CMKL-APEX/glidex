@@ -749,3 +749,160 @@ async fn the_old_cancel_route_goes_through_a_migrations_operation_as_the_one_who
     );
     runner.abort();
 }
+
+/// spec/34-operations.md D25, O9, through the router: while a disk moves
+/// with an operation, the disk names it; deleting the disk, resizing it and
+/// a move elsewhere answer `409 conflict` with `details.operation`, over
+/// REST and Connect; `CancelOperation` refuses it (a move's cancel is
+/// OP3's task 2), and it runs on, named in the audit of the refusals. The
+/// runner follows the move to its end (the test plays the mover), and the
+/// end is audited once under `moveDisk` as `system:disk-move`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_moves_operation_is_named_by_its_refusals() {
+    use glidex_control_plane::images::{Disk, DiskOrigin, MoveSpec, qemu_img::DiskFormat};
+    let h = harness();
+    let admin = h.admin("ada");
+    let at = h.token(&admin);
+    let m = h.app.manager.clone();
+    let config = serde_json::from_value(json!({
+        "vcpu_count": 1, "mem_size_mib": 256, "kernel_image_path": "/k",
+        "rootfs_path": "/r", "kernel_args": ""
+    }))
+    .unwrap();
+    let project = m.create_vm("holder".into(), config).await.unwrap().project;
+    let d = Disk::new(
+        "dm1".into(),
+        "data-mv".into(),
+        project,
+        DiskFormat::Qcow2,
+        1 << 30,
+        DiskOrigin::Blank,
+    );
+    m.images().put_disk(&d).unwrap();
+    let spec = MoveSpec {
+        datastore: "ds-b".into(),
+        node: None,
+        mover: m.local_node_id(),
+        flatten: false,
+        raw: false,
+        operation: None,
+    };
+    let (op, _) = m
+        .__start_move_for_tests("dm1", spec, "api:starter")
+        .await
+        .unwrap()
+        .operation
+        .expect("operations are on");
+    let op = op.meta.id;
+    let runner = tokio::spawn(glidex_control_plane::operations::runner::run(m.clone()));
+
+    let (st, v) = h.rest("GET", "/disks/dm1", &at).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["disk"]["operation"], op.as_str(), "{v}");
+    assert_eq!(v["disk"]["moving_to"], "ds-b", "{v}");
+
+    // A delete (O9), refused with the operation.
+    let (st, v) = h.rest("DELETE", "/disks/dm1", &at).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"], "conflict", "{v}");
+    assert_eq!(v["details"]["operation"], op.as_str(), "{v}");
+    assert!(
+        m.images()
+            .get_disk("dm1")
+            .unwrap()
+            .deletion_requested_at
+            .is_none()
+    );
+    // A move to another datastore, and a resize, over Connect.
+    let disks = "/glidex.storage.v1.DiskService";
+    for (method, body) in [
+        ("MoveDisk", json!({ "id": "dm1", "datastore": "local" })),
+        ("ResizeDisk", json!({ "id": "dm1", "size_gib": 2 })),
+    ] {
+        let (st, v) = h.rpc_on(&format!("{disks}/{method}"), body, &at).await;
+        assert_ne!(st, StatusCode::OK, "{method}: {v}");
+        assert_eq!(v["code"], "aborted", "{method}: {v}");
+        let (reason, details) = connect_error(&v);
+        assert_eq!(reason.as_deref(), Some("conflict"), "{method}: {v}");
+        assert_eq!(details, json!({ "operation": op }), "{method}: {v}");
+    }
+    // Not cancelled yet: refused, and it runs on.
+    let s = h.session(&admin);
+    let (st, v) = h
+        .rest("POST", &format!("/operations/{op}/cancel"), &s)
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["details"]["operation"], op.as_str(), "{v}");
+    let (st, v) = h.rest("GET", &format!("/operations/{op}"), &at).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["operation"]["state"], "OPERATION_STATE_RUNNING", "{v}");
+    assert!(v["operation"]["cancel_requested_by"].is_null(), "{v}");
+
+    // The mover moves it: the operation ends done, the disk names none.
+    let cur = m.images().get_disk("dm1").unwrap();
+    let mut moved = m.images().moved_record(&cur, cur.moving.as_ref().unwrap());
+    moved.conditions.clear();
+    m.images().put_disk(&moved).unwrap();
+    let (st, v) = h
+        .rest("GET", &format!("/operations/{op}?wait=20"), &at)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["operation"]["state"], "OPERATION_STATE_DONE", "{v}");
+    assert_eq!(v["operation"]["message"], "moved to datastore ds-b", "{v}");
+    assert_eq!(v["operation"]["phase"], "moved", "{v}");
+    let (_, v) = h.rest("GET", "/disks/dm1", &at).await;
+    assert!(v["disk"]["operation"].is_null(), "{v}");
+    // The end's audit line is written after its record: waited for.
+    let ends = |h: &H| -> Vec<Value> {
+        h.audit()
+            .into_iter()
+            .filter(|e| e["details"]["operation"] == op.as_str() && e["details"]["step"] == "end")
+            .collect()
+    };
+    for _ in 0..200 {
+        if !ends(&h).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ends = ends(&h);
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert_eq!(ends[0]["action"], "moveDisk", "{}", ends[0]);
+    assert_eq!(
+        ends[0]["principal"],
+        json!({ "system": "disk-move" }),
+        "{}",
+        ends[0]
+    );
+    assert_eq!(ends[0]["target"], "disk:dm1", "{}", ends[0]);
+    runner.abort();
+}
+
+/// The reason and `glidex.api.v1.ErrorDetails` of a Connect error.
+fn connect_error(v: &Value) -> (Option<String>, Value) {
+    use base64::Engine as _;
+    use buffa::Message as _;
+    let decode = |ty: &str| {
+        let d = v["details"]
+            .as_array()?
+            .iter()
+            .find(|d| d["type"] == ty)?
+            .clone();
+        base64::engine::general_purpose::STANDARD_NO_PAD
+            .decode(d["value"].as_str()?.trim_end_matches('='))
+            .ok()
+    };
+    let reason = decode("google.rpc.ErrorInfo").map(|b| {
+        glidex_api::proto::google::rpc::ErrorInfo::decode_from_slice(&b)
+            .unwrap()
+            .reason
+    });
+    let details = decode("glidex.api.v1.ErrorDetails")
+        .map(|b| {
+            let d =
+                glidex_api::proto::glidex::api::v1::ErrorDetails::decode_from_slice(&b).unwrap();
+            serde_json::from_str(&d.json).unwrap()
+        })
+        .unwrap_or(Value::Null);
+    (reason, details)
+}

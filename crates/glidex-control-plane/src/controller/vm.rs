@@ -1127,6 +1127,7 @@ impl VmManager {
             Err(e) => {
                 let reason = match &e {
                     VmManagerError::Image(ImageError::Busy(_)) => "DiskBusy",
+                    VmManagerError::DiskMoving { .. } => "DiskMoving",
                     VmManagerError::Image(ImageError::NotReady(_)) => "DiskNotReady",
                     VmManagerError::Image(ImageError::NotFound(_))
                     | VmManagerError::Image(ImageError::Io(_)) => "DiskMissing",

@@ -225,7 +225,18 @@ impl DiskService for Svc {
         ctx: RequestContext,
         req: ServiceRequest<'_, MoveDiskRequest>,
     ) -> ServiceResult<MoveDiskResponse> {
-        disk_write!(self, ctx, req, svc::move_disk, MoveDiskResponse)
+        let req = req.to_owned_message();
+        unary(&self.app, &ctx, |c| async move {
+            let (r, op) = svc::move_disk(&c.expect("authenticated operation"), req).await?;
+            let (disk, settled) = r.parts();
+            Ok(MoveDiskResponse {
+                disk: disk.into(),
+                settled,
+                operation: op.map(|(o, _)| crate::service::operation::op_pb(&o)).into(),
+                ..Default::default()
+            })
+        })
+        .await
     }
 
     async fn extend_root(

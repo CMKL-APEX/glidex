@@ -20,7 +20,7 @@ const NOT_READY_FIRST: Duration = Duration::from_secs(3);
 const NOT_READY_MAX: Duration = Duration::from_secs(60);
 
 impl VmManager {
-    fn put_disk_with_event(
+    pub(crate) fn put_disk_with_event(
         &self,
         d: &crate::images::Disk,
         event: Option<Event>,
@@ -235,7 +235,7 @@ impl VmManager {
                 moved
                     .conditions
                     .retain(|c| !(c.kind == "Ready" && c.reason == "MovePending"));
-                let msg = format!("now on datastore {}", spec.datastore);
+                let msg = format!("now on datastore {}", self.datastore_name(&spec.datastore));
                 self.put_disk_with_event(
                     &moved,
                     Some(Event::new("controller", EventKind::Normal, "Moved", msg)),
@@ -267,16 +267,23 @@ impl VmManager {
             Err(e) => {
                 tracing::warn!(disk = %d.name, "moving the disk: {}", e);
                 let mut w = latest;
-                w.moving = None;
+                // The operation that follows the move ends with it
+                // (spec/34-operations.md D24), from this write and its event.
+                w.end_move();
                 w.conditions
                     .retain(|c| !(c.kind == "Ready" && c.reason == "MovePending"));
+                let msg = format!(
+                    "it stays on datastore {}: {}",
+                    self.datastore_name(&w.datastore),
+                    e
+                );
                 self.put_disk_with_event(
                     &w,
                     Some(Event::new(
                         "controller",
                         EventKind::Warning,
                         "MoveFailed",
-                        format!("it stays on datastore {}: {}", w.datastore, e),
+                        msg,
                     )),
                 )?;
                 Ok(None)

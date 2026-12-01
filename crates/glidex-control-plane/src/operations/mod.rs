@@ -17,10 +17,12 @@
 //! How they go, for those who watch the cluster, is [`summary`] (D13).
 //!
 //! The kinds: `migrate` (OP2, [`migrate`]), which follows a live
-//! migration's record on the VM (D19); and `sleep`, which only steps and
+//! migration's record on the VM (D19); `move-disk` (OP3, [`move_disk`]),
+//! which follows a disk's `moving` (D24); and `sleep`, which only steps and
 //! waits, when the `test-kinds` feature is on (D16), for tests.
 
 pub mod migrate;
+pub mod move_disk;
 pub mod runner;
 pub mod summary;
 
@@ -42,6 +44,12 @@ pub const OPERATIONS_FEATURE_LEVEL: u32 = 3;
 /// its steps, and the leader, which compares the record whole, refuses
 /// them. Level 3 (the operations table) came out before them.
 pub const MIGRATE_OPERATION_FEATURE_LEVEL: u32 = 4;
+
+/// The feature level a disk move's mover needs before the move and its disk
+/// name an operation (spec/34-operations.md D30): the mover writes the disk
+/// while it moves it, and one of a lower level would drop `moving.operation`
+/// and the disk's `operation`, which the leader would refuse.
+pub const MOVE_OPERATION_FEATURE_LEVEL: u32 = 5;
 
 /// Finished operations are kept a week, then pruned by the leader (D2).
 pub const KEEP: Duration = Duration::from_secs(7 * 86_400);
@@ -78,6 +86,18 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         downtime_ms: Option<u32>,
     },
+    /// A move of disk `disk` to datastore `datastore` (an id), by the node
+    /// a node-local destination is on, `node`, flattened or not:
+    /// `POST /disks/{id}/move`'s request (spec/24-storage.md §8.3). Its step
+    /// follows the disk's `moving` (D24).
+    MoveDisk {
+        disk: String,
+        datastore: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flatten: bool,
+    },
     /// Test only (D16): `steps` steps, `ms` apart. The first `fail` tries
     /// fail (retried with backoff, D4).
     #[cfg(feature = "test-kinds")]
@@ -102,12 +122,19 @@ pub fn vm_target(id: &str) -> String {
     format!("vm:{id}")
 }
 
+/// The target of an operation on disk `id` (`disk:<id>`, the target of the
+/// disk's own requests' audit lines).
+pub fn disk_target(id: &str) -> String {
+    format!("disk:{id}")
+}
+
 impl Work {
     /// The kind's name, as the API shows it.
     pub fn kind(&self) -> &'static str {
         match *self {
             Work::None => "none",
             Work::Migrate { .. } => "migrate",
+            Work::MoveDisk { .. } => "move-disk",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "sleep",
         }
@@ -119,6 +146,9 @@ impl Work {
             Work::None => "",
             // The memory sent, against the VM's (O8).
             Work::Migrate { .. } => "bytes",
+            // The bytes written to the destination, against the disk's
+            // estimated size (D27).
+            Work::MoveDisk { .. } => "bytes",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "steps",
         }
@@ -128,6 +158,7 @@ impl Work {
     pub fn controller(&self) -> &'static str {
         match *self {
             Work::Migrate { .. } => "migration",
+            Work::MoveDisk { .. } => "disk-move",
             _ => self.kind(),
         }
     }
@@ -139,6 +170,7 @@ impl Work {
         match *self {
             Work::None => "snapshotCluster",
             Work::Migrate { .. } => "migrateVm",
+            Work::MoveDisk { .. } => "moveDisk",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "snapshotCluster",
         }
@@ -158,6 +190,14 @@ impl Work {
                 }
                 ("readVm", e, es)
             }
+            Work::MoveDisk { disk, .. } => {
+                let e = Ent::Disk(disk.clone());
+                let mut es = EntitySet::new();
+                if let Some(p) = &scope.project {
+                    es.in_project(e.clone(), p);
+                }
+                ("readDisk", e, es)
+            }
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => ("readCluster", Ent::Cluster, EntitySet::new()),
         }
@@ -171,10 +211,11 @@ impl Work {
 
     /// How long it may run when its start names no deadline (D4). A
     /// migration has none of its own: its record's time limits end it
-    /// (O7).
+    /// (O7). Nor has a move: the mover's copy ends it, and a move waiting
+    /// for its image (`MovePending`) gets its own limit (O10).
     pub fn default_deadline(&self) -> Option<Duration> {
         match *self {
-            Work::None | Work::Migrate { .. } => None,
+            Work::None | Work::Migrate { .. } | Work::MoveDisk { .. } => None,
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => Some(Duration::from_secs(600)),
         }
@@ -183,9 +224,17 @@ impl Work {
     /// How it takes a cancel (D5, D21).
     pub fn on_cancel(&self) -> OnCancel {
         match *self {
-            Work::Migrate { .. } => OnCancel::Follow,
+            Work::Migrate { .. } | Work::MoveDisk { .. } => OnCancel::Follow,
             _ => OnCancel::Undo,
         }
+    }
+
+    /// Whether `CancelOperation` takes it. A disk move can't be cancelled
+    /// yet: the mover's undo (D26) isn't built, and a cancel that ended the
+    /// operation while its copy went on would be a lie. So it is refused,
+    /// and the move runs to its end.
+    pub fn cancellable(&self) -> bool {
+        !matches!(self, Work::MoveDisk { .. })
     }
 }
 
@@ -200,6 +249,9 @@ impl glidex_ops::Work for Work {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Work::Migrate { vm: a, .. }, Work::Migrate { vm: b, .. }) => a == b,
+            // One move runs per disk; the start says whether another
+            // answers it (the same destination) or `409` (D25).
+            (Work::MoveDisk { disk: a, .. }, Work::MoveDisk { disk: b, .. }) => a == b,
             _ => self == other,
         }
     }
@@ -278,6 +330,31 @@ impl Operations {
         Ok(crate::store::stored_vm(&self.db, id)?)
     }
 
+    /// Disk `id` as the store has it now (`None`: deleted), with the message
+    /// of the last `MoveFailed` event at or after Unix ms `since`, read in
+    /// one transaction after the operation's record: what a `move-disk`
+    /// step follows (the mover clears `moving` and adds the event in one
+    /// write).
+    pub fn disk_and_failure(
+        &self,
+        id: &str,
+        since_ms: u64,
+    ) -> Result<(Option<crate::images::Disk>, Option<String>), Error> {
+        Ok(crate::store::stored_disk_and_failure(
+            &self.db, id, since_ms,
+        )?)
+    }
+
+    /// Datastore `id`'s name, for an operation's messages; `None` if it
+    /// isn't known.
+    pub fn datastore_name(&self, id: &str) -> Option<String> {
+        crate::datastore::record::find(&self.db, id)
+            .ok()
+            .flatten()
+            .map(|d| d.name)
+            .filter(|n| !n.is_empty())
+    }
+
     /// Node `id`'s name, for an operation's messages; `None` if it isn't
     /// known (or can't be read: the message then names the id).
     pub fn node_name(&self, id: &str) -> Option<String> {
@@ -351,3 +428,6 @@ mod tests;
 
 #[cfg(test)]
 mod migrate_tests;
+
+#[cfg(test)]
+mod move_disk_tests;

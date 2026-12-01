@@ -295,6 +295,7 @@ pub fn disk_pb(d: &DiskResponse) -> pb::Disk {
         worker: d.worker.clone(),
         worker_name: d.worker_name.clone(),
         moving_to: d.moving_to.clone(),
+        operation: d.operation.clone(),
         ..Default::default()
     }
 }
@@ -925,20 +926,33 @@ pub async fn resize_disk(call: &Call, req: pb::ResizeDiskRequest) -> ServiceResu
 }
 
 /// `POST /disks/{id}/move` (spec/24-storage.md §8.3); the destination must be
-/// one the caller may put disks on.
-pub async fn move_disk(call: &Call, req: pb::MoveDiskRequest) -> ServiceResult<DiskReply> {
+/// one the caller may put disks on. With operations on, the move's
+/// `move-disk` operation, new or (`false`) the running one a repeated start
+/// answers (spec/34-operations.md D25), in the request's audit entry.
+pub async fn move_disk(
+    call: &Call,
+    req: pb::MoveDiskRequest,
+) -> ServiceResult<(DiskReply, Option<(crate::operations::Op, bool)>)> {
     let d = visible_disk(call, &req.id).await?;
     let datastore = disk_datastore(call, Some(&req.datastore))?;
-    call.manager()
+    let started = call
+        .manager()
         .move_disk(
             &d.id,
             &datastore,
             req.node.as_deref(),
             req.flatten.unwrap_or(false),
+            &call.actor(),
         )
         .await
         .map_err(manager_err)?;
-    disk_reply(call, &d.id, req.wait_secs).await
+    if let Some((op, new)) = &started.operation {
+        super::operation::started(call, op, *new);
+    }
+    Ok((
+        disk_reply(call, &d.id, req.wait_secs).await?,
+        started.operation,
+    ))
 }
 
 pub async fn extend_root(call: &Call, req: pb::ExtendRootRequest) -> ServiceResult<DiskReply> {

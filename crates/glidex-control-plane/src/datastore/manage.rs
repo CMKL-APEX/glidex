@@ -598,35 +598,219 @@ impl VmManager {
     }
 }
 
+/// A disk move's start: the disk, and the `move-disk` operation that
+/// follows it with whether this start made it (`false`: a start for the
+/// same move, answered with the one running, spec/34-operations.md D6,
+/// D25). No operation below the feature levels (D30).
+#[derive(Debug, Clone)]
+pub struct MoveStart {
+    pub disk: crate::images::DiskResponse,
+    pub operation: Option<(crate::operations::Op, bool)>,
+}
+
 impl VmManager {
+    /// Datastore `id`'s name, for messages; its id if it isn't known.
+    pub fn datastore_name(&self, id: &str) -> String {
+        record::find(&self.database(), id)
+            .ok()
+            .flatten()
+            .map(|d| d.name)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    /// The refusal of an action on disk `d`, which moves (spec/34-operations.md
+    /// D25): `409 conflict`, with the operation that follows its move.
+    pub fn disk_moving(&self, d: &crate::images::Disk) -> VmManagerError {
+        VmManagerError::DiskMoving {
+            disk: d.name.clone(),
+            datastore: d
+                .moving
+                .as_ref()
+                .map_or_else(String::new, |m| self.datastore_name(&m.datastore)),
+            operation: d.move_operation().map(str::to_string),
+        }
+    }
+
+    /// Whether node `id`, a move's mover, keeps the fields that name a
+    /// move's operation when it writes the disk (spec/34-operations.md D30):
+    /// one of a lower level than
+    /// [`MOVE_OPERATION_FEATURE_LEVEL`](crate::operations::MOVE_OPERATION_FEATURE_LEVEL)
+    /// would drop them, and the leader would refuse its writes. Always on a
+    /// standalone host.
+    fn keeps_move_operations(&self, id: &str) -> bool {
+        self.cluster().is_none()
+            || self.nodes().get(id).ok().flatten().is_some_and(|n| {
+                n.status.features.feature_level >= crate::operations::MOVE_OPERATION_FEATURE_LEVEL
+            })
+    }
+
+    /// What a start of a move of `disk` to datastore `dst` (an id) answers
+    /// before it checks anything, if the disk is busy with a move: the
+    /// running operation of its move in progress when the start asks for
+    /// the same destination (D6); `409` otherwise, also for a move without
+    /// an operation (D30's), and while the operation of a move that has
+    /// just ended hasn't ended yet (one per disk). `None`: free to start.
+    pub(crate) fn running_move(
+        &self,
+        disk: &crate::images::Disk,
+        dst: Option<&str>,
+        ops_on: bool,
+    ) -> Result<Option<MoveStart>, VmManagerError> {
+        let ops_err = |e: crate::operations::Error| VmManagerError::PersistenceError(e.to_string());
+        if let Some(m) = &disk.moving {
+            if ops_on
+                && dst == Some(m.datastore.as_str())
+                && let Some(id) = &m.operation
+                && let Some(op) = self.operations().get(id).map_err(ops_err)?
+                && op.running()
+            {
+                return Ok(Some(MoveStart {
+                    disk: self.images.disk_response(disk, false),
+                    operation: Some((op, false)),
+                }));
+            }
+            return Err(self.disk_moving(disk));
+        }
+        if ops_on
+            && let Some(op) = self
+                .operations()
+                .running_on(&crate::operations::disk_target(&disk.id))
+                .map_err(ops_err)?
+        {
+            let datastore = match &op.spec.work {
+                crate::operations::Work::MoveDisk { datastore, .. } => {
+                    self.datastore_name(datastore)
+                }
+                _ => String::new(),
+            };
+            return Err(VmManagerError::DiskMoving {
+                disk: disk.name.clone(),
+                datastore,
+                operation: Some(op.meta.id),
+            });
+        }
+        Ok(None)
+    }
+
+    /// The start's write (spec/34-operations.md §4, step 1): `moving`, and
+    /// with operations on, a new `move-disk` operation doing `work`, the
+    /// move and the disk naming it, all in one write of the API's (D25),
+    /// so neither is ever stored without the other. Operations are on when
+    /// every server has them (D15) and the mover keeps their fields (D30);
+    /// otherwise the move is written as before, without one.
+    fn record_move_start(
+        &self,
+        mut disk: crate::images::Disk,
+        mut spec: crate::images::MoveSpec,
+        work: crate::operations::Work,
+        actor: &str,
+    ) -> Result<MoveStart, VmManagerError> {
+        let ops_on = self.operations_supported() && self.keeps_move_operations(&spec.mover);
+        let op = ops_on.then(|| {
+            let scope = crate::operations::Scope {
+                project: (!disk.project.is_empty()).then(|| disk.project.clone()),
+                tenant: self
+                    .projects
+                    .get(&disk.project)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.tenant_id),
+            };
+            crate::operations::new_op(
+                work,
+                crate::operations::disk_target(&disk.id),
+                actor.to_string(),
+                scope,
+                None,
+                glidex_ops::now_ms(),
+            )
+        });
+        spec.operation = op.as_ref().map(|o| o.meta.id.clone());
+        disk.operation = spec.operation.clone();
+        disk.moving = Some(spec);
+        match &op {
+            Some(op) => {
+                self.store.commit(crate::store::Commit {
+                    put_disks: vec![&disk],
+                    begin_operation: Some(op),
+                    origin: Some(crate::store::Origin::Api),
+                    ..Default::default()
+                })?;
+                self.images.cache_disk(&disk);
+                self.operations().wake();
+            }
+            None => self.images.put_disk(&disk)?,
+        }
+        self.queue
+            .add(crate::controller::queue::Key::Disk(disk.id.clone()));
+        Ok(MoveStart {
+            disk: self.images.disk_response(&disk, false),
+            operation: op.map(|o| (o, true)),
+        })
+    }
+
+    /// A start of a move of disk `id` that writes `moving` as `spec` says
+    /// (its mover, destination and operation as [`VmManager::move_disk`]
+    /// writes them), and answers a repeated start as it does, but without
+    /// its checks: for tests of the steps that follow.
+    #[doc(hidden)]
+    pub async fn __start_move_for_tests(
+        &self,
+        id: &str,
+        spec: crate::images::MoveSpec,
+        actor: &str,
+    ) -> Result<MoveStart, VmManagerError> {
+        let _vms = self.vms.write().await;
+        let disk = self.images.get_disk(id)?;
+        if let Some(r) = self.running_move(
+            &disk,
+            Some(spec.datastore.as_str()),
+            self.operations_supported(),
+        )? {
+            return Ok(r);
+        }
+        let work = crate::operations::Work::MoveDisk {
+            disk: disk.id.clone(),
+            datastore: spec.datastore.clone(),
+            node: spec.node.clone(),
+            flatten: spec.flatten,
+        };
+        self.record_move_start(disk, spec, work, actor)
+    }
+
     /// `POST /disks/{id}/move` (spec/24-storage.md §8.3): ask for disk `id` to
     /// go to `datastore`. One node, the mover, makes the move: the one that
     /// holds the file now and reaches the destination. A node-local
     /// destination is on the mover's node, so a disk moves between two
     /// nodes' own datastores in two steps, through a shared one.
+    ///
+    /// With operations on, the move is a `move-disk` operation's, written
+    /// with it ([`VmManager::record_move_start`]), as `actor`'s; a start for
+    /// the move in progress, to the same datastore, answers its operation,
+    /// and one to another datastore is refused (spec/34-operations.md D25).
     pub async fn move_disk(
         &self,
         id: &str,
         datastore: &str,
         node: Option<&str>,
         flatten: bool,
-    ) -> Result<crate::images::DiskResponse, VmManagerError> {
+        actor: &str,
+    ) -> Result<MoveStart, VmManagerError> {
         use crate::images::{DiskPhase, ImageError, MoveSpec};
         let invalid = |m: String| -> VmManagerError { ImageError::invalid_disk(m).into() };
         self.require_datastores()?;
         let db = self.database();
         let vms = self.vms.write().await;
-        let mut disk = self.images.get_disk(id)?;
+        let disk = self.images.get_disk(id)?;
         if disk.deletion_requested_at.is_some() {
             return Err(ImageError::InUse(format!("disk {} is being deleted", disk.name)).into());
         }
-        if let Some(m) = &disk.moving {
-            return Err(ImageError::InUse(format!(
-                "disk {} is already moving to datastore {}",
-                disk.name, m.datastore
-            ))
-            .into());
+        let wanted = record::find(&db, datastore)?.map(|d| d.id);
+        if let Some(r) = self.running_move(&disk, wanted.as_deref(), self.operations_supported())? {
+            return Ok(r);
         }
+        let mut disk = disk;
         if disk.phase != DiskPhase::Ready {
             return Err(
                 ImageError::NotReady(format!("disk {} is {:?}", disk.name, disk.phase)).into(),
@@ -738,18 +922,24 @@ impl VmManager {
         // raw (spec/24-storage.md §11.1).
         let src_block = record::find(&db, &disk.datastore)?.is_some_and(|d| d.driver.is_block());
         let raw = dst.driver.is_block();
-        disk.moving = Some(MoveSpec {
+        let work = crate::operations::Work::MoveDisk {
+            disk: disk.id.clone(),
+            datastore: dst.id.clone(),
+            node: dest_node.clone(),
+            flatten,
+        };
+        let spec = MoveSpec {
             datastore: dst.id.clone(),
             node: dest_node,
             mover,
             flatten: flatten || raw || src_block,
             raw,
-        });
+            operation: None,
+        };
+        // Under the lock, so a second start sees this one's write.
+        let r = self.record_move_start(disk, spec, work, actor);
         drop(vms);
-        self.images.put_disk(&disk)?;
-        self.queue
-            .add(crate::controller::queue::Key::Disk(disk.id.clone()));
-        Ok(self.images.disk_response(&disk, false))
+        r
     }
 }
 

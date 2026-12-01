@@ -675,11 +675,7 @@ impl VmManager {
         }
         let disk = self.images.get_disk(&disk_id)?;
         if disk.moving.is_some() {
-            return Err(ImageError::Busy(format!(
-                "disk {} is being moved to another datastore",
-                disk.name
-            ))
-            .into());
+            return Err(self.disk_moving(&disk));
         }
         let arch = self
             .vm_arch(c, std::slice::from_ref(&disk))

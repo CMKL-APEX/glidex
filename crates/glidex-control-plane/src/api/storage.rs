@@ -356,8 +356,29 @@ pub async fn move_disk(
     let mut req: pb::MoveDiskRequest = body(v)?;
     req.id = id;
     req.wait_secs = req.wait_secs.or(w.secs());
-    let r = svc::move_disk(&c, req).await?;
-    Ok(disk_reply(r, StatusCode::OK, StatusCode::ACCEPTED))
+    let (r, op) = svc::move_disk(&c, req).await?;
+    // A repeated start answers the running move's operation with `200`
+    // (spec/34-operations.md D6, D25).
+    let repeat = op.as_ref().is_some_and(|(_, new)| !*new);
+    let immediate = if repeat {
+        StatusCode::OK
+    } else {
+        StatusCode::ACCEPTED
+    };
+    let status = match &r {
+        DiskReply::Gone => return Ok(proto_no_content()),
+        DiskReply::Now(_) => immediate,
+        DiskReply::Settled(_) => StatusCode::OK,
+        DiskReply::Pending(_) => StatusCode::ACCEPTED,
+    };
+    let (disk, settled) = r.parts();
+    let body = pb::MoveDiskResponse {
+        disk: disk.into(),
+        settled,
+        operation: op.map(|(o, _)| crate::service::operation::op_pb(&o)).into(),
+        ..Default::default()
+    };
+    Ok(Proto(status, body).into_response())
 }
 
 pub async fn extend_root(

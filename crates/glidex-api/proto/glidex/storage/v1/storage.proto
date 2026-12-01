@@ -7,6 +7,7 @@ package glidex.storage.v1;
 
 import "glidex/api/v1/options.proto";
 import "glidex/common/v1/common.proto";
+import "glidex/operation/v1/operation.proto";
 import "google/protobuf/field_mask.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -661,6 +662,10 @@ message Disk {
   optional string worker_name = 26 [json_name = "worker_name"];
   // A move asked for and not done yet: the datastore it goes to.
   optional string moving_to = 27 [json_name = "moving_to"];
+  // The running long operation on the disk, its move's
+  // (spec/34-operations.md D7, D24): set while a move that an operation
+  // follows runs.
+  optional string operation = 28;
 }
 
 message ListDisksRequest {
@@ -744,6 +749,11 @@ message MoveDiskRequest {
 message MoveDiskResponse {
   Disk disk = 1;
   optional bool settled = 2;
+  // The `move-disk` operation that follows the move (spec/34-operations.md
+  // D25): a new one, or the one running for the same move, which a repeated
+  // start answers. Unset below feature level 5, and for a move whose mover
+  // runs the release before (D30).
+  glidex.operation.v1.Operation operation = 3;
 }
 
 message DeleteDiskRequest {

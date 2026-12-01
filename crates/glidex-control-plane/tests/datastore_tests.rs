@@ -721,6 +721,20 @@ async fn disks_move_between_datastores() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let d = &v["disk"];
     assert!(d["moving_to"].is_null(), "settled: {v}");
+    // The move's operation (spec/34-operations.md D24, D25): answered with
+    // the start, done once the disk is on nfs-mv, no longer on the disk.
+    assert_eq!(v["operation"]["kind"], "move-disk", "{v}");
+    assert!(d["operation"].is_null(), "{v}");
+    let op = v["operation"]["id"].as_str().unwrap().to_string();
+    let (s, o) = h
+        .rest("GET", &format!("/operations/{op}?wait=30"), None, &t)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{o}");
+    assert_eq!(o["operation"]["state"], "OPERATION_STATE_DONE", "{o}");
+    assert_eq!(
+        o["operation"]["message"], "moved to datastore nfs-mv",
+        "{o}"
+    );
     let now = PathBuf::from(d["path"].as_str().unwrap());
     assert_eq!(now.parent().unwrap(), nfs.join("disks"), "{v}");
     assert!(
