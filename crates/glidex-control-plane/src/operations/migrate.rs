@@ -32,6 +32,16 @@ pub fn phase_name(p: MigrationPhase) -> &'static str {
     }
 }
 
+/// The phase an ended `migrate` operation shows: the migration record's
+/// last, which the commit clears before the step can copy it (a phase left
+/// at `copying` or `cancelling` after the end read as still going).
+pub fn end_phase(state: crate::operations::State) -> &'static str {
+    match state {
+        crate::operations::State::Done => phase_name(MigrationPhase::Committed),
+        _ => phase_name(MigrationPhase::Failed),
+    }
+}
+
 /// The VM's memory, in bytes: the progress's `total`.
 pub fn memory_bytes(vm: &Vm) -> u64 {
     u64::from(vm.config().mem_size_mib) * 1024 * 1024
@@ -39,7 +49,11 @@ pub fn memory_bytes(vm: &Vm) -> u64 {
 
 /// The step of migrate operation `op` at Unix ms `now`, from `vm`, the VM
 /// as the store has it, read after `op` (`None`: deleted).
-pub fn step(op: &Op, vm: Option<&Vm>, now: u64) -> Step {
+/// One step of a `migrate` operation: from its VM as the store has it, and
+/// `node`, the name of the node its messages name (the migration's target,
+/// or where the VM runs once it has moved); its id when the name isn't
+/// known.
+pub fn step(op: &Op, vm: Option<&Vm>, node: Option<&str>, now: u64) -> Step {
     let Work::Migrate { vm: id, .. } = &op.spec.work else {
         return Step::Fail("not a migration".into());
     };
@@ -48,11 +62,12 @@ pub fn step(op: &Op, vm: Option<&Vm>, now: u64) -> Step {
     };
     let Some(m) = vm.status.migration.as_ref() else {
         // Only the commit clears the record (spec/32 §4, step 5).
-        let node = vm
-            .status
-            .placement
-            .as_ref()
-            .map_or("?", |p| p.node.as_str());
+        let node = node.unwrap_or_else(|| {
+            vm.status
+                .placement
+                .as_ref()
+                .map_or("?", |p| p.node.as_str())
+        });
         return Step::Done(format!("migrated to node {node}"));
     };
     if m.operation.as_deref() != Some(op.meta.id.as_str()) {
@@ -61,6 +76,7 @@ pub fn step(op: &Op, vm: Option<&Vm>, now: u64) -> Step {
                 .into(),
         );
     }
+    let node = node.unwrap_or(m.target.as_str());
     let reason = |default: &str| {
         if m.reason.is_empty() {
             default.to_string()
@@ -69,7 +85,7 @@ pub fn step(op: &Op, vm: Option<&Vm>, now: u64) -> Step {
         }
     };
     match m.phase {
-        MigrationPhase::Committed => return Step::Done(format!("migrated to node {}", m.target)),
+        MigrationPhase::Committed => return Step::Done(format!("migrated to node {node}")),
         // A cancel someone asked for (through the operation or the old
         // route) ends it cancelled; a failure, or a time limit, failed.
         MigrationPhase::Failed if m.cancel_asked => return Step::Cancelled(reason("cancelled")),
@@ -81,9 +97,9 @@ pub fn step(op: &Op, vm: Option<&Vm>, now: u64) -> Step {
     // (O8), and never going back.
     let done = m.bytes.min(total).max(op.status.done.min(total));
     let mut message = match m.phase {
-        MigrationPhase::Preparing => format!("preparing node {}", m.target),
-        MigrationPhase::Copying => format!("copying to node {}", m.target),
-        MigrationPhase::Switching => format!("switching to node {}", m.target),
+        MigrationPhase::Preparing => format!("preparing node {node}"),
+        MigrationPhase::Copying => format!("copying to node {node}"),
+        MigrationPhase::Switching => format!("switching to node {node}"),
         MigrationPhase::Cancelling => format!("cancelling: {}", reason("cancelling")),
         p => phase_name(p).to_string(),
     };
@@ -183,7 +199,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                step(&o, Some(&vm(Some(record(p)))), T0),
+                step(&o, Some(&vm(Some(record(p)))), None, T0),
                 Step::Progress {
                     phase: name.into(),
                     done: 0,
@@ -195,57 +211,98 @@ mod tests {
             );
         }
         assert_eq!(
-            step(&o, Some(&vm(Some(record(MigrationPhase::Committed)))), T0),
+            step(
+                &o,
+                Some(&vm(Some(record(MigrationPhase::Committed)))),
+                None,
+                T0
+            ),
             Step::Done("migrated to node node-b".into())
         );
         // The commit cleared the record: the VM is on its new node.
         let mut moved = vm(None);
         moved.status.placement.as_mut().unwrap().node = "node-b".into();
         assert_eq!(
-            step(&o, Some(&moved), T0),
+            step(&o, Some(&moved), None, T0),
             Step::Done("migrated to node node-b".into())
         );
 
         let mut failed = record(MigrationPhase::Failed);
         assert_eq!(
-            step(&o, Some(&vm(Some(failed.clone()))), T0),
+            step(&o, Some(&vm(Some(failed.clone()))), None, T0),
             Step::Fail("the migration failed".into())
         );
         failed.reason = "the target wasn't ready within 120 s".into();
         assert_eq!(
-            step(&o, Some(&vm(Some(failed.clone()))), T0),
+            step(&o, Some(&vm(Some(failed.clone()))), None, T0),
             Step::Fail("the target wasn't ready within 120 s".into())
         );
         failed.reason = "cancelled by api:u2".into();
         failed.cancel_asked = true;
         assert_eq!(
-            step(&o, Some(&vm(Some(failed))), T0),
+            step(&o, Some(&vm(Some(failed))), None, T0),
             Step::Cancelled("cancelled by api:u2".into())
         );
 
         let mut cancelling = record(MigrationPhase::Cancelling);
         cancelling.reason = "cancelled by api:u2".into();
         assert!(matches!(
-            step(&o, Some(&vm(Some(cancelling))), T0),
+            step(&o, Some(&vm(Some(cancelling))), None, T0),
             Step::Progress { message, .. } if message == "cancelling: cancelled by api:u2"
         ));
     }
 
     /// The VM gone, or a record of another operation's, ends it failed.
+    /// The host check of 2026-12-01: messages named the node by its id.
+    /// They name it by its name when the runner knows it, and its id
+    /// otherwise; an ended operation shows the phase it ended in.
+    #[test]
+    fn messages_name_the_node_and_an_end_shows_its_phase() {
+        let o = op();
+        let Step::Progress { message, .. } = step(
+            &o,
+            Some(&vm(Some(record(MigrationPhase::Copying)))),
+            Some("web-2"),
+            T0,
+        ) else {
+            panic!("progress");
+        };
+        assert_eq!(message, "copying to node web-2");
+        assert_eq!(
+            step(
+                &o,
+                Some(&vm(Some(record(MigrationPhase::Committed)))),
+                Some("web-2"),
+                T0
+            ),
+            Step::Done("migrated to node web-2".into())
+        );
+        let mut moved = vm(None);
+        moved.status.placement.as_mut().unwrap().node = "node-b".into();
+        assert_eq!(
+            step(&o, Some(&moved), Some("web-2"), T0),
+            Step::Done("migrated to node web-2".into())
+        );
+        use crate::operations::State;
+        assert_eq!(end_phase(State::Done), "committed");
+        assert_eq!(end_phase(State::Cancelled), "failed");
+        assert_eq!(end_phase(State::Failed), "failed");
+    }
+
     #[test]
     fn a_vm_gone_or_another_record_fails_it() {
         let o = op();
-        assert!(matches!(step(&o, None, T0), Step::Fail(m) if m.contains("deleted")));
+        assert!(matches!(step(&o, None, None, T0), Step::Fail(m) if m.contains("deleted")));
         let mut other = record(MigrationPhase::Copying);
         other.operation = Some("op2".into());
         assert!(matches!(
-            step(&o, Some(&vm(Some(other.clone()))), T0),
+            step(&o, Some(&vm(Some(other.clone()))), None, T0),
             Step::Fail(m) if m.contains("no longer names this operation")
         ));
         // One from before operations names none (D23): not this one's.
         other.operation = None;
         assert!(matches!(
-            step(&o, Some(&vm(Some(other))), T0),
+            step(&o, Some(&vm(Some(other))), None, T0),
             Step::Fail(_)
         ));
     }
@@ -263,7 +320,7 @@ mod tests {
             total,
             message,
             ..
-        } = step(&o, Some(&vm(Some(m.clone()))), T0)
+        } = step(&o, Some(&vm(Some(m.clone()))), None, T0)
         else {
             panic!()
         };
@@ -273,7 +330,7 @@ mod tests {
         // A pre-copy sends more than the memory: capped.
         m.bytes = 5000 * MIB;
         assert!(matches!(
-            step(&o, Some(&vm(Some(m.clone()))), T0),
+            step(&o, Some(&vm(Some(m.clone()))), None, T0),
             Step::Progress { done, .. } if done == 1024 * MIB
         ));
         // Recorded already: nothing new, a wait.
@@ -282,20 +339,20 @@ mod tests {
         o.status.total = 1024 * MIB;
         o.status.message = "copying to node node-b, pass 2".into();
         assert_eq!(
-            step(&o, Some(&vm(Some(m.clone()))), T0),
+            step(&o, Some(&vm(Some(m.clone()))), None, T0),
             Step::Wait(T0 + LOOK_AGAIN_MS)
         );
         // Fewer bytes than recorded doesn't take it back.
         m.bytes = 10 * MIB;
         m.iteration = 3;
         assert!(matches!(
-            step(&o, Some(&vm(Some(m))), T0),
+            step(&o, Some(&vm(Some(m))), None, T0),
             Step::Progress { done, .. } if done == 1024 * MIB
         ));
         // Not filled yet (spec/32 §14): 0 of the memory.
         let o = op();
         assert!(matches!(
-            step(&o, Some(&vm(Some(record(MigrationPhase::Copying)))), T0),
+            step(&o, Some(&vm(Some(record(MigrationPhase::Copying)))), None, T0),
             Step::Progress { done: 0, total, .. } if total == 1024 * MIB
         ));
     }

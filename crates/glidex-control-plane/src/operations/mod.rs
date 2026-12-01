@@ -278,6 +278,17 @@ impl Operations {
         Ok(crate::store::stored_vm(&self.db, id)?)
     }
 
+    /// Node `id`'s name, for an operation's messages; `None` if it isn't
+    /// known (or can't be read: the message then names the id).
+    pub fn node_name(&self, id: &str) -> Option<String> {
+        crate::node::NodeStore::new(self.db.clone())
+            .get(id)
+            .ok()
+            .flatten()
+            .map(|n| n.spec.name)
+            .filter(|n| !n.is_empty())
+    }
+
     /// Every operation kept, newest first.
     pub fn list(&self) -> Result<Vec<Op>, Error> {
         self.api.list()
