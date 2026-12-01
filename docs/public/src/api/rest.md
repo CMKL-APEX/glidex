@@ -771,6 +771,7 @@ id or its name.
 | `POST` | `/cluster/dissolve` | The last node ends the cluster, keeping everything |
 | `POST` | `/cluster/join-tokens` | Create a one-time join token |
 | `POST` | `/cluster/promote` | Promote agents to servers |
+| `POST` | `/cluster/transfer-leader` | Hand the Raft leadership to another voter (`{"node": …}`, optional) |
 | `POST` | `/cluster/rotate-ca` | Rotate the cluster CA |
 | `POST` | `/cluster/rotate-secrets-key` | Rotate the key that protects connector secrets |
 | `GET` | `/cluster/snapshot` | Download a snapshot of the replicated store (store it like the database) |

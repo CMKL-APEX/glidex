@@ -716,6 +716,12 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
     )
     .add(
         "POST",
+        "/cluster/transfer-leader",
+        "transferLeader",
+        post(cluster::transfer_leader),
+    )
+    .add(
+        "POST",
         "/cluster/import",
         "importCluster",
         post(cluster::import_join),

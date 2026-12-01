@@ -401,6 +401,19 @@ pub async fn cluster(client: &ApiClient, args: &[&str]) {
             let v = answer!(svc!(rpc(client)).promote_nodes(req));
             println!("{} {} voters", "OK".green(), v.voters);
         }
+        Some("transfer-leader") => {
+            let nodes: Vec<&str> = positional(&args[1..], &[]);
+            if nodes.len() > 1 {
+                return usage("Usage: cluster transfer-leader [<node>]");
+            }
+            let req = TransferLeaderRequest {
+                node: nodes.first().map(|n| n.to_string()).unwrap_or_default(),
+                ..Default::default()
+            };
+            println!("Moving leadership; writes wait until it has moved (several seconds)…");
+            let v = answer!(svc!(rpc(client)).transfer_leader(req));
+            println!("{} {} leads now (was {})", "OK".green(), v.to, v.from);
+        }
         Some("rejoin") => {
             let Some(server) = flag_value(args, "--server") else {
                 return usage(
@@ -510,7 +523,7 @@ pub async fn cluster(client: &ApiClient, args: &[&str]) {
             }
         }
         Some(other) => usage(&format!(
-            "Unknown cluster command '{other}'. Try: init, join, join-token, status, promote, snapshot, rotate-ca, rotate-secrets-key, rejoin, leave, dissolve"
+            "Unknown cluster command '{other}'. Try: init, join, join-token, status, promote, transfer-leader, snapshot, rotate-ca, rotate-secrets-key, rejoin, leave, dissolve"
         )),
     }
 }

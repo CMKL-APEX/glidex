@@ -44,6 +44,7 @@ pub fn router(c: Arc<Cluster>) -> Router {
         .route("/cluster/v1/departure/{plan}", get(departure_get))
         .route("/cluster/v1/departure/{plan}/ack", post(departure_ack))
         .route("/cluster/v1/read-index", post(read_index))
+        .route(super::transfer::ELECT_PATH, post(elect))
         .route("/cluster/v1/status", get(status))
         .route("/cluster/v1/list", get(node_list))
         .route("/cluster/v1/watch", get(node_watch))
@@ -1007,6 +1008,8 @@ async fn read_index(State(c): Ctx, p: Option<Extension<PeerCert>>) -> Response {
     let Some(node) = &c.node else {
         return fail(StatusCode::CONFLICT, "not_a_server", "not a server");
     };
+    c.transfer_settled(super::transfer::settle_limit(node))
+        .await;
     if !node.is_leader() {
         return not_leader(&c);
     }
@@ -1015,6 +1018,40 @@ async fn read_index(State(c): Ctx, p: Option<Extension<PeerCert>>) -> Response {
             Json(json!({ "index": read.map(|l| l.index).unwrap_or(0) })).into_response()
         }
         Err(_) => not_leader(&c),
+    }
+}
+
+/// The leader hands leadership to this voter (D38): start an election now.
+/// Only the leader this voter knows may ask, or any server could unseat it.
+async fn elect(State(c): Ctx, p: Option<Extension<PeerCert>>) -> Response {
+    let p = match peer(&c, p, true) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let Some(node) = &c.node else {
+        return fail(StatusCode::CONFLICT, "not_a_server", "not a server");
+    };
+    let caller = match crate::node::NodeStore::new(c.db.clone()).get(&p.node_id) {
+        Ok(n) => n.and_then(|n| n.status.raft_id),
+        Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
+    };
+    if caller.is_none() || caller != node.leader() {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "only the leader may ask a voter to stand",
+        );
+    }
+    if !node.voters().contains(&node.id) {
+        return fail(
+            StatusCode::CONFLICT,
+            "not_a_voter",
+            "this server is not a voter",
+        );
+    }
+    match node.raft.trigger().elect().await {
+        Ok(()) => Json(json!({ "standing": true })).into_response(),
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
     }
 }
 

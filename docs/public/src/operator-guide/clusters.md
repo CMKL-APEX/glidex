@@ -197,6 +197,23 @@ gxctl cluster promote node2 node3        # learners to voters; --force for an ev
 `gxctl cluster status` lists voters and learners; the **Raft** card on
 the Cluster page shows the same.
 
+### Move the leadership
+
+Before maintenance on the server that leads, or before it rejoins (a
+rejoin token can't be made for the server that would issue it), hand the
+leadership to another voter:
+
+```bash
+gxctl cluster transfer-leader node2     # or no node: the voter furthest on
+```
+
+The leader pauses writes, stops its heartbeats until the other voters
+stop expecting them (the election timeout, 6 s by default), and asks the
+new leader to stand. Writes made meanwhile wait, then go to the new
+leader: allow 6–12 seconds. If another voter wins instead, or nobody
+does, the command says so; the cluster then has a leader as after any
+election.
+
 An agent can't become a server in place. To turn an agent into a
 server, take it out of the cluster and join it again with a server
 token.

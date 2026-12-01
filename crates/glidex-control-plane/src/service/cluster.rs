@@ -509,6 +509,22 @@ pub async fn promote(
     proto_of(out, &[])
 }
 
+/// `gxctl cluster transfer-leader [<node>]` (spec/14-clustering.md D38).
+pub async fn transfer_leader(
+    call: &Call,
+    b: pb::TransferLeaderRequest,
+) -> ServiceResult<pb::TransferLeaderResponse> {
+    let c = call;
+    c.require(Ent::Cluster, EntitySet::new())?;
+    let cl = require_cluster(c)?;
+    let to = Some(b.node.as_str()).filter(|n| !n.is_empty());
+    let out = crate::cluster::transfer::transfer_leader(&cl, to)
+        .await
+        .map_err(cluster_err)?;
+    c.set_target("cluster".to_string());
+    proto_of(out, &[])
+}
+
 /// `gxctl cluster rotate-ca [--grace <secs>]` (§12.5).
 pub async fn rotate_ca(call: &Call, b: pb::RotateCaRequest) -> ServiceResult<pb::RotateCaResponse> {
     let c = call;

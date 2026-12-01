@@ -98,6 +98,14 @@ impl ClusterService for Svc {
         op_async!(self, ctx, req, svc::promote)
     }
 
+    async fn transfer_leader(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, TransferLeaderRequest>,
+    ) -> ServiceResult<TransferLeaderResponse> {
+        op_async!(self, ctx, req, svc::transfer_leader)
+    }
+
     async fn dissolve_cluster(
         &self,
         ctx: RequestContext,

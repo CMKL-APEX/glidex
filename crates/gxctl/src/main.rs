@@ -679,7 +679,7 @@ fn help_text() -> String {
         "delete <name|id> [--keep-disk]".cyan()
     );
     line!(
-        "  {} <init|join|join-token|status|promote|snapshot> - Form or inspect the cluster",
+        "  {} <init|join|join-token|status|promote|transfer-leader|snapshot> - Form or inspect the cluster",
         "cluster".cyan()
     );
     line!(
@@ -1341,6 +1341,7 @@ const SUBCOMMANDS: &[(&str, &[&str])] = &[
             "join-token",
             "status",
             "promote",
+            "transfer-leader",
             "snapshot",
             "rotate-ca",
             "rotate-secrets-key",

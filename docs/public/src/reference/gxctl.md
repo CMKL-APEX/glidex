@@ -353,6 +353,7 @@ See [Authentication](../operator-guide/authentication.md),
 | `cluster join --server <ip:8842> [--role server\|agent] [--advertise <ip:port>] [--tunnel-ip <ip>] [--name <name>] [--token-file <file>] [--import]` | Join this host to a cluster. The token is read from the file (mode `0600`) or stdin, never from the command line. `--import` brings this host's VMs and disks once an administrator approves |
 | `cluster rejoin --server <ip:8842> [--node-id <id>] [--advertise <ip:port>] [--tunnel-ip <ip>] [--token-file <file>]` | Come back as the same node, with a token from `node rejoin-token` |
 | `cluster promote <node>… [--force]` | Make learner servers Raft voters; `--force` allows an even number of voters |
+| `cluster transfer-leader [<node>]` | Hand the Raft leadership to another voter (with none named, the one that has replicated the most); writes wait for 6–12 s |
 | `cluster leave` | Go back to standalone after this node was removed |
 | `cluster dissolve --force` | The last node ends the cluster, keeping everything |
 | `cluster rotate-ca [--grace <secs>]` | Rotate the cluster CA |
