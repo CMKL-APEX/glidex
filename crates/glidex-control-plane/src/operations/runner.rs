@@ -61,8 +61,10 @@ pub enum Step {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Seen {
     Nothing,
-    /// A `migrate` operation's VM as the store has it; `None`: deleted.
-    Vm(Option<Box<Vm>>),
+    /// A `migrate` operation's VM as the store has it (`None`: deleted),
+    /// and the name of the node its messages name (the migration's target,
+    /// else where the VM runs), when the node is known.
+    Vm(Option<Box<Vm>>, Option<String>),
 }
 
 /// What a step asks the runner to do outside the store, before it steps
@@ -202,7 +204,18 @@ pub fn acted(ops: &Operations, id: &str) -> Result<Option<Op>, super::Error> {
 /// What the kind reads besides the record, read after it.
 fn look(ops: &Operations, op: &Op) -> Result<Seen, super::Error> {
     Ok(match &op.spec.work {
-        Work::Migrate { vm, .. } => Seen::Vm(ops.vm(vm)?.map(Box::new)),
+        Work::Migrate { vm, .. } => {
+            let vm = ops.vm(vm)?;
+            let node = vm.as_ref().and_then(|v| {
+                v.status
+                    .migration
+                    .as_ref()
+                    .map(|m| m.target.clone())
+                    .or_else(|| v.status.placement.as_ref().map(|p| p.node.clone()))
+            });
+            let name = node.and_then(|n| ops.node_name(&n));
+            Seen::Vm(vm.map(Box::new), name)
+        }
         _ => Seen::Nothing,
     })
 }
@@ -228,7 +241,14 @@ fn finish(
     now: u64,
 ) -> Result<Next, super::Error> {
     let mut ended = false;
-    let o = ops.update(id, |o| ended = o.finish(state, message, now))?;
+    let o = ops.update(id, |o| {
+        ended = o.finish(state, message, now);
+        // The phase it ended in, for a kind whose last phase its step
+        // can't see (a migration's record is cleared by its commit).
+        if ended && matches!(o.spec.work, Work::Migrate { .. }) {
+            o.status.phase = super::migrate::end_phase(state).to_string();
+        }
+    })?;
     Ok(match o {
         Some(o) if ended => Next::Ended(Box::new(o)),
         _ => Next::Over,
@@ -247,7 +267,7 @@ fn step(op: &Op, seen: &Seen, now: u64) -> Step {
     match op.spec.work {
         Work::None => Step::Fail("no such kind".into()),
         Work::Migrate { .. } => match seen {
-            Seen::Vm(vm) => super::migrate::step(op, vm.as_deref(), now),
+            Seen::Vm(vm, node) => super::migrate::step(op, vm.as_deref(), node.as_deref(), now),
             Seen::Nothing => Step::Fail("the VM wasn't read".into()),
         },
         #[cfg(feature = "test-kinds")]

@@ -1405,6 +1405,19 @@ pub async fn policy(client: &ApiClient, args: &[&str]) {
 
 // ---- audit --------------------------------------------------------------------
 
+/// Who an audit entry names: a user's name or id, `token:<id>`, or
+/// `system:<controller>` for what glidex did itself (an operation's steps
+/// and ends, spec/34-operations.md D18; the D12 stop); `-` when none.
+fn principal_label(p: &serde_json::Value) -> String {
+    p["name"]
+        .as_str()
+        .or(p["user"].as_str())
+        .map(str::to_string)
+        .or_else(|| p["token"].as_str().map(|t| format!("token:{t}")))
+        .or_else(|| p["system"].as_str().map(|s| format!("system:{s}")))
+        .unwrap_or_else(|| "-".into())
+}
+
 pub async fn audit(client: &ApiClient, args: &[&str]) {
     // A hosted directory's own audit names no default project (D74).
     let directory = flag_value(args, "--directory").map(str::to_string);
@@ -1442,12 +1455,7 @@ pub async fn audit(client: &ApiClient, args: &[&str]) {
             for e in r.entries.iter().rev() {
                 let principal = serde_json::to_value(e.principal.as_option()).unwrap_or_default();
                 let details = serde_json::to_value(e.details.as_option()).unwrap_or_default();
-                let who = principal["name"]
-                    .as_str()
-                    .or(principal["user"].as_str())
-                    .map(str::to_string)
-                    .or_else(|| principal["token"].as_str().map(|t| format!("token:{}", t)))
-                    .unwrap_or_else(|| "-".into());
+                let who = principal_label(&principal);
                 let result = if e.result == "ok" {
                     e.result.green().to_string()
                 } else {
@@ -1480,6 +1488,24 @@ pub async fn audit(client: &ApiClient, args: &[&str]) {
 
 #[cfg(test)]
 mod tests {
+
+    /// The audit's principal column: what glidex did itself is named, not
+    /// shown as `-` (spec/34-operations.md D18).
+    #[test]
+    fn audit_principals_are_named() {
+        use serde_json::json;
+        assert_eq!(
+            super::principal_label(&json!({"name": "ada", "user": "u1"})),
+            "ada"
+        );
+        assert_eq!(super::principal_label(&json!({"user": "u1"})), "u1");
+        assert_eq!(super::principal_label(&json!({"token": "t1"})), "token:t1");
+        assert_eq!(
+            super::principal_label(&json!({"system": "migration"})),
+            "system:migration"
+        );
+        assert_eq!(super::principal_label(&json!({})), "-");
+    }
     use super::*;
 
     #[test]

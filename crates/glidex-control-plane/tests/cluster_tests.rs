@@ -3284,7 +3284,10 @@ async fn a_migrations_operation_follows_its_record() {
     commit(moved.clone()).await;
     let o = ended(op.clone()).await;
     assert_eq!(o.status.state, State::Done, "{o:?}");
-    assert_eq!(o.status.message, format!("migrated to node {agent_id}"));
+    // The node by its name, and the phase it ended in (the host check of
+    // 2026-12-01 found its id and `switching` here).
+    assert_eq!(o.status.message, "migrated to node agent2");
+    assert_eq!(o.status.phase, "committed", "{o:?}");
     assert!(
         server
             .manager
@@ -3341,6 +3344,7 @@ async fn a_migrations_operation_follows_its_record() {
     let o = ended(op2.clone()).await;
     assert_eq!(o.status.state, State::Cancelled, "{o:?}");
     assert!(o.status.message.starts_with("cancelled by"), "{o:?}");
+    assert_eq!(o.status.phase, "failed", "{o:?}");
     assert!(
         server
             .manager
