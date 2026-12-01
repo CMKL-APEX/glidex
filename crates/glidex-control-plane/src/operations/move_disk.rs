@@ -12,6 +12,13 @@
 //! cancel was asked). Unlike a migration's record, `moving` is also gone
 //! when the disk is: that ends the operation failed, or cancelled after a
 //! cancel.
+//!
+//! A cancel (D26) is asked once by the runner (`OnCancel::Follow`): the
+//! leader sets `moving.cancel_asked` ([`crate::state::VmManager::cancel_move_of`]).
+//! The mover stops its copy, removes the temporary copy and clears
+//! `moving` with the disk where it was, which ends the operation
+//! `cancelled`; or, its copy in place already (the point of no return),
+//! finishes the move, which ends it `done`.
 
 use super::runner::Step;
 use super::{Op, Work};
@@ -85,6 +92,13 @@ pub fn step(op: &Op, disk: Option<&Disk>, failure: Option<&str>, names: &Names, 
         .iter()
         .find(|c| c.kind == "Ready" && c.reason == "MovePending");
     let (phase, message) = match pending {
+        // The leader has asked the mover to stop (D26).
+        _ if cancel_asked && m.cancel_asked => (
+            "cancelling",
+            format!(
+                "cancel asked: node {mover} stops the copy to datastore {dst}, unless it is in place"
+            ),
+        ),
         Some(c) => (
             "pending",
             format!(
@@ -155,6 +169,7 @@ mod tests {
             flatten: false,
             raw: false,
             operation: Some(o.into()),
+            cancel_asked: false,
         });
         d
     }
@@ -287,5 +302,27 @@ mod tests {
             Step::Progress { phase, message, .. } if phase == "pending"
                 && message == "waiting on node node-a to copy to datastore nfs: the image isn't on datastore nfs yet"
         ));
+
+        // Cancelled (D26): once the leader has asked the mover, copying or
+        // pending, it shows cancelling until the mover ends the move.
+        o.spec.cancel = Some(glidex_ops::Cancel {
+            by: "api:u2".into(),
+            at_ms: T0,
+        });
+        assert!(
+            matches!(
+                step(&o, Some(&waiting), None, &names(), T0),
+                Step::Progress { phase, .. } if phase == "pending"
+            ),
+            "not asked of the mover yet"
+        );
+        for mut d in [d.clone(), waiting] {
+            d.moving.as_mut().unwrap().cancel_asked = true;
+            assert!(matches!(
+                step(&o, Some(&d), None, &names(), T0),
+                Step::Progress { phase, message, .. } if phase == "cancelling"
+                    && message == "cancel asked: node node-a stops the copy to datastore nfs, unless it is in place"
+            ));
+        }
     }
 }

@@ -221,20 +221,13 @@ impl Work {
         }
     }
 
-    /// How it takes a cancel (D5, D21).
+    /// How it takes a cancel (D5): a migration's and a disk move's are asked
+    /// once of the work they follow (D21, D26).
     pub fn on_cancel(&self) -> OnCancel {
         match *self {
             Work::Migrate { .. } | Work::MoveDisk { .. } => OnCancel::Follow,
             _ => OnCancel::Undo,
         }
-    }
-
-    /// Whether `CancelOperation` takes it. A disk move can't be cancelled
-    /// yet: the mover's undo (D26) isn't built, and a cancel that ended the
-    /// operation while its copy went on would be a lie. So it is refused,
-    /// and the move runs to its end.
-    pub fn cancellable(&self) -> bool {
-        !matches!(self, Work::MoveDisk { .. })
     }
 }
 

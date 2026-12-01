@@ -795,6 +795,21 @@ over the cluster port.
   failed otherwise (the `MoveFailed` event's message). The mover clears
   the disk's `operation` with `moving`. A mover of a lower level moves
   without one.
+- **Cancel** (34-operations.md D26, OP3 task 2): `CancelOperation` on
+  the move's operation (`moveDisk`); the operations runner asks once,
+  and the leader sets `moving.cancel_asked` (`VmManager::cancel_move_of`),
+  which no node may write (`check_move_write` lets a mover keep `moving`
+  only exactly as it is). The mover looks for it before it copies and
+  every 0.5 s while it copies: its tools run under a stop
+  (`qemu_img::Stop`), which kills the running `qemu-img` or `cp`; the
+  temporary copy is removed (`StorageDriver::discard_copy` also removes
+  one a restarted mover left), and one write clears `moving` and the
+  disk's `operation` with the disk where it was, event `MoveCancelled`.
+  The leader accepts it as a failed move's ending. A pending move ends
+  the same way, with nothing to remove. Once the copy has been renamed
+  into place (the point of no return), the cancel is ignored: the move
+  is recorded, and the operation ends done. A move without an operation
+  can't be cancelled.
 - **API:** `POST /disks/{id}/move {datastore, node?, flatten?,
   wait_secs?}` (`moveDisk`, in `disk.write`; the caller also needs
   `useDatastore` on the destination). gxctl `disk move NAME

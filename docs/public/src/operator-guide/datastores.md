@@ -393,8 +393,13 @@ commands and what is refused.
   ([`gxctl op`](../reference/gxctl.md#long-operations)), done when the
   disk is on the destination and failed, with the reason, when it isn't.
   While it runs the disk can't be deleted (`409 conflict`): wait for the
-  move to end. The node that copies needs feature level 5; a move by a
-  node of the release before runs as before, without an operation.
+  move to end, or cancel it (`gxctl op cancel <id>`). A cancel stops the
+  copy (the `qemu-img` or `cp` it runs is killed), deletes the partial
+  copy on the destination, and leaves the disk where it was (event
+  `MoveCancelled`); once the copy has been renamed into place, the move
+  finishes instead. The node that copies needs feature level 5; a move
+  by a node of the release before runs as before, without an operation,
+  and can't be cancelled.
 - Onto or off an LVM-thin datastore, the copy is always full, and raw
   on it (see [Moving disks on and off](#moving-disks-on-and-off)).
 - A linked disk that isn't flattened is rebased onto the image's copy

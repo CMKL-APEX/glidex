@@ -743,6 +743,16 @@ fn check_vm_status_only(cur: &Value, new: &Value) -> Result<(), String> {
 /// What a mover may write: the move done exactly as asked (the datastore
 /// and node it names, itself the worker of a shared one, linked made full
 /// only when flattening), or ended with the disk where it was.
+///
+/// A cancel (spec/34-operations.md D26) is the leader's write of
+/// `moving.cancel_asked`, which a node can't make: while it moves, a mover
+/// keeps `moving` exactly as it is (so it can't ask, or drop, a cancel).
+/// Its ending after a cancel is the ending of a failed move, `moving` and
+/// the operation cleared with the disk where it was, which is allowed
+/// whether a cancel was asked or not: the leader needn't tell the two
+/// apart, since both leave the disk as it was, and the operation tells them
+/// by the cancel it records. Past the point of no return, the move done is
+/// allowed as ever.
 fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> {
     let m = &cur["moving"];
     if !new["moving"].is_null() && new["moving"] != *m {
@@ -1012,6 +1022,55 @@ mod tests {
         other["operation"] = "op2".into();
         assert!(check_disk_status_only(&cur, &other, "n1").is_err());
         assert!(check_disk_status_only(&cur, &failed, "n2").is_err());
+    }
+
+    /// A move's cancel (spec/34-operations.md D26): the mover ends it with
+    /// the disk where it was, or finishes it past the point of no return;
+    /// no node asks a cancel, drops one, ends another's move, or ends a
+    /// cancelled move elsewhere.
+    #[test]
+    fn a_cancelled_moves_ending_is_the_movers_and_its_ask_the_leaders() {
+        let asked = serde_json::json!({
+            "name": "d", "format": "qcow2", "datastore": "local", "node": "n1",
+            "origin": {"kind": "blank"}, "operation": "op1",
+            "moving": {"datastore": "nfs", "mover": "n1", "operation": "op1", "cancel_asked": true},
+        });
+        // Waiting, the cancel kept.
+        let mut pending = asked.clone();
+        pending["conditions"] = serde_json::json!([{"kind": "Ready", "reason": "MovePending"}]);
+        assert_eq!(check_disk_status_only(&asked, &pending, "n1"), Ok(()));
+        // The cancel's ending: the disk where it was, nothing else changed.
+        let mut ended = pending.clone();
+        ended["moving"] = Value::Null;
+        ended["operation"] = Value::Null;
+        ended["conditions"] = serde_json::json!([]);
+        assert_eq!(check_disk_status_only(&asked, &ended, "n1"), Ok(()));
+        // Past the point of no return: the move done.
+        let mut done = asked.clone();
+        done["datastore"] = "nfs".into();
+        done["node"] = Value::Null;
+        done["worker"] = "n1".into();
+        done["moving"] = Value::Null;
+        done["operation"] = Value::Null;
+        assert_eq!(check_disk_status_only(&asked, &done, "n1"), Ok(()));
+
+        // Forged: a mover that asks a cancel itself, or drops one asked.
+        let mut not_asked = asked.clone();
+        not_asked["moving"]
+            .as_object_mut()
+            .unwrap()
+            .remove("cancel_asked");
+        assert!(check_disk_status_only(&not_asked, &asked, "n1").is_err());
+        assert!(check_disk_status_only(&asked, &not_asked, "n1").is_err());
+        // Another node's ending.
+        assert!(check_disk_status_only(&asked, &ended, "n2").is_err());
+        // An ending that moves the disk elsewhere, or rebinds it.
+        let mut elsewhere = ended.clone();
+        elsewhere["datastore"] = "other".into();
+        assert!(check_disk_status_only(&asked, &elsewhere, "n1").is_err());
+        let mut rebound = ended.clone();
+        rebound["node"] = "n2".into();
+        assert!(check_disk_status_only(&asked, &rebound, "n1").is_err());
     }
 
     #[test]

@@ -11,7 +11,8 @@
 //! A cancel is taken as the kind says ([`OnCancel`]): most kinds end at
 //! their next step, after undoing what they can; a kind that follows work
 //! it doesn't drive asks that work to stop, once ([`Next::Act`], then
-//! [`acted`]), and follows it on to its own end (D21).
+//! [`acted`]), and follows it on to its own end (D21: a migration's cancel;
+//! D26: a disk move's).
 //!
 //! [`run`] runs while this member is a server: whenever it leads (and every
 //! server has the operations table, D15) it follows every running operation
@@ -88,6 +89,14 @@ pub enum Act {
         by: String,
         operation: String,
     },
+    /// Cancel disk `disk`'s move (D26): the leader sets `moving.cancel_asked`,
+    /// which its mover acts on, up to the point of no return. Only while
+    /// the move names `operation`.
+    CancelMove {
+        disk: String,
+        by: String,
+        operation: String,
+    },
 }
 
 /// The cursor of a following kind once it has asked its work to stop.
@@ -125,8 +134,7 @@ pub fn advance(ops: &Operations, id: &str, now: u64) -> Result<Next, super::Erro
             (OnCancel::Follow, Some(act)) if op.status.cursor != STOP_ASKED => {
                 return Ok(Next::Act(act));
             }
-            // A kind that follows work whose stop is asked elsewhere (a
-            // disk move's, by the leader's write, D26) follows it on.
+            // Asked once: it follows its work on to the end.
             (OnCancel::Follow, _) => {}
             (OnCancel::Undo, _) => {
                 let m = format!("cancelled; {}", undo(&op));
@@ -249,6 +257,11 @@ fn stop(op: &Op) -> Option<Act> {
     match &op.spec.work {
         Work::Migrate { vm, .. } => Some(Act::CancelMigration {
             vm: vm.clone(),
+            by: op.spec.cancel.as_ref().map(|c| c.by.clone())?,
+            operation: op.meta.id.clone(),
+        }),
+        Work::MoveDisk { disk, .. } => Some(Act::CancelMove {
+            disk: disk.clone(),
             by: op.spec.cancel.as_ref().map(|c| c.by.clone())?,
             operation: op.meta.id.clone(),
         }),
@@ -472,6 +485,18 @@ async fn perform(m: &Arc<VmManager>, id: &str, act: Act) -> bool {
                     tracing::warn!(operation = %id, "cancelling the migration: {e}");
                     return false;
                 }
+            }
+            serde_json::json!({ "cancelled_by": by })
+        }
+        Act::CancelMove {
+            disk,
+            by,
+            operation,
+        } => {
+            // Ended, gone, or another's: the step sees which.
+            if let Err(e) = m.cancel_move_of(disk, operation).await {
+                tracing::warn!(operation = %id, "cancelling the disk move: {e}");
+                return false;
             }
             serde_json::json!({ "cancelled_by": by })
         }

@@ -386,9 +386,11 @@ it runs, `op watch` shows its phase and the memory sent, and `op cancel`
 cancels it as `migrate <vm> --cancel` does (after the guest has moved it
 finishes, and the operation ends done). A disk move is one too, of kind
 `move-disk` on target `disk:<id>`: its id is the disk's `operation` while
-it moves, and `op watch` shows whether it copies or waits for its image.
-It can't be cancelled yet (`op cancel` is refused, `409 conflict`): it
-runs to its end.
+it moves, and `op watch` shows whether it copies, waits for its image or
+is cancelling. `op cancel` stops the copy and leaves the disk where it
+was (the operation ends cancelled), unless the copy is already in place
+on the destination: then the move finishes, and the operation ends
+done.
 
 | Command | Effect |
 |---|---|

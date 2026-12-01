@@ -1,14 +1,16 @@
 //! The `move-disk` kind against a model of a disk's `moving`
-//! (spec/34-operations.md D24, D25, O9), on a manager of its own: starts as
-//! the API writes them (repeated ones, other datastores), the mover's
-//! writes (waiting for its image, its rounds again after a restart, the
-//! move done or failed), deletes (refused while it moves) and a disk gone
-//! with its VM, and leader changes (the runner opened again over the
-//! store).
+//! (spec/34-operations.md D24, D25, D26, O9), on a manager of its own:
+//! starts as the API writes them (repeated ones, other datastores), the
+//! mover's writes (waiting for its image, its rounds again after a restart,
+//! the move done, failed or cancelled), cancels, deletes (refused while it
+//! moves) and a disk gone with its VM, and leader changes (the runner
+//! opened again over the store).
 
-use super::runner::{Next, advance};
+use super::runner::{Act, Next, acted, advance};
 use super::{Operations, State, Work};
+use crate::controller::disk::{MoveNext, after_copy, before_copy};
 use crate::datastore::manage::MoveStart;
+use crate::images::ImageError;
 use crate::images::qemu_img::DiskFormat;
 use crate::images::{Disk, DiskOrigin, MoveSpec};
 use crate::state::{VmManager, VmManagerError};
@@ -67,6 +69,7 @@ fn spec(datastore: &str) -> MoveSpec {
         flatten: false,
         raw: false,
         operation: None,
+        cancel_asked: false,
     }
 }
 
@@ -266,14 +269,177 @@ async fn a_move_without_an_operation_is_left_as_it_was() {
     assert!(m.operations().list().unwrap().is_empty());
 }
 
+/// A cancel through the runner, as its task makes it (D26): `CancelOperation`
+/// writes `spec.cancel`; the step asks the move's cancel, once; the leader
+/// sets `moving.cancel_asked`; the ask is recorded, and not made again.
+async fn cancel(m: &VmManager, op: &str, now: u64) {
+    let ops = m.operations();
+    ops.cancel(op, "api:u2", now).unwrap().unwrap();
+    let Next::Act(Act::CancelMove {
+        disk,
+        by,
+        operation,
+    }) = advance(ops, op, now).unwrap()
+    else {
+        panic!("a move's cancel is asked of the leader");
+    };
+    assert_eq!((by.as_str(), operation.as_str()), ("api:u2", op));
+    assert!(m.cancel_move_of(&disk, &operation).await.unwrap());
+    assert!(!m.cancel_move_of(&disk, &operation).await.unwrap(), "once");
+    assert!(acted(ops, op).unwrap().is_some());
+    let d = stored(m, &disk).unwrap();
+    assert!(d.moving.unwrap().cancel_asked, "the leader's write");
+    // Then it follows the move: cancelling until the mover ends it.
+    assert_eq!(advance(ops, op, now).unwrap(), Next::Now);
+    let o = ops.get(op).unwrap().unwrap();
+    assert_eq!(o.status.phase, "cancelling");
+    assert!(matches!(advance(ops, op, now).unwrap(), Next::After(_)));
+}
+
+/// A started move, followed to its first phase.
+async fn started(m: &VmManager, id: &str) -> String {
+    new_disk(m, id);
+    let r = m
+        .__start_move_for_tests(id, spec("ds-b"), "api:u1")
+        .await
+        .unwrap();
+    let op = r.operation.unwrap().0.meta.id;
+    assert_eq!(advance(m.operations(), &op, 1).unwrap(), Next::Now);
+    op
+}
+
+/// The disk's events' reasons, oldest first.
+fn reasons(m: &VmManager, id: &str) -> Vec<String> {
+    m.store
+        .events(&crate::store::event_key("disk", id))
+        .unwrap()
+        .into_iter()
+        .map(|e| e.reason)
+        .collect()
+}
+
+/// A cancel while the move waits for its image on the destination
+/// (`MovePending`): the mover's next round ends it without copying; the
+/// disk stays where it was, names no operation, and the operation ends
+/// cancelled.
+#[tokio::test]
+async fn a_cancel_while_pending_ends_the_move_where_it_was() {
+    let (_d, m) = manager().await;
+    let op = started(&m, "d1").await;
+    let mut d = m.images.get_disk("d1").unwrap();
+    crate::controller::vm::set_cond(
+        &mut d.conditions,
+        "Ready",
+        crate::models::Tristate::False,
+        "MovePending",
+        "the image isn't on ds-b yet",
+    );
+    m.images.put_disk(&d).unwrap();
+    cancel(&m, &op, 2).await;
+
+    let d = m.images.get_disk("d1").unwrap();
+    let s = d.moving.clone().unwrap();
+    assert_eq!(before_copy(&s, || Ok(false)), MoveNext::Cancelled);
+    let w = m.end_cancelled_move(d).unwrap();
+    assert!(w.moving.is_none() && w.operation.is_none(), "{w:?}");
+    assert!(w.conditions.iter().all(|c| c.reason != "MovePending"));
+    assert_eq!(w.datastore, "local");
+    assert_eq!(reasons(&m, "d1").last().unwrap(), "MoveCancelled");
+
+    let Next::Ended(o) = advance(m.operations(), &op, 3).unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.status.state, State::Cancelled);
+    assert_eq!(o.status.message, "cancelled; it stays on datastore local");
+    assert_eq!(o.status.phase, "cancelled");
+    assert_eq!(o.spec.cancel.unwrap().by, "api:u2");
+    // The disk is free again.
+    assert!(
+        m.__start_move_for_tests("d1", spec("ds-b"), "api:u1")
+            .await
+            .unwrap()
+            .operation
+            .is_some_and(|(_, new)| new)
+    );
+}
+
+/// A cancel while the mover copies: the round that copies sees it, stops
+/// the copy, and the stopped copy ends the move cancelled, not failed.
+#[tokio::test]
+async fn a_cancel_while_copying_stops_the_copy_and_ends_cancelled() {
+    let (_d, m) = manager().await;
+    let op = started(&m, "d1").await;
+    // The round began before the cancel.
+    let began = m.images.get_disk("d1").unwrap().moving.unwrap();
+    cancel(&m, &op, 2).await;
+    let latest = m.images.get_disk("d1").unwrap();
+    let stopped = Err(ImageError::Stopped("qemu-img was stopped".into()));
+    assert_eq!(after_copy(&latest, &began, &stopped), MoveNext::Cancelled);
+    m.end_cancelled_move(latest).unwrap();
+    let Next::Ended(o) = advance(m.operations(), &op, 3).unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.status.state, State::Cancelled);
+    assert!(!reasons(&m, "d1").contains(&"MoveFailed".to_string()));
+    let d = stored(&m, "d1").unwrap();
+    assert!(d.moving.is_none() && d.operation.is_none());
+    assert_eq!(d.datastore, "local");
+}
+
+/// A cancel after the copy was renamed into place: past the point of no
+/// return, the move finishes, and the operation ends done, whether the
+/// round sees the cancel after its copy or (restarted) before it.
+#[tokio::test]
+async fn a_cancel_after_the_rename_is_ignored_and_ends_done() {
+    let (_d, m) = manager().await;
+    for (id, restarted) in [("d1", false), ("d2", true)] {
+        let op = started(&m, id).await;
+        let began = m.images.get_disk(id).unwrap().moving.unwrap();
+        cancel(&m, &op, 2).await;
+        let latest = m.images.get_disk(id).unwrap();
+        let next = if restarted {
+            before_copy(latest.moving.as_ref().unwrap(), || Ok(true))
+        } else {
+            after_copy(&latest, &began, &Ok(()))
+        };
+        assert_eq!(
+            next,
+            if restarted {
+                MoveNext::Copy
+            } else {
+                MoveNext::Moved
+            }
+        );
+        mover_ends(&m, id, true);
+        let Next::Ended(o) = advance(m.operations(), &op, 3).unwrap() else {
+            panic!()
+        };
+        assert_eq!(o.status.state, State::Done, "{o:?}");
+        assert_eq!(o.status.message, "moved to datastore ds-b");
+        assert!(o.spec.cancel.is_some(), "asked, and ignored");
+        assert_eq!(stored(&m, id).unwrap().datastore, "ds-b");
+    }
+}
+
 /// What the model knows of an operation.
 #[derive(Debug, Default)]
 struct Known {
     disk: String,
-    /// How its move ended, as the disk said: what it must end as.
+    /// How its move ended, as the disk said: done on the destination;
+    /// cancelled by its mover; failed, or gone (and then it ends cancelled
+    /// if a cancel was asked by its end, D24).
     expect: Option<State>,
     ends: u32,
     end: Option<super::Op>,
+}
+
+/// The mover's copy of a disk on its destination, as the model has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Made {
+    /// The temporary copy, part made.
+    Temp,
+    /// Renamed into place: the point of no return.
+    Placed,
 }
 
 struct Run {
@@ -281,6 +447,8 @@ struct Run {
     ops: Operations,
     known: BTreeMap<String, Known>,
     following: HashSet<String>,
+    /// Copies on destinations, by disk.
+    copies: BTreeMap<String, Made>,
     seed: u64,
 }
 
@@ -296,8 +464,53 @@ impl Run {
         k.expect = Some(state);
     }
 
-    /// One of the mover's writes, among those a move in progress allows;
-    /// `false` when the disk doesn't move.
+    /// What the mover does after its round decided `next`, as its round
+    /// writes it.
+    fn mover_does(&mut self, id: &str, d: &Disk, next: MoveNext) {
+        let op = d.moving.as_ref().and_then(|s| s.operation.clone());
+        match next {
+            MoveNext::Moved => {
+                assert_eq!(self.copies.remove(id), Some(Made::Placed));
+                mover_ends(&self.m, id, true);
+                self.ended(op.as_deref(), State::Done);
+            }
+            MoveNext::Cancelled => {
+                // Only the leader asks it, of a cancelled operation.
+                let o = self.ops.get(op.as_deref().unwrap()).unwrap().unwrap();
+                assert!(o.spec.cancel.is_some(), "seed {}", self.seed);
+                // The round removes the copy (the stopped copy's, or one a
+                // restart left), then ends the move.
+                assert_ne!(self.copies.remove(id), Some(Made::Placed));
+                self.m.end_cancelled_move(d.clone()).unwrap();
+                self.ended(op.as_deref(), State::Cancelled);
+            }
+            MoveNext::Failed(_) => {
+                // A failed copy's temporary file goes with it.
+                assert_ne!(self.copies.remove(id), Some(Made::Placed));
+                mover_ends(&self.m, id, false);
+                self.ended(op.as_deref(), State::Failed);
+            }
+            MoveNext::Pending(why) => {
+                let mut w = d.clone();
+                crate::controller::vm::set_cond(
+                    &mut w.conditions,
+                    "Ready",
+                    crate::models::Tristate::False,
+                    "MovePending",
+                    why,
+                );
+                self.m.images.put_disk(&w).unwrap();
+            }
+            MoveNext::Copy => {
+                self.copies.entry(id.to_string()).or_insert(Made::Temp);
+            }
+            MoveNext::LookAgain => {}
+        }
+    }
+
+    /// One of the mover's rounds or writes, among those a move in progress
+    /// allows, from its round's own decisions (D26's included); `false`
+    /// when the disk doesn't move.
     fn mover(&mut self, rng: &mut Rng, id: &str) -> bool {
         let Ok(d) = self.m.images.get_disk(id) else {
             return false;
@@ -305,36 +518,51 @@ impl Run {
         let Some(s) = d.moving.clone() else {
             return false;
         };
-        match rng.below(6) {
-            // Waiting for its image on the destination.
-            0 => {
-                let mut w = d.clone();
-                crate::controller::vm::set_cond(
-                    &mut w.conditions,
-                    "Ready",
-                    crate::models::Tristate::False,
-                    "MovePending",
-                    format!("the image isn't on {} yet", s.datastore),
-                );
-                self.m.images.put_disk(&w).unwrap();
+        let copy = self.copies.get(id).copied();
+        match rng.below(7) {
+            // A round begins: a cancel asked ends it before it copies,
+            // unless the copy is in place; otherwise it copies.
+            0 | 1 => {
+                let next = before_copy(&s, || Ok(copy == Some(Made::Placed)));
+                match next {
+                    MoveNext::Copy if copy == Some(Made::Placed) => {
+                        self.mover_does(id, &d, MoveNext::Moved)
+                    }
+                    n => self.mover_does(id, &d, n),
+                }
             }
-            // The mover restarted: its round writes the disk as it is.
-            1 => self.m.images.put_disk(&d).unwrap(),
-            2 | 3 => {
-                mover_ends(&self.m, id, true);
-                self.ended(s.operation.as_deref(), State::Done);
+            // The mover restarted: its round writes the disk as it is (a
+            // part-made copy stays where it was).
+            2 => self.m.images.put_disk(&d).unwrap(),
+            // The copy renamed into place.
+            3 => {
+                if copy == Some(Made::Temp) {
+                    self.copies.insert(id.to_string(), Made::Placed);
+                }
             }
+            // A round's copy returns: in place, or not (waiting for its
+            // image, failed, or stopped by a cancel).
             _ => {
-                mover_ends(&self.m, id, false);
-                self.ended(s.operation.as_deref(), State::Failed);
+                let result = match copy {
+                    Some(Made::Placed) => Ok(()),
+                    _ if s.cancel_asked => Err(ImageError::Stopped("stopped".into())),
+                    _ if rng.below(2) == 0 => Err(ImageError::NotReady(format!(
+                        "the image isn't on {} yet",
+                        s.datastore
+                    ))),
+                    _ => Err(ImageError::Io("qemu-img failed".into())),
+                };
+                let next = after_copy(&d, &s, &result);
+                self.mover_does(id, &d, next);
             }
         }
         true
     }
 
     /// A step of a followed operation, as the runner's task makes it: the
-    /// step never writes the disk.
-    fn step(&mut self, id: &str, now: u64) {
+    /// step never writes the disk. A cancel's ask is done, or lost to a
+    /// leader change before or after the leader's write.
+    async fn step(&mut self, rng: &mut Rng, id: &str, now: u64) {
         let disk = self.known[id].disk.clone();
         let before = stored(&self.m, &disk);
         let next = advance(&self.ops, id, now).unwrap();
@@ -348,9 +576,16 @@ impl Run {
         match next {
             Next::Ended(o) => {
                 k.ends += 1;
+                // A move that failed, or a disk gone, after a cancel was
+                // asked ends cancelled (D24); a move that reached its
+                // destination never does.
+                let want = match k.expect {
+                    Some(State::Failed) if o.spec.cancel.is_some() => Some(State::Cancelled),
+                    e => e,
+                };
                 assert_eq!(
                     Some(o.status.state),
-                    k.expect,
+                    want,
                     "seed {}: it ended before, or other than, its move: {o:?}",
                     self.seed
                 );
@@ -361,7 +596,23 @@ impl Run {
                 assert!(k.end.is_some(), "seed {}: {id} over, not ended", self.seed);
                 self.following.remove(id);
             }
-            Next::Act(a) => panic!("seed {}: a move asks nothing: {a:?}", self.seed),
+            Next::Act(Act::CancelMove {
+                disk: d, operation, ..
+            }) => {
+                assert_eq!((d.as_str(), operation.as_str()), (disk.as_str(), id));
+                match rng.below(4) {
+                    // The leader changed before it asked.
+                    0 => {}
+                    n => {
+                        self.m.cancel_move_of(&d, &operation).await.unwrap();
+                        // Or after, before it recorded the ask.
+                        if n != 1 {
+                            acted(&self.ops, id).unwrap();
+                        }
+                    }
+                }
+            }
+            Next::Act(a) => panic!("seed {}: not a move's: {a:?}", self.seed),
             Next::Now | Next::After(_) => {}
         }
     }
@@ -395,24 +646,40 @@ impl Run {
                     assert_eq!(d.operation, s.operation, "seed {seed} round {round}");
                     let op = s.operation.as_ref().unwrap();
                     assert!(self.known[op].end.is_none(), "seed {seed} round {round}");
+                    // Only the leader asks a cancel, of a cancelled one.
+                    if s.cancel_asked {
+                        let o = self.ops.get(op).unwrap().unwrap();
+                        assert!(o.spec.cancel.is_some(), "seed {seed} round {round}");
+                    }
                 }
-                None => assert_eq!(d.operation, None, "seed {seed} round {round}"),
+                None => {
+                    assert_eq!(d.operation, None, "seed {seed} round {round}");
+                    // A move that ended left no copy behind.
+                    assert_eq!(self.copies.get(id), None, "seed {seed} round {round}");
+                }
             }
         }
     }
 }
 
-/// Random starts (repeated ones, other datastores), the mover's writes
-/// (waiting, restarts, done, failed), deletes (refused while it moves),
-/// disks gone with their VM while they move, and leader changes, against a
-/// model: one running operation per disk; a repeated start answers it and
-/// one elsewhere is refused with it; each operation ends exactly once,
-/// after its move, as the move ended (done on the destination, failed
-/// otherwise or when the disk went); the disk names the running one; the
-/// step never writes the disk.
+/// Random starts (repeated ones, other datastores), the mover's rounds
+/// (copies made and renamed into place, waiting, restarts, done, failed,
+/// cancelled), cancels (asked through the runner, the ask lost to a leader
+/// change before or after the leader's write), deletes (refused while it
+/// moves), disks gone with their VM while they move, and leader changes,
+/// against a model: one running operation per disk; a repeated start
+/// answers it and one elsewhere is refused with it; each operation ends
+/// exactly once, after its move, as the move ended (done on the
+/// destination, also after a cancel; cancelled when its mover cancelled
+/// it, and only with the disk where it was; failed otherwise or when the
+/// disk went, or cancelled then if a cancel was asked); only the leader
+/// asks a move's cancel, and only of a cancelled operation; a move that
+/// ended leaves no copy behind; the disk names the running one; the step
+/// never writes the disk.
 #[tokio::test]
 async fn random_moves_against_a_model() {
     const DATASTORES: [&str; 3] = ["local", "ds-b", "ds-c"];
+    let mut seen = BTreeMap::new();
     for seed in 1..=8u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1);
         let (_d, m) = manager().await;
@@ -427,6 +694,7 @@ async fn random_moves_against_a_model() {
             m: m.clone(),
             known: BTreeMap::new(),
             following: HashSet::new(),
+            copies: BTreeMap::new(),
             seed,
         };
         let mut now = 1u64;
@@ -544,6 +812,20 @@ async fn random_moves_against_a_model() {
                         disks.push(n);
                     }
                 }
+                // A cancel, through `CancelOperation`.
+                61..=66 => {
+                    let running: Vec<String> = run
+                        .known
+                        .iter()
+                        .filter(|(_, k)| k.end.is_none())
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    if !running.is_empty() {
+                        let id = rng.pick(&running);
+                        let o = run.ops.cancel(&id, "api:u2", now).unwrap();
+                        assert!(o.is_some(), "seed {seed}");
+                    }
+                }
                 // A leader change: the runner opened again over the store.
                 57..=60 => {
                     run.ops = Operations::new(db.clone());
@@ -558,7 +840,7 @@ async fn random_moves_against_a_model() {
                 _ if !run.following.is_empty() => {
                     let f: Vec<String> = run.following.iter().cloned().collect();
                     let id = rng.pick(&f);
-                    run.step(&id, now);
+                    run.step(&mut rng, &id, now).await;
                 }
                 _ => {}
             }
@@ -573,7 +855,7 @@ async fn random_moves_against_a_model() {
             }
             let f: Vec<String> = run.following.iter().cloned().collect();
             for id in f {
-                run.step(&id, now);
+                run.step(&mut rng, &id, now).await;
             }
             run.check(&disks, 0);
             if !busy && run.following.is_empty() {
@@ -585,10 +867,29 @@ async fn random_moves_against_a_model() {
         let mut ends = BTreeMap::new();
         for (id, k) in &run.known {
             assert_eq!(k.ends, 1, "seed {seed}: {id} ended {} times", k.ends);
-            *ends.entry(format!("{:?}", k.expect.unwrap())).or_insert(0) += 1;
+            let o = k.end.as_ref().unwrap();
+            let how = match (o.status.state, k.expect.unwrap(), o.spec.cancel.is_some()) {
+                (State::Cancelled, State::Cancelled, _) => "cancelled by its mover",
+                (State::Done, _, true) => "done after a cancel",
+                (s, _, _) => match s {
+                    State::Done => "done",
+                    State::Failed => "failed",
+                    _ => "cancelled after it failed",
+                },
+            };
+            *ends.entry(how).or_insert(0) += 1;
+            *seen.entry(how).or_insert(0) += 1;
         }
         eprintln!("seed {seed}: {} operations, ends {ends:?}", run.known.len());
-        assert!(ends.len() >= 2, "seed {seed}: both ends seen: {ends:?}");
+        assert!(ends.len() >= 2, "seed {seed}: two ends seen: {ends:?}");
+    }
+    for how in [
+        "done",
+        "failed",
+        "cancelled by its mover",
+        "done after a cancel",
+    ] {
+        assert!(seen.contains_key(how), "{how} never seen: {seen:?}");
     }
 }
 
@@ -608,12 +909,14 @@ impl Run {
             .store
             .delete_events(&crate::store::event_key("disk", id));
         self.m.images.uncache_disk(id);
+        // Its copies go with the datastore's files of a deleted disk.
+        self.copies.remove(id);
     }
 }
 
 /// The kind as the operations table and the API show it.
 #[test]
-fn the_kind_reads_as_the_disk_and_isnt_cancelled_yet() {
+fn the_kind_reads_as_the_disk() {
     let w = Work::MoveDisk {
         disk: "d1".into(),
         datastore: "ds".into(),
@@ -629,7 +932,6 @@ fn the_kind_reads_as_the_disk_and_isnt_cancelled_yet() {
     assert_eq!(ent, crate::authz::Ent::Disk("d1".into()));
     assert_eq!(w.controller(), "disk-move");
     assert_eq!(w.on_cancel(), super::OnCancel::Follow);
-    assert!(!w.cancellable());
     // Stored as its request, and read back.
     let v = serde_json::to_value(&w).unwrap();
     assert_eq!(

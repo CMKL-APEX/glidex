@@ -6,10 +6,14 @@
 
 use super::ImageError;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Format of a managed disk or image file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -171,11 +175,100 @@ fn is_executable(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Run a command and turn a non-zero exit into `ImageError::Tool`.
+/// A stop that a long run of tools can be asked for from another thread: a
+/// disk move's cancel (spec/34-operations.md D26). While [`stoppable`] has
+/// it in force on a thread, each tool that thread runs is killed once it is
+/// asked, and no new one starts.
+#[derive(Debug, Clone, Default)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn ask(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn asked(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+thread_local! {
+    static STOP: RefCell<Option<Stop>> = const { RefCell::new(None) };
+}
+
+/// How often a stoppable tool's run looks at its stop.
+const STOP_LOOK: Duration = Duration::from_millis(100);
+
+/// Runs `f` with `stop` in force on this thread (see [`Stop`]).
+pub fn stoppable<T>(stop: &Stop, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Stop>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            STOP.with(|s| *s.borrow_mut() = before);
+        }
+    }
+    let _restore = Restore(STOP.with(|s| s.borrow_mut().replace(stop.clone())));
+    f()
+}
+
+/// Run a command and turn a non-zero exit into `ImageError::Tool`; under a
+/// [`Stop`], `ImageError::Stopped` once it is asked.
 fn run(tool: &Tool, mut cmd: Command) -> Result<Output, ImageError> {
-    let out = cmd
-        .output()
-        .map_err(|e| ImageError::Io(format!("{}: {}", tool.name, e)))?;
+    let out = match STOP.with(|s| s.borrow().clone()) {
+        None => cmd.output(),
+        Some(stop) => return run_stoppable(tool, cmd, &stop),
+    }
+    .map_err(|e| ImageError::Io(format!("{}: {}", tool.name, e)))?;
+    if !out.status.success() {
+        return Err(tool_failure(tool, &out));
+    }
+    Ok(out)
+}
+
+/// [`run`] under `stop`: the child is waited for in steps, and killed when
+/// the stop is asked. Its output is read on threads of their own, so a
+/// child that writes much never blocks on a full pipe.
+fn run_stoppable(tool: &Tool, mut cmd: Command, stop: &Stop) -> Result<Output, ImageError> {
+    let stopped = || ImageError::Stopped(format!("{} was stopped", tool.name));
+    if stop.asked() {
+        return Err(stopped());
+    }
+    let io = |e: std::io::Error| ImageError::Io(format!("{}: {}", tool.name, e));
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(io)?;
+    let drain = |p: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut p) = p {
+                let _ = p.read_to_end(&mut b);
+            }
+            b
+        })
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(io)? {
+            break s;
+        }
+        if stop.asked() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = (out.join(), err.join());
+            return Err(stopped());
+        }
+        std::thread::sleep(STOP_LOOK);
+    };
+    let out = Output {
+        status,
+        stdout: out.join().unwrap_or_default(),
+        stderr: err.join().unwrap_or_default(),
+    };
     if !out.status.success() {
         return Err(tool_failure(tool, &out));
     }

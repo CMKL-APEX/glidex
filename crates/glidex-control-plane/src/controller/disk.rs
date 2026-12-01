@@ -19,6 +19,70 @@ type Next = Result<Option<Duration>, VmManagerError>;
 const NOT_READY_FIRST: Duration = Duration::from_secs(3);
 const NOT_READY_MAX: Duration = Duration::from_secs(60);
 
+/// How often a mover looks for a cancel of the move it copies.
+const CANCEL_LOOK: Duration = Duration::from_millis(500);
+
+/// What a mover's round does next with its move (spec/24-storage.md §8.3;
+/// a cancel, spec/34-operations.md D26).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MoveNext {
+    /// Copy (or find the copy in place, and record it).
+    Copy,
+    /// Record the disk on its destination: the copy is in place, which is
+    /// the point of no return, cancelled or not.
+    Moved,
+    /// End the move, the disk where it was: cancelled before the copy was
+    /// in place.
+    Cancelled,
+    /// Wait (its image isn't on the destination yet, or the volume is
+    /// held), with why: `MovePending`.
+    Pending(String),
+    /// End the move, the disk where it was: the copy failed for good.
+    Failed(String),
+    /// Look again soon: the move changed meanwhile, or where the copy is
+    /// can't be told now.
+    LookAgain,
+}
+
+/// Before a round copies: a cancel asked ends the move, unless the copy is
+/// in place on the destination already (`placed`; a mover that restarted
+/// after the rename), and then the move finishes.
+pub(crate) fn before_copy(
+    spec: &crate::images::MoveSpec,
+    placed: impl FnOnce() -> Result<bool, ImageError>,
+) -> MoveNext {
+    if !spec.cancel_asked {
+        return MoveNext::Copy;
+    }
+    match placed() {
+        Ok(true) => MoveNext::Copy,
+        Ok(false) => MoveNext::Cancelled,
+        Err(_) => MoveNext::LookAgain,
+    }
+}
+
+/// After a round's copy, from the disk as it is now (`latest`), the move
+/// the round began with, and the copy's result (an error when a cancel
+/// stopped it): a copy in place is recorded, cancelled or not; a cancel
+/// asked meanwhile ends the move otherwise.
+pub(crate) fn after_copy(
+    latest: &Disk,
+    began: &crate::images::MoveSpec,
+    copy: &Result<(), ImageError>,
+) -> MoveNext {
+    let Some(now) = latest.moving.as_ref().filter(|m| m.same_move(began)) else {
+        return MoveNext::LookAgain;
+    };
+    match copy {
+        Ok(()) => MoveNext::Moved,
+        Err(_) if now.cancel_asked => MoveNext::Cancelled,
+        Err(e @ (ImageError::NotReady(_) | ImageError::Busy(_))) => {
+            MoveNext::Pending(e.to_string())
+        }
+        Err(e) => MoveNext::Failed(e.to_string()),
+    }
+}
+
 impl VmManager {
     pub(crate) fn put_disk_with_event(
         &self,
@@ -208,6 +272,8 @@ impl VmManager {
     /// Copy the disk to its new datastore, record it there, remove the old
     /// file. Waits while a VM has it open or its image's copy isn't there
     /// yet; a copy that fails for good ends the move, the disk unchanged.
+    /// A cancel (spec/34-operations.md D26) stops a copy in progress and
+    /// ends the move the same way, unless the copy is in place already.
     async fn move_round(&self, disk: Disk, spec: crate::images::MoveSpec) -> Next {
         if self.cluster().is_some() && spec.mover != self.local_node_id() {
             return Ok(None);
@@ -217,20 +283,77 @@ impl VmManager {
             Err(_) => return Ok(Some(Duration::from_secs(5))),
         };
         let dst = self.images.moved_record(&d, &spec);
-        let (mgr, src, to, flatten) = (self.images.clone(), d.clone(), dst.clone(), spec.flatten);
-        let result = tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            mgr.move_volume(&src, &to, flatten)
-        })
-        .await
-        .map_err(|e| ImageError::Io(e.to_string()))?;
-        let latest = self.images.get_disk(&disk.id)?;
-        if latest.moving.as_ref() != Some(&spec) {
-            // Changed meanwhile; the next round sees what is asked now.
-            return Ok(Some(Duration::from_secs(1)));
+        // A cancel asked before this round copies.
+        let placed = || self.images.move_copy_in_place(&dst);
+        match before_copy(&spec, placed) {
+            MoveNext::Copy => {}
+            MoveNext::Cancelled => {
+                // A copy its mover left part way, restarted.
+                if let Err(e) = self.images.discard_move_copy(&dst) {
+                    tracing::warn!(disk = %d.name, "removing the move's copy: {e}");
+                    return Ok(Some(Duration::from_secs(5)));
+                }
+                drop(guard);
+                let _vms = self.vms.read().await;
+                let latest = self.images.get_disk(&disk.id)?;
+                if latest.moving.as_ref().is_some_and(|m| m.same_move(&spec)) {
+                    self.end_cancelled_move(latest)?;
+                }
+                return Ok(None);
+            }
+            _ => return Ok(Some(Duration::from_secs(5))),
         }
-        match result {
-            Ok(()) => {
+        let stop = crate::images::qemu_img::Stop::default();
+        let (mgr, src, to, flatten, s) = (
+            self.images.clone(),
+            d.clone(),
+            dst.clone(),
+            spec.flatten,
+            stop.clone(),
+        );
+        let mut copy = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            crate::images::qemu_img::stoppable(&s, || mgr.move_volume(&src, &to, flatten))
+        });
+        // While it copies, a cancel stops the copy (D26).
+        let result = loop {
+            tokio::select! {
+                r = &mut copy => break r,
+                _ = tokio::time::sleep(CANCEL_LOOK) => {
+                    let asked = self
+                        .images
+                        .get_disk(&disk.id)
+                        .ok()
+                        .and_then(|d| d.moving)
+                        .is_some_and(|m| m.cancel_asked && m.same_move(&spec));
+                    if asked && !stop.asked() {
+                        tracing::info!(disk = %d.name, "the move was cancelled: stopping its copy");
+                        stop.ask();
+                    }
+                }
+            }
+        }
+        .map_err(|e| ImageError::Io(e.to_string()))?;
+        // The mover's write and the leader's of a cancel (on this member,
+        // a standalone host's or the leader's own move) don't cross.
+        let _vms = self.vms.read().await;
+        let latest = self.images.get_disk(&disk.id)?;
+        match after_copy(&latest, &spec, &result) {
+            MoveNext::LookAgain | MoveNext::Copy => {
+                // Changed meanwhile; the next round sees what is asked now.
+                Ok(Some(Duration::from_secs(1)))
+            }
+            MoveNext::Cancelled => {
+                // The stopped copy's driver removed what it made; this also
+                // removes a copy a restart left before a wait.
+                if let Err(e) = self.images.discard_move_copy(&dst) {
+                    tracing::warn!(disk = %d.name, "removing the move's copy: {e}");
+                    return Ok(Some(Duration::from_secs(5)));
+                }
+                self.end_cancelled_move(latest)?;
+                Ok(None)
+            }
+            MoveNext::Moved => {
                 let mut moved = self.images.moved_record(&latest, &spec);
                 moved
                     .conditions
@@ -245,9 +368,9 @@ impl VmManager {
                 tracing::info!(disk = %d.name, from = %d.datastore, to = %spec.datastore, "disk moved");
                 Ok(None)
             }
-            Err(e @ (ImageError::NotReady(_) | ImageError::Busy(_))) => {
-                if let (ImageError::NotReady(_), DiskOrigin::Image { image_id, .. }) =
-                    (&e, &latest.origin)
+            MoveNext::Pending(e) => {
+                if let (Err(ImageError::NotReady(_)), DiskOrigin::Image { image_id, .. }) =
+                    (&result, &latest.origin)
                 {
                     self.queue.add(Key::Image(image_id.clone()));
                 }
@@ -257,14 +380,14 @@ impl VmManager {
                     "Ready",
                     Tristate::False,
                     "MovePending",
-                    e.to_string(),
+                    e,
                 );
                 if w.conditions != disk.conditions {
                     self.images.put_disk(&w)?;
                 }
                 Ok(Some(Duration::from_secs(5)))
             }
-            Err(e) => {
+            MoveNext::Failed(e) => {
                 tracing::warn!(disk = %d.name, "moving the disk: {}", e);
                 let mut w = latest;
                 // The operation that follows the move ends with it
@@ -289,6 +412,38 @@ impl VmManager {
                 Ok(None)
             }
         }
+    }
+
+    /// The mover's end of a cancelled move (spec/34-operations.md D26),
+    /// disk `d` as the store has it: `moving` cleared, and the disk's
+    /// `operation` with it, the disk where it was, with the event
+    /// `MoveCancelled`. Its operation ends `cancelled` from this write. The
+    /// caller has removed the temporary copy.
+    pub(crate) fn end_cancelled_move(&self, d: Disk) -> Result<Disk, VmManagerError> {
+        let mut w = d;
+        let to = w
+            .moving
+            .as_ref()
+            .map(|m| self.datastore_name(&m.datastore))
+            .unwrap_or_default();
+        w.end_move();
+        w.conditions
+            .retain(|c| !(c.kind == "Ready" && c.reason == "MovePending"));
+        let msg = format!(
+            "the move to datastore {to} was cancelled; it stays on datastore {}",
+            self.datastore_name(&w.datastore)
+        );
+        self.put_disk_with_event(
+            &w,
+            Some(Event::new(
+                "controller",
+                EventKind::Normal,
+                "MoveCancelled",
+                msg,
+            )),
+        )?;
+        tracing::info!(disk = %w.name, to = %to, "disk move cancelled");
+        Ok(w)
     }
 
     /// Pending → Creating → Ready, once the source image is ready.
@@ -744,5 +899,94 @@ impl VmManager {
         } else {
             Some(Duration::from_secs(10))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::images::MoveSpec;
+    use crate::images::qemu_img::DiskFormat;
+
+    fn moving(cancel_asked: bool) -> Disk {
+        let mut d = Disk::new(
+            "d1".into(),
+            "data".into(),
+            "p".into(),
+            DiskFormat::Qcow2,
+            1 << 30,
+            DiskOrigin::Blank,
+        );
+        d.operation = Some("op1".into());
+        d.moving = Some(MoveSpec {
+            datastore: "ds-nfs".into(),
+            node: None,
+            mover: "n1".into(),
+            flatten: false,
+            raw: false,
+            operation: Some("op1".into()),
+            cancel_asked,
+        });
+        d
+    }
+
+    fn spec(d: &Disk) -> MoveSpec {
+        d.moving.clone().unwrap()
+    }
+
+    /// A round after a cancel (spec/34-operations.md D26): pending, it ends
+    /// without copying; copying, the stopped copy ends it; after the
+    /// rename (the copy in place), the move finishes, whether the round
+    /// sees the cancel before it copies or after.
+    #[test]
+    fn a_round_after_a_cancel() {
+        let asked = moving(true);
+        let not_placed = || Ok(false);
+        let placed = || Ok(true);
+        // No cancel: copy, whatever is there.
+        assert_eq!(
+            before_copy(&spec(&moving(false)), not_placed),
+            MoveNext::Copy
+        );
+        // Pending (or the copy left part way by a restart): ended here.
+        assert_eq!(before_copy(&spec(&asked), not_placed), MoveNext::Cancelled);
+        // Renamed into place before the cancel was seen: finished.
+        assert_eq!(before_copy(&spec(&asked), placed), MoveNext::Copy);
+        // Where the copy is can't be told: not ended on a guess.
+        assert_eq!(
+            before_copy(&spec(&asked), || Err(ImageError::Io("down".into()))),
+            MoveNext::LookAgain
+        );
+
+        // Copying when the cancel came (the round began without it): the
+        // stopped copy ends the move cancelled, not failed.
+        let began = spec(&moving(false));
+        let stopped = Err(ImageError::Stopped("qemu-img was stopped".into()));
+        assert_eq!(after_copy(&asked, &began, &stopped), MoveNext::Cancelled);
+        // Waiting for its image, then cancelled: cancelled too.
+        let pending = Err(ImageError::NotReady("not there yet".into()));
+        assert_eq!(after_copy(&asked, &began, &pending), MoveNext::Cancelled);
+        // The copy renamed into place: the point of no return.
+        assert_eq!(after_copy(&asked, &began, &Ok(())), MoveNext::Moved);
+
+        // Without a cancel, as before.
+        let not_asked = moving(false);
+        assert_eq!(after_copy(&not_asked, &began, &Ok(())), MoveNext::Moved);
+        assert_eq!(
+            after_copy(&not_asked, &began, &pending),
+            MoveNext::Pending("not there yet".into())
+        );
+        assert!(matches!(
+            after_copy(&not_asked, &began, &Err(ImageError::Io("disk full".into()))),
+            MoveNext::Failed(m) if m == "disk full"
+        ));
+        // The move gone or another one meanwhile: look again.
+        let mut other = moving(true);
+        other.moving.as_mut().unwrap().datastore = "ds-other".into();
+        assert_eq!(after_copy(&other, &began, &stopped), MoveNext::LookAgain);
+        let mut ended = asked.clone();
+        ended.end_move();
+        assert_eq!(after_copy(&ended, &began, &Ok(())), MoveNext::LookAgain);
+        assert!(ended.operation.is_none());
     }
 }

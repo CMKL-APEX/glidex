@@ -260,6 +260,15 @@ impl StorageDriver for LvmDriver {
         )
     }
 
+    fn discard_copy(&self, disk: &Disk) -> Result<(), ImageError> {
+        // The temporary volume `build` makes the copy under.
+        let tmp = format!("{}.new", volume_name(disk));
+        if self.volumes()?.iter().any(|v| v.name == tmp) {
+            self.delete(&tmp)?;
+        }
+        Ok(())
+    }
+
     fn delete_volume(&self, disk: &Disk) -> Result<(), ImageError> {
         self.delete(&volume_name(disk))
     }

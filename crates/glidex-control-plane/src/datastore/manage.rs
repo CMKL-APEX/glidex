@@ -750,6 +750,41 @@ impl VmManager {
         })
     }
 
+    /// Asks disk `id`'s move, the one operation `operation` follows, to stop
+    /// (spec/34-operations.md D26): the leader sets `moving.cancel_asked`,
+    /// which its mover acts on at its next round, and which no node may
+    /// write (`cluster::sync`'s check lets a mover only keep `moving` as it
+    /// is, or clear it). Idempotent: `false` when there is nothing to ask,
+    /// the disk gone, its move ended or another's, or asked already. An
+    /// operation is made only for a mover of feature level 5 (D30), which
+    /// keeps the field when it writes the disk.
+    pub async fn cancel_move_of(&self, id: &str, operation: &str) -> Result<bool, VmManagerError> {
+        if !self.database().can_write() {
+            return Err(crate::state::invalid(
+                "only the cluster's leader cancels a disk move",
+            ));
+        }
+        // Under the lock the mover's own writes take on this member.
+        let _vms = self.vms.write().await;
+        let mut d = match self.images.get_disk(id) {
+            Ok(d) => d,
+            Err(crate::images::ImageError::NotFound(_)) => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let Some(m) = d
+            .moving
+            .as_mut()
+            .filter(|m| m.operation.as_deref() == Some(operation) && !m.cancel_asked)
+        else {
+            return Ok(false);
+        };
+        m.cancel_asked = true;
+        self.images.put_disk(&d)?;
+        self.queue
+            .add(crate::controller::queue::Key::Disk(d.id.clone()));
+        Ok(true)
+    }
+
     /// A start of a move of disk `id` that writes `moving` as `spec` says
     /// (its mover, destination and operation as [`VmManager::move_disk`]
     /// writes them), and answers a repeated start as it does, but without
@@ -935,6 +970,7 @@ impl VmManager {
             flatten: flatten || raw || src_block,
             raw,
             operation: None,
+            cancel_asked: false,
         };
         // Under the lock, so a second start sees this one's write.
         let r = self.record_move_start(disk, spec, work, actor);

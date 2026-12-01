@@ -668,6 +668,19 @@ impl ImageManager {
         d
     }
 
+    /// Whether the copy of a move to `dst` (the disk's moved record) is in
+    /// place: renamed into its volume on the destination, the move's point
+    /// of no return (spec/34-operations.md D26).
+    pub fn move_copy_in_place(&self, dst: &Disk) -> Result<bool, ImageError> {
+        self.driver(dst)?.exists(dst)
+    }
+
+    /// Removes what a copy of a move to `dst` left behind, never the volume
+    /// (a cancelled move, spec/34-operations.md D26).
+    pub fn discard_move_copy(&self, dst: &Disk) -> Result<(), ImageError> {
+        self.driver(dst)?.discard_copy(dst)
+    }
+
     /// Copy `src`'s volume to where `dst` (its moved record) says, holding
     /// both volumes' locks: a linked disk rebased onto the destination's
     /// copy of its image, or flattened. A copy already in place (a crash
