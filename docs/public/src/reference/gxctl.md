@@ -153,7 +153,7 @@ Private key files are refused before anything is sent. See
 | `disk create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D]` | Create a blank disk or one from an image. `--full`: a full copy instead of a linked clone; `--raw`: raw format (on an LVM-thin datastore disks are always raw, linked ones too); `--no-extend`: don't grow the root partition; `--datastore`: where it lives (default: the default datastore) |
 | `disk resize <disk> <GiB> [--no-extend]` | Grow or shrink |
 | `disk extend-root <disk> [--on-boot]` | Grow the root partition now (offline) or at next boot |
-| `disk move <disk> --datastore D [--node N] [--flatten]` | Copy a disk no running VM uses to another datastore, waiting up to 5 minutes. `--node`: for a node-local destination, the node that has the disk; `--flatten`: a linked disk becomes a full copy |
+| `disk move <disk> --datastore D [--node N] [--flatten]` | Copy a disk no running VM uses to another datastore, waiting up to 5 minutes. `--node`: for a node-local destination, the node that has the disk; `--flatten`: a linked disk becomes a full copy. Still moving after that: prints its [operation](#long-operations), to follow with `op watch <id>` |
 | `disk rm <disk>` | Delete after confirmation |
 | `datastore list`, `datastores`, `datastore ls` | Datastores, how many nodes reach each, and free space: `NAME`, `DEFAULT` (`*`), `NODES OK` (such as `2/3`), `FREE` (the most on one node), `DISKS`, `PATH` (empty for LVM-thin) |
 | `datastore show <datastore>`, `get` | Id, paths (for LVM-thin, the volume group and thin pool, and each node's own volume group), nodes, overcommit, disks, and each node's view: free space, why it can't reach it, mount or thin pool warnings and, for LVM-thin, the image volumes it keeps (`image volumes:`, by image id) |
@@ -384,7 +384,11 @@ the operations whose target you can read. A live migration is one, of
 kind `migrate` on target `vm:<id>`: its id is the VM's `operation` while
 it runs, `op watch` shows its phase and the memory sent, and `op cancel`
 cancels it as `migrate <vm> --cancel` does (after the guest has moved it
-finishes, and the operation ends done).
+finishes, and the operation ends done). A disk move is one too, of kind
+`move-disk` on target `disk:<id>`: its id is the disk's `operation` while
+it moves, and `op watch` shows whether it copies or waits for its image.
+It can't be cancelled yet (`op cancel` is refused, `409 conflict`): it
+runs to its end.
 
 | Command | Effect |
 |---|---|

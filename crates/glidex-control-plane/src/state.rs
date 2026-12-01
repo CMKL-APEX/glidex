@@ -87,6 +87,18 @@ pub enum VmManagerError {
     },
     /// A cancel for a VM with no migration in progress.
     NotMigrating(String),
+    /// The disk is moving to another datastore (spec/24-storage.md §8.3):
+    /// what can't act on it while it moves (attach, launch, resize,
+    /// extend-root, extract-kernel, another move, delete) is refused.
+    /// `operation`: the `move-disk` operation that follows the move, if it
+    /// has one (spec/34-operations.md D7, D25), which the API answers as
+    /// `details.operation`, with `409 conflict`. Made with
+    /// [`VmManager::disk_moving`].
+    DiskMoving {
+        disk: String,
+        datastore: String,
+        operation: Option<String>,
+    },
 }
 
 pub(crate) fn router_err(e: crate::router::RouterError) -> VmManagerError {
@@ -166,6 +178,22 @@ impl std::fmt::Display for VmManagerError {
                 operation: None,
             } => write!(f, "VM {vm} is migrating; cancel the migration first"),
             VmManagerError::NotMigrating(name) => write!(f, "VM {name} isn't migrating"),
+            VmManagerError::DiskMoving {
+                disk,
+                datastore,
+                operation: Some(op),
+            } => write!(
+                f,
+                "disk {disk} is moving to datastore {datastore} (operation {op}); wait for the move to end"
+            ),
+            VmManagerError::DiskMoving {
+                disk,
+                datastore,
+                operation: None,
+            } => write!(
+                f,
+                "disk {disk} is moving to datastore {datastore}; wait for the move to end"
+            ),
             VmManagerError::PreconditionFailed { expected, actual } => {
                 write!(f, "resource version is {}, not {}", actual, expected)
             }
@@ -3482,12 +3510,8 @@ impl VmManager {
             if let Some(op) = self.images.busy_op(&d.id) {
                 return Err(ImageError::Busy(format!("disk {} is busy ({})", d.name, op)).into());
             }
-            if let Some(m) = &d.moving {
-                return Err(ImageError::NotReady(format!(
-                    "disk {} is moving to datastore {}",
-                    d.name, m.datastore
-                ))
-                .into());
+            if d.moving.is_some() {
+                return Err(self.disk_moving(&d));
             }
             let b = self
                 .images
@@ -3855,10 +3879,7 @@ impl VmManager {
                     }
                     ids.push(d.id.clone());
                     if d.moving.is_some() {
-                        return Err(invalid(format!(
-                            "disk {} is moving to another datastore",
-                            d.name
-                        )));
+                        return Err(self.disk_moving(&d));
                     }
                     // A disk is a local file: it goes where its VM is (D6).
                     let vm_node = cur.status.placement.as_ref().map(|p| p.node.clone());
@@ -4913,7 +4934,7 @@ impl VmManager {
             );
         }
         if current.moving.is_some() {
-            return Err(ImageError::InUse(format!("disk {} is moving", current.name)).into());
+            return Err(self.disk_moving(&current));
         }
         if !matches!(
             current.phase,
@@ -4993,7 +5014,7 @@ impl VmManager {
     ) -> Result<DiskResponse, VmManagerError> {
         let current = self.images.get_disk(key)?;
         if current.moving.is_some() {
-            return Err(ImageError::InUse(format!("disk {} is moving", current.name)).into());
+            return Err(self.disk_moving(&current));
         }
         if current.phase != images::DiskPhase::Ready || current.deletion_requested_at.is_some() {
             return Err(ImageError::NotReady(format!(
@@ -5055,6 +5076,11 @@ impl VmManager {
                 ))
                 .into());
             }
+            // Not while it moves (spec/34-operations.md O9): its move ends
+            // first, as a migrating VM's migration does; nor while the
+            // operation of a move that has just ended hasn't (it would end
+            // as if the disk had gone before the move did).
+            self.running_move(&disk, None, self.operations_supported())?;
             // A create is let finish, then the disk controller deletes the
             // disk instead of trying again (spec/24-storage.md S29).
             if let Some(op) = self.images.busy_op(&disk.id)

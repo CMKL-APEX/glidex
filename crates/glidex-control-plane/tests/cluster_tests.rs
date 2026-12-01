@@ -8676,6 +8676,14 @@ async fn a_node_local_disk_moves_to_a_shared_datastore_and_its_vm_can_go_anywher
     assert_eq!(s, StatusCode::BAD_REQUEST, "{e}");
 
     // To the shared datastore: the agent copies it and stays its worker.
+    // The agent reports the release before (feature level 4): the move runs
+    // as before, without an operation (spec/34-operations.md D30), though
+    // the cluster has operations.
+    wait_for("operations on", || async {
+        server.manager.operations_supported()
+    })
+    .await;
+    set_node_feature_level(&server, &agent_id, 4).await;
     let (s, v) = call(
         &server,
         "POST",
@@ -8685,6 +8693,8 @@ async fn a_node_local_disk_moves_to_a_shared_datastore_and_its_vm_can_go_anywher
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["operation"].is_null(), "{v}");
+    assert!(v["disk"]["operation"].is_null(), "{v}");
     wait_for("the move to finish", || async {
         server
             .manager
@@ -8695,11 +8705,89 @@ async fn a_node_local_disk_moves_to_a_shared_datastore_and_its_vm_can_go_anywher
     .await;
     let d = server.manager.images().get_disk(&disk_id).unwrap();
     assert_eq!(d.worker.as_deref(), Some(agent_id.as_str()), "{d:?}");
+    assert!(d.operation.is_none(), "{d:?}");
     assert!(
         agent.manager.images().disk_path(&d).starts_with(&nfs),
         "{d:?}"
     );
     wait_for("the agent's old file removed", || async { !old.exists() }).await;
+    assert!(
+        server
+            .manager
+            .operations()
+            .list()
+            .unwrap()
+            .iter()
+            .all(|o| o.spec.target != format!("disk:{disk_id}")),
+        "no operation below the mover's level"
+    );
+
+    // At level 5, back to the agent's own datastore and to the shared one
+    // again: each move is an operation, named on the disk while it runs,
+    // that ends done when the agent has moved it, audited once
+    // (spec/34-operations.md D24, D25).
+    set_node_feature_level(
+        &server,
+        &agent_id,
+        glidex_control_plane::node::FEATURE_LEVEL,
+    )
+    .await;
+    for (to, name) in [("local", "local"), ("nfs-mv", "nfs-mv")] {
+        let (s, v) = call(
+            &server,
+            "POST",
+            "/disks/al/move",
+            Some(json!({ "datastore": to })),
+            &[],
+        )
+        .await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+        let op = v["operation"]["id"]
+            .as_str()
+            .expect("an operation")
+            .to_string();
+        assert_eq!(v["operation"]["kind"], "move-disk", "{v}");
+        assert_eq!(v["operation"]["target"], format!("disk:{disk_id}"), "{v}");
+        let ended = || {
+            let server = &server;
+            let op = op.clone();
+            async move { !operation(server, &op).running() }
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while !ended().await {
+            if tokio::time::Instant::now() > deadline {
+                panic!(
+                    "the move's operation didn't end: {:?}; disk {:?}",
+                    operation(&server, &op),
+                    server.manager.images().get_disk(&disk_id)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let o = operation(&server, &op);
+        assert_eq!(
+            o.status.state,
+            glidex_control_plane::operations::State::Done,
+            "{o:?}"
+        );
+        assert_eq!(o.status.message, format!("moved to datastore {name}"));
+        let (s, g) = call(&server, "GET", &format!("/operations/{op}"), None, &[]).await;
+        assert_eq!(s, StatusCode::OK, "{g}");
+        assert_eq!(g["operation"]["state"], "OPERATION_STATE_DONE", "{g}");
+        let d = server.manager.images().get_disk(&disk_id).unwrap();
+        assert!(d.moving.is_none() && d.operation.is_none(), "{d:?}");
+        let (_, dv) = call(&server, "GET", "/disks/al", None, &[]).await;
+        assert!(dv["disk"]["operation"].is_null(), "{dv}");
+        wait_for("the end audited", || async {
+            !op_ends(&server, &op).is_empty()
+        })
+        .await;
+        let ends = op_ends(&server, &op);
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        assert_eq!(ends[0]["action"], "moveDisk", "{ends:?}");
+    }
+    let d = server.manager.images().get_disk(&disk_id).unwrap();
+    assert_eq!(d.worker.as_deref(), Some(agent_id.as_str()), "{d:?}");
 
     // Now its VM goes to the server.
     let (s, v) = call(

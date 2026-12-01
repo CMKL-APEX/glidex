@@ -756,11 +756,15 @@ over the cluster port.
 - **Refused also:** a disk being deleted, already moving, not `Ready`,
   or in use by a running VM; the datastore it is on already; a VM whose
   node wouldn't reach the disk where it goes; a destination without
-  overcommit that lacks the space on the mover.
+  overcommit that lacks the space on the mover. A move to the datastore
+  the disk already moves to answers the move in progress and its
+  operation (34-operations.md D25).
 - **The record:** `Disk.moving = {datastore, node, mover, flatten}`
   instead of a `Moving` phase; the API shows it as `moving_to`. The
-  disk stays `Ready`. Attach, resize, extend-root and boot refuse a
-  moving disk. A shared source's `worker` becomes the mover, and the
+  disk stays `Ready`. Attach, resize, extend-root, extract-kernel,
+  another move and boot refuse a moving disk, and so does a delete
+  (34-operations.md O9; it was allowed, and cleared the move), each with
+  `409 conflict` and the move's operation in `details.operation`. A shared source's `worker` becomes the mover, and the
   leader doesn't pick another worker while it moves.
 - **The copy** (`StorageDriver::copy_in`, `images::disk::move_volume`):
   - under both volume locks (S16);
@@ -780,7 +784,17 @@ over the cluster port.
   and leaves the disk where it was.
 - **Node sync:** the mover writes the record as status
   (`check_move_write`): only to the exact `moving` spec, with no other
-  change.
+  change. A record without `datastore` is on `local` (fixed with
+  34-operations.md OP3 task 1: a move back to `local` in a cluster was
+  refused).
+- **As a long operation** (34-operations.md D24, D25, D30): with
+  operations on and a mover of feature level 5, the start writes a
+  `move-disk` operation with `moving`, named in `moving.operation` and
+  the disk's `operation`, in one write. The operation only follows the
+  disk: done when `moving` clears with the disk on the destination,
+  failed otherwise (the `MoveFailed` event's message). The mover clears
+  the disk's `operation` with `moving`. A mover of a lower level moves
+  without one.
 - **API:** `POST /disks/{id}/move {datastore, node?, flatten?,
   wait_secs?}` (`moveDisk`, in `disk.write`; the caller also needs
   `useDatastore` on the destination). gxctl `disk move NAME

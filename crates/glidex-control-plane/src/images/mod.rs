@@ -510,6 +510,12 @@ pub struct Disk {
     /// (spec/24-storage.md §8.3); its `mover` makes the copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<MoveSpec>,
+    /// The running long operation on the disk, a move's
+    /// (spec/34-operations.md D7, D24): written with `moving` by the start,
+    /// cleared with it by the mover. Only with a mover of feature level 5
+    /// (D30), which keeps it when it writes the disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
 }
 
 /// `POST /disks/{id}/move` (spec/24-storage.md §8.3).
@@ -530,6 +536,10 @@ pub struct MoveSpec {
     /// 24-storage.md §11.1). Moves to or from one are always flattened.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raw: bool,
+    /// The `move-disk` operation that follows this move
+    /// (spec/34-operations.md D24); none below feature level 5 (D30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
 }
 
 fn local_datastore() -> String {
@@ -572,7 +582,27 @@ impl Disk {
             datastore: local_datastore(),
             worker: None,
             moving: None,
+            operation: None,
         }
+    }
+
+    /// Ends its move, done or not: clears `moving`, and the disk's
+    /// `operation` when that names the move's (spec/34-operations.md D24).
+    pub fn end_move(&mut self) {
+        if let Some(m) = self.moving.take()
+            && m.operation.is_some()
+            && self.operation == m.operation
+        {
+            self.operation = None;
+        }
+    }
+
+    /// The operation that follows its move in progress, if it has one.
+    pub fn move_operation(&self) -> Option<&str> {
+        self.moving
+            .as_ref()
+            .and_then(|m| m.operation.as_deref())
+            .or(self.operation.as_deref().filter(|_| self.moving.is_some()))
     }
 
     /// Bind it to the node of its VM: a shared disk's worker follows the
@@ -850,6 +880,9 @@ pub struct DiskResponse {
     pub worker: Option<String>,
     pub worker_name: Option<String>,
     pub moving_to: Option<String>,
+    /// The running long operation on it, a move's (spec/34-operations.md
+    /// D7, D24).
+    pub operation: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1854,6 +1887,10 @@ impl ImageManager {
                 })
                 .map(|n| n.spec.name),
             moving_to: d.moving.as_ref().map(|m| m.datastore.clone()),
+            operation: d
+                .operation
+                .clone()
+                .or_else(|| d.move_operation().map(str::to_string)),
         }
     }
 

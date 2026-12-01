@@ -656,10 +656,24 @@ impl VmReply {
 
 /// The error a failed reconcile reports when the caller waited for it
 /// (D20): what the call would have returned synchronously.
-fn failed_reconcile(vm: &Vm) -> ServiceError {
+fn failed_reconcile(call: &Call, vm: &Vm) -> ServiceError {
     let (status, axum::Json(e)) = crate::api::errors::failed_reconcile_response(vm);
     let mut s = ServiceError::new(status, e.error, e.message);
     s.details = e.details;
+    // A disk that moves: the operation that follows its move
+    // (spec/34-operations.md D25), as the refusals of the API name it.
+    if s.details["reason"] == "DiskMoving" {
+        let c = vm.config();
+        let op = c
+            .root_disk
+            .iter()
+            .chain(c.data_disks.iter())
+            .filter_map(|id| call.manager().images.get_disk(id).ok())
+            .find_map(|d| d.move_operation().map(str::to_string));
+        if let (Some(op), Some(o)) = (op, s.details.as_object_mut()) {
+            o.insert("operation".into(), serde_json::json!(op));
+        }
+    }
     s
 }
 
@@ -685,7 +699,7 @@ async fn respond(
             .await
         {
             Waited::Decided(v) if v.is_converged() => VmReply::Settled(with(&v)),
-            Waited::Decided(v) => return Err(failed_reconcile(&v)),
+            Waited::Decided(v) => return Err(failed_reconcile(call, &v)),
             Waited::Gone | Waited::TimedOut(None) => VmReply::Gone,
             Waited::TimedOut(Some(v)) => VmReply::Pending(with(&v)),
         },

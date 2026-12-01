@@ -656,7 +656,7 @@ impl ImageManager {
         d.datastore = spec.datastore.clone();
         d.node = spec.node.clone();
         d.worker = spec.node.is_none().then(|| spec.mover.clone());
-        d.moving = None;
+        d.end_move();
         if spec.flatten
             && let DiskOrigin::Image { mode, .. } = &mut d.origin
         {

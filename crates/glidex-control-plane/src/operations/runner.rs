@@ -65,6 +65,14 @@ pub enum Seen {
     /// and the name of the node its messages name (the migration's target,
     /// else where the VM runs), when the node is known.
     Vm(Option<Box<Vm>>, Option<String>),
+    /// A `move-disk` operation's disk as the store has it (`None`:
+    /// deleted), the message of its last `MoveFailed` event since the
+    /// operation started, and the names its messages use (D24).
+    Disk(
+        Option<Box<crate::images::Disk>>,
+        Option<String>,
+        super::move_disk::Names,
+    ),
 }
 
 /// What a step asks the runner to do outside the store, before it steps
@@ -117,8 +125,10 @@ pub fn advance(ops: &Operations, id: &str, now: u64) -> Result<Next, super::Erro
             (OnCancel::Follow, Some(act)) if op.status.cursor != STOP_ASKED => {
                 return Ok(Next::Act(act));
             }
-            (OnCancel::Follow, Some(_)) => {}
-            _ => {
+            // A kind that follows work whose stop is asked elsewhere (a
+            // disk move's, by the leader's write, D26) follows it on.
+            (OnCancel::Follow, _) => {}
+            (OnCancel::Undo, _) => {
                 let m = format!("cancelled; {}", undo(&op));
                 return finish(ops, id, State::Cancelled, m, now);
             }
@@ -216,6 +226,20 @@ fn look(ops: &Operations, op: &Op) -> Result<Seen, super::Error> {
             let name = node.and_then(|n| ops.node_name(&n));
             Seen::Vm(vm.map(Box::new), name)
         }
+        Work::MoveDisk {
+            disk, datastore, ..
+        } => {
+            let (d, failed) = ops.disk_and_failure(disk, op.meta.created_ms)?;
+            let names = super::move_disk::Names {
+                destination: ops.datastore_name(datastore),
+                current: d.as_ref().and_then(|d| ops.datastore_name(&d.datastore)),
+                mover: d
+                    .as_ref()
+                    .and_then(|d| d.moving.as_ref())
+                    .and_then(|m| ops.node_name(&m.mover)),
+            };
+            Seen::Disk(d.map(Box::new), failed, names)
+        }
         _ => Seen::Nothing,
     })
 }
@@ -245,8 +269,16 @@ fn finish(
         ended = o.finish(state, message, now);
         // The phase it ended in, for a kind whose last phase its step
         // can't see (a migration's record is cleared by its commit).
-        if ended && matches!(o.spec.work, Work::Migrate { .. }) {
-            o.status.phase = super::migrate::end_phase(state).to_string();
+        if ended {
+            match o.spec.work {
+                Work::Migrate { .. } => {
+                    o.status.phase = super::migrate::end_phase(state).to_string()
+                }
+                Work::MoveDisk { .. } => {
+                    o.status.phase = super::move_disk::end_phase(state).to_string()
+                }
+                _ => {}
+            }
         }
     })?;
     Ok(match o {
@@ -268,7 +300,13 @@ fn step(op: &Op, seen: &Seen, now: u64) -> Step {
         Work::None => Step::Fail("no such kind".into()),
         Work::Migrate { .. } => match seen {
             Seen::Vm(vm, node) => super::migrate::step(op, vm.as_deref(), node.as_deref(), now),
-            Seen::Nothing => Step::Fail("the VM wasn't read".into()),
+            _ => Step::Fail("the VM wasn't read".into()),
+        },
+        Work::MoveDisk { .. } => match seen {
+            Seen::Disk(d, failed, names) => {
+                super::move_disk::step(op, d.as_deref(), failed.as_deref(), names, now)
+            }
+            _ => Step::Fail("the disk wasn't read".into()),
         },
         #[cfg(feature = "test-kinds")]
         Work::Sleep { ms, steps, fail } => {
@@ -301,6 +339,7 @@ fn undo(op: &Op) -> String {
     match op.spec.work {
         Work::None => "nothing to undo".into(),
         Work::Migrate { .. } => "the migration was asked to cancel".into(),
+        Work::MoveDisk { .. } => "the move runs to its end".into(),
         #[cfg(feature = "test-kinds")]
         Work::Sleep { steps, .. } => {
             format!("stopped after step {} of {steps}", op.status.done)

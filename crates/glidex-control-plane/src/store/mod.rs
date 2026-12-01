@@ -680,6 +680,36 @@ pub fn stored_vm(db: &Db, id: &str) -> Result<Option<Vm>, StoreError> {
     Ok(vm)
 }
 
+/// Disk `id` as the store has it (`None`: no such record), and the message
+/// of its last `MoveFailed` event at or after Unix ms `since_ms`, in one
+/// read: what a disk move's operation follows (spec/34-operations.md D24).
+pub fn stored_disk_and_failure(
+    db: &Db,
+    id: &str,
+    since_ms: u64,
+) -> Result<(Option<crate::images::Disk>, Option<String>), StoreError> {
+    let txn = db.begin_read()?;
+    let disk = match txn.open_table(crate::images::DISKS_TABLE) {
+        Ok(t) => t
+            .get(id)?
+            .and_then(|v| serde_json::from_slice(v.value()).ok()),
+        Err(_) => None,
+    };
+    let failed = match txn.open_table(EVENTS_TABLE) {
+        Ok(t) => t
+            .get(event_key("disk", id).as_str())?
+            .and_then(|v| serde_json::from_slice::<Vec<Event>>(v.value()).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .rev()
+            // An event's time is in seconds.
+            .find(|e| e.reason == "MoveFailed" && e.at >= since_ms / 1000)
+            .map(|e| e.message),
+        Err(_) => None,
+    };
+    Ok((disk, failed))
+}
+
 fn read_vm(tx: &Tx<'_>, id: &str) -> Result<Option<Vm>, PersistenceError> {
     let table = tx.open_table(VMS_TABLE)?;
     let vm = table

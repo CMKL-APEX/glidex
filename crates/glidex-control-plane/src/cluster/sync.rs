@@ -748,7 +748,18 @@ fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> 
     if !new["moving"].is_null() && new["moving"] != *m {
         return Err("a node may only end a move".into());
     }
-    if new["datastore"] == cur["datastore"] {
+    // The operation that follows the move (spec/34-operations.md D24) is
+    // the disk's until the move ends; the mover clears it with `moving`.
+    if new["operation"] != cur["operation"]
+        && !(new["operation"].is_null()
+            && new["moving"].is_null()
+            && cur["operation"] == m["operation"])
+    {
+        return Err("a node may only clear a move's operation as the move ends".into());
+    }
+    // A disk on `local` leaves `datastore` out (images::Disk).
+    let datastore = |v: &Value| v["datastore"].as_str().unwrap_or("local").to_string();
+    if datastore(new) == datastore(cur) {
         if new["node"] != cur["node"]
             || new["worker"] != cur["worker"]
             || new["origin"] != cur["origin"]
@@ -758,7 +769,7 @@ fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> 
         }
         return Ok(());
     }
-    if !new["moving"].is_null() || new["datastore"] != m["datastore"] || new["node"] != m["node"] {
+    if !new["moving"].is_null() || datastore(new) != datastore(m) || new["node"] != m["node"] {
         return Err("not the move that was asked for".into());
     }
     let worker = if m["node"].is_null() {
@@ -844,7 +855,15 @@ fn check_disk_status_only(cur: &Value, new: &Value, node: &str) -> Result<(), St
     let m = &cur["moving"];
     let mover = !m.is_null() && m["mover"] == node;
     if mover {
-        allowed.extend(["moving", "datastore", "node", "worker", "origin", "format"]);
+        allowed.extend([
+            "moving",
+            "datastore",
+            "node",
+            "worker",
+            "origin",
+            "format",
+            "operation",
+        ]);
     }
     same_except(cur, new, &allowed)?;
     if mover {
@@ -939,6 +958,60 @@ mod tests {
         ended["moving"] = Value::Null;
         ended["format"] = "raw".into();
         assert!(check_disk_status_only(&cur, &ended, "n1").is_err());
+        // Back to `local`, which a disk record leaves out: the move asked.
+        let shared = serde_json::json!({
+            "name": "d", "format": "qcow2", "datastore": "nfs", "worker": "n1",
+            "origin": {"kind": "blank"},
+            "moving": {"datastore": "local", "node": "n1", "mover": "n1"},
+        });
+        let mut home = shared.clone();
+        home.as_object_mut().unwrap().remove("datastore");
+        home.as_object_mut().unwrap().remove("worker");
+        home["node"] = "n1".into();
+        home["moving"] = Value::Null;
+        assert_eq!(check_disk_status_only(&shared, &home, "n1"), Ok(()));
+    }
+
+    /// A move that an operation follows (spec/34-operations.md D24, D30):
+    /// the mover keeps `moving.operation` and the disk's `operation` while
+    /// it writes the disk, and clears the disk's only as the move ends.
+    #[test]
+    fn a_mover_keeps_a_moves_operation_and_clears_it_at_the_end() {
+        let cur = serde_json::json!({
+            "name": "d", "format": "qcow2", "datastore": "local", "node": "n1",
+            "origin": {"kind": "blank"}, "operation": "op1",
+            "moving": {"datastore": "nfs", "mover": "n1", "operation": "op1"},
+        });
+        // A condition while it waits, the operation kept.
+        let mut pending = cur.clone();
+        pending["conditions"] = serde_json::json!([{"kind": "Ready", "reason": "MovePending"}]);
+        assert_eq!(check_disk_status_only(&cur, &pending, "n1"), Ok(()));
+        // Done, or failed: both go together.
+        let mut done = cur.clone();
+        done["datastore"] = "nfs".into();
+        done["node"] = Value::Null;
+        done["worker"] = "n1".into();
+        done["moving"] = Value::Null;
+        done["operation"] = Value::Null;
+        assert_eq!(check_disk_status_only(&cur, &done, "n1"), Ok(()));
+        let mut failed = cur.clone();
+        failed["moving"] = Value::Null;
+        failed["operation"] = Value::Null;
+        assert_eq!(check_disk_status_only(&cur, &failed, "n1"), Ok(()));
+        // A mover of the release before drops them while it waits: refused
+        // (why such a move has no operation).
+        let mut dropped = pending.clone();
+        dropped["operation"] = Value::Null;
+        dropped["moving"]["operation"] = Value::Null;
+        assert!(check_disk_status_only(&cur, &dropped, "n1").is_err());
+        let mut kept_moving = pending.clone();
+        kept_moving["operation"] = Value::Null;
+        assert!(check_disk_status_only(&cur, &kept_moving, "n1").is_err());
+        // Nor may a node name another operation, or one that isn't a mover.
+        let mut other = cur.clone();
+        other["operation"] = "op2".into();
+        assert!(check_disk_status_only(&cur, &other, "n1").is_err());
+        assert!(check_disk_status_only(&cur, &failed, "n2").is_err());
     }
 
     #[test]

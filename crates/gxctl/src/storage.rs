@@ -813,14 +813,22 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
                 ..Default::default()
             };
             match svc.move_disk(req).await.map(|r| r.into_owned()) {
-                Ok(r) if r.settled == Some(false) => {
-                    println!(
+                Ok(r) if r.settled == Some(false) => match r.operation.as_option() {
+                    // The move's operation (spec/34-operations.md D25).
+                    Some(op) => println!(
+                        "{} {} is still moving, operation {} (watch it with 'op watch {}')",
+                        "Moving:".yellow(),
+                        name,
+                        op.id,
+                        op.id
+                    ),
+                    None => println!(
                         "{} {} is still moving (watch it with 'disk show {}')",
                         "Moving:".yellow(),
                         name,
                         name
-                    );
-                }
+                    ),
+                },
                 Ok(r) => {
                     println!("{}", "Disk moved:".green());
                     print_written(r.disk.as_option(), name);

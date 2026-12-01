@@ -110,7 +110,7 @@ pub fn failed_reconcile_response(vm: &crate::models::Vm) -> (StatusCode, Json<Ap
         "NetdUnavailable" => (StatusCode::SERVICE_UNAVAILABLE, "netd_unavailable"),
         "ToolUnavailable" => (StatusCode::SERVICE_UNAVAILABLE, "tool_unavailable"),
         "CredentialError" => (StatusCode::INTERNAL_SERVER_ERROR, "credential_error"),
-        "DiskBusy" => (StatusCode::CONFLICT, "conflict"),
+        "DiskBusy" | "DiskMoving" => (StatusCode::CONFLICT, "conflict"),
         "DiskMissing" | "DiskNotReady" => (StatusCode::INTERNAL_SERVER_ERROR, "image_error"),
         _ if message.contains("is not installed") => {
             (StatusCode::SERVICE_UNAVAILABLE, "hypervisor_unavailable")
@@ -240,6 +240,15 @@ pub fn error_to_response(error: VmManagerError) -> (StatusCode, Json<ApiError>) 
             }
             (StatusCode::CONFLICT, Json(e))
         }
+        // spec/34-operations.md D25: a disk that moves, with the operation
+        // that follows its move. `conflict`, the code these refusals had.
+        VmManagerError::DiskMoving { operation, .. } => {
+            let mut e = ApiError::new("conflict", error.to_string());
+            if let Some(op) = operation {
+                e = e.with_details(serde_json::json!({ "operation": op }));
+            }
+            (StatusCode::CONFLICT, Json(e))
+        }
         VmManagerError::NotMigrating(_) => (
             StatusCode::CONFLICT,
             Json(ApiError::new("not_migrating", error.to_string())),
@@ -297,6 +306,31 @@ mod tests {
             operation: None,
         });
         assert_eq!((s, e.error.as_str()), (StatusCode::CONFLICT, "migrating"));
+        assert!(e.details.is_null(), "{:?}", e.details);
+    }
+
+    /// spec/34-operations.md D25, O9: a refusal because a disk moves is
+    /// `409 conflict`, with the operation when the move has one.
+    #[test]
+    fn disk_moving_names_the_operation_when_there_is_one() {
+        let (s, Json(e)) = error_to_response(VmManagerError::DiskMoving {
+            disk: "d1".into(),
+            datastore: "nfs".into(),
+            operation: Some("op-2".into()),
+        });
+        assert_eq!((s, e.error.as_str()), (StatusCode::CONFLICT, "conflict"));
+        assert_eq!(e.details, serde_json::json!({ "operation": "op-2" }));
+        assert!(
+            e.message.contains("datastore nfs (operation op-2)"),
+            "{}",
+            e.message
+        );
+        let (s, Json(e)) = error_to_response(VmManagerError::DiskMoving {
+            disk: "d1".into(),
+            datastore: "nfs".into(),
+            operation: None,
+        });
+        assert_eq!((s, e.error.as_str()), (StatusCode::CONFLICT, "conflict"));
         assert!(e.details.is_null(), "{:?}", e.details);
     }
 
