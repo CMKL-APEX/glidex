@@ -340,6 +340,7 @@ impl Run {
                 }
                 acted(&self.ops, id).unwrap();
             }
+            Next::Act(a) => panic!("seed {}: not a migration's: {a:?}", self.seed),
             Next::Ended(o) => {
                 k.ends += 1;
                 assert_eq!(

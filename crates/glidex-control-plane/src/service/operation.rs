@@ -254,21 +254,6 @@ pub fn cancel_operation(
     call.detail("operation_kind", serde_json::json!(op.spec.work.kind()));
     let (ent, es) = op.spec.work.target_entity(&op.meta.scope);
     call.require_action(action, ent, es, &[])?;
-    // A kind whose undo isn't built yet runs to its end: refused, rather
-    // than an operation that says cancelled while its work goes on.
-    if op.running() && !op.spec.work.cancellable() {
-        let mut e = err(
-            StatusCode::CONFLICT,
-            "conflict",
-            format!(
-                "operation {} ({}) can't be cancelled yet: it runs to its end",
-                op.meta.id,
-                op.spec.work.kind()
-            ),
-        );
-        e.details = serde_json::json!({ "operation": op.meta.id });
-        return Err(e);
-    }
     let op = call
         .manager()
         .operations()

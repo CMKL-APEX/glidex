@@ -837,7 +837,7 @@ Kinds:
 | Kind | Target | Started by | Progress | Cancel |
 |---|---|---|---|---|
 | `migrate` | `vm:<id>`; read with `readVm` | `POST /vms/{id}/migrate` (`migrateVm`) | `phase` is the migration's (`preparing`, `copying`, `switching`, `cancelling`); `done` of `total` is the memory sent of the VM's, in `bytes` (the VM's `migration.bytes`, capped at `total`; 0 until the copy starts), and `message` names the pass | Takes `migrateVm`. Before the guest has moved, the migration is cancelled and the operation ends `…_CANCELLED` once both nodes have let go; after, the migration finishes and the operation ends `…_DONE` |
-| `move-disk` | `disk:<id>`; read with `readDisk` | `POST /disks/{id}/move` (`moveDisk`) | `phase` is `copying`, or `pending` while it waits for its image on the destination; `message` names the datastore and the node that copies. `done` and `total` stay 0 for now | Not yet: `409 conflict`, and the move runs to its end |
+| `move-disk` | `disk:<id>`; read with `readDisk` | `POST /disks/{id}/move` (`moveDisk`) | `phase` is `copying`, `pending` while it waits for its image on the destination, or `cancelling` once its cancel reached the node that copies; `message` names the datastore and the node that copies. `done` and `total` stay 0 for now | Takes `moveDisk`. Before the copy is in place on the destination, the node that copies stops it, deletes its partial copy, and the disk stays where it was: the operation ends `…_CANCELLED`. After, the move finishes and the operation ends `…_DONE` |
 
 A `migrate` operation follows the VM's `migration` and ends with it:
 `…_DONE` when the VM has moved, `…_FAILED` with the migration's reason,
@@ -853,12 +853,16 @@ and who started it.
 A `move-disk` operation follows the disk's move and ends with it:
 `…_DONE` when the disk is on the destination datastore, `…_FAILED` when
 the move failed (the message says why, as the disk's `MoveFailed` event
-does) or the disk was deleted with its VM before the move ended. It has
-no deadline of its own. While it runs, the disk names it in `operation`,
-and what the move refuses answers `409 conflict` with its id in
-`details.operation`. Its end is audited as `system:disk-move`, under
-`moveDisk`. A move whose disk is moved by a node of a release before
-feature level 5 runs without an operation, as before.
+does) or the disk was deleted with its VM before the move ended, and
+`…_CANCELLED` when it ended elsewhere after a cancel was asked (the disk
+has the event `MoveCancelled`). It has no deadline of its own. While it
+runs, the disk names it in `operation`, and what the move refuses
+answers `409 conflict` with its id in `details.operation`. Its cancel is
+audited as the user who asked, under `moveDisk`; the move's cancel it
+then asks, and its end, as `system:disk-move`, with the operation id and
+who started it. A move whose disk is moved by a node of a release before
+feature level 5 runs without an operation, as before, and can't be
+cancelled.
 
 In a cluster where some servers still run a release without long
 operations, there are none: lists are empty, and starting one is `503

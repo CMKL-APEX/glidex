@@ -66,6 +66,11 @@ pub enum ImageError {
     Busy(String),
     #[error("{0}")]
     NotReady(String),
+    /// A tool's run killed because its work was cancelled
+    /// ([`qemu_img::Stop`]: a disk move's cancel, spec/34-operations.md
+    /// D26).
+    #[error("{0}")]
+    Stopped(String),
     #[error("invalid image: {0}")]
     InvalidImage(String),
     #[error("invalid disk: {message}")]
@@ -540,6 +545,24 @@ pub struct MoveSpec {
     /// (spec/34-operations.md D24); none below feature level 5 (D30).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
+    /// The move's operation was cancelled (spec/34-operations.md D26):
+    /// written by the leader, never by a node. The mover, at its next
+    /// round, stops a copy in progress, deletes its temporary copy and
+    /// clears `moving`, the disk where it was; unless the copy is in place
+    /// on the destination already, and the move finishes. Only on a move
+    /// with an operation, whose mover has feature level 5 (D30).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
+}
+
+impl MoveSpec {
+    /// Whether `other` is the same move, cancelled or not.
+    pub fn same_move(&self, other: &MoveSpec) -> bool {
+        MoveSpec {
+            cancel_asked: other.cancel_asked,
+            ..self.clone()
+        } == *other
+    }
 }
 
 fn local_datastore() -> String {

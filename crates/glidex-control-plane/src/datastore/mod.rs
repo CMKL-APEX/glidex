@@ -153,6 +153,14 @@ pub trait StorageDriver: Send + Sync + std::fmt::Debug {
         prepare: Prepare<'_>,
     ) -> Result<(), ImageError>;
 
+    /// Remove what a [`StorageDriver::copy_in`] of `disk` that didn't end
+    /// left behind (its mover restarted part way): the temporary copy, never
+    /// the volume. A move's cancel (spec/34-operations.md D26). Nothing
+    /// left is not an error.
+    fn discard_copy(&self, _disk: &Disk) -> Result<(), ImageError> {
+        Ok(())
+    }
+
     /// Remove `disk`'s volume; one already gone is not an error.
     fn delete_volume(&self, disk: &Disk) -> Result<(), ImageError>;
 

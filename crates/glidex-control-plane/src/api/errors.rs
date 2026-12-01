@@ -79,6 +79,7 @@ fn image_error_response(e: &ImageError) -> (StatusCode, Json<ApiError>) {
         ImageError::AlreadyExists(_)
         | ImageError::InUse(_)
         | ImageError::Busy(_)
+        | ImageError::Stopped(_)
         | ImageError::NotReady(_) => (StatusCode::CONFLICT, "conflict"),
         ImageError::InvalidImage(_) => (StatusCode::BAD_REQUEST, "invalid_image"),
         ImageError::InvalidDisk { .. } => (StatusCode::BAD_REQUEST, "invalid_disk"),

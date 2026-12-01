@@ -457,9 +457,12 @@ While a disk moves, the **Disks** page shows it *· moving*, with
 **Resize** and **Move** disabled. Resizing it, extending its root,
 adding it to a VM's data disks, moving it elsewhere and deleting it are
 refused (`409 conflict`, naming the move's operation in
-`details.operation`): wait for the move to end. A move can't be
-cancelled yet. A VM using it waits to start (condition `DisksReady`
-`False`, reason `DiskMoving`) until the move is done.
+`details.operation`): wait for the move to end, or cancel it with
+`gxctl op cancel <operation>`. A cancelled move stops its copy, deletes
+the partial copy, and leaves the disk where it was (event
+`MoveCancelled`), unless the copy is already in place on the destination:
+then the move finishes. A VM using it waits to start (condition
+`DisksReady` `False`, reason `DiskMoving`) until the move is done.
 
 Moving needs the `editor` role in the disk's project, and the right to
 use the destination datastore. It is refused:

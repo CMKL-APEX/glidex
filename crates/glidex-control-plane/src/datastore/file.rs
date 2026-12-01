@@ -146,6 +146,12 @@ impl StorageDriver for FileDriver {
         std::fs::rename(tmp.keep(), self.path(disk)).map_err(|e| ImageError::Io(e.to_string()))
     }
 
+    fn discard_copy(&self, disk: &Disk) -> Result<(), ImageError> {
+        // Making the temporary file's guard removes what is there.
+        drop(self.temp(disk, "move"));
+        Ok(())
+    }
+
     fn delete_volume(&self, disk: &Disk) -> Result<(), ImageError> {
         let path = self.path(disk);
         match std::fs::remove_file(&path) {
@@ -270,6 +276,105 @@ mod tests {
         drv.delete_volume(&d).unwrap();
         drv.delete_volume(&d).unwrap();
         assert!(names(tmp.path()).is_empty());
+    }
+
+    /// A move's copy stopped part way (spec/34-operations.md D26): the
+    /// running `cp` is killed, and its temporary copy removed; with the stop
+    /// asked, no tool starts; without one, a copy is made as ever. A copy a
+    /// restarted mover left behind is removed by `discard_copy`, the volume
+    /// kept. The slow copy is a real `cp` reading a FIFO that a writer
+    /// keeps open.
+    #[test]
+    fn a_stopped_copy_is_killed_and_leaves_nothing_behind() {
+        use std::io::Write as _;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        if qemu_img::CP.require().is_err() {
+            return;
+        }
+        let src = tempfile::TempDir::new().unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fifo = src.path().join("src.raw");
+        if !std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            eprintln!("skipping: no mkfifo");
+            return;
+        }
+        // 1 MiB, then a byte now and then, until the reader is gone.
+        let f = fifo.clone();
+        let writer = std::thread::spawn(move || {
+            let mut w = std::fs::OpenOptions::new().write(true).open(&f).unwrap();
+            let _ = w.write_all(&[7u8; 1 << 20]);
+            for _ in 0..600 {
+                std::thread::sleep(Duration::from_millis(50));
+                if w.write_all(&[7u8]).is_err() {
+                    return true;
+                }
+            }
+            false
+        });
+        let drv = Arc::new(FileDriver::new(tmp.path().to_path_buf()));
+        let d = disk("d1", DiskFormat::Raw);
+        let stop = qemu_img::Stop::default();
+        let copy = {
+            let (drv, d, s, fifo) = (drv.clone(), d.clone(), stop.clone(), fifo.clone());
+            std::thread::spawn(move || {
+                qemu_img::stoppable(&s, || {
+                    drv.copy_in(&d, &fifo, DiskFormat::Raw, false, &mut |_| Ok(()))
+                })
+            })
+        };
+        let part = tmp.path().join(".d1.move.raw");
+        let t = Instant::now();
+        while std::fs::metadata(&part).map_or(0, |m| m.len()) < 1 << 20 {
+            assert!(t.elapsed() < Duration::from_secs(20), "cp never copied");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.ask();
+        let t = Instant::now();
+        let r = copy.join().unwrap();
+        assert!(matches!(r, Err(ImageError::Stopped(_))), "{r:?}");
+        assert!(t.elapsed() < Duration::from_secs(5), "killed at once");
+        assert!(names(tmp.path()).is_empty(), "{:?}", names(tmp.path()));
+        assert!(writer.join().unwrap(), "the reader was gone");
+
+        // Asked before: nothing starts.
+        let file = src.path().join("plain.raw");
+        std::fs::write(&file, [1u8; 4096]).unwrap();
+        let r = qemu_img::stoppable(&stop, || {
+            drv.copy_in(&d, &file, DiskFormat::Raw, false, &mut |_| Ok(()))
+        });
+        assert!(matches!(r, Err(ImageError::Stopped(_))), "{r:?}");
+        assert!(names(tmp.path()).is_empty());
+        // Not asked: copied, with the output of its tools as before.
+        let go = qemu_img::Stop::default();
+        qemu_img::stoppable(&go, || {
+            drv.copy_in(&d, &file, DiskFormat::Raw, false, &mut |_| Ok(()))
+        })
+        .unwrap();
+        assert_eq!(names(tmp.path()), vec!["d1.raw".to_string()]);
+        let failed = qemu_img::stoppable(&go, || {
+            drv.copy_in(
+                &disk("d2", DiskFormat::Raw),
+                &src.path().join("missing"),
+                DiskFormat::Raw,
+                false,
+                &mut |_| Ok(()),
+            )
+        });
+        assert!(
+            matches!(&failed, Err(ImageError::Tool { stderr, .. }) if stderr.contains("missing")),
+            "{failed:?}"
+        );
+
+        // A copy a restarted mover left: removed, the volume kept.
+        std::fs::write(tmp.path().join(".d1.move.raw"), [1u8; 10]).unwrap();
+        drv.discard_copy(&d).unwrap();
+        drv.discard_copy(&d).unwrap();
+        assert_eq!(names(tmp.path()), vec!["d1.raw".to_string()]);
     }
 
     /// A shared volume's lock is taken once; a node-local one has none (S16).

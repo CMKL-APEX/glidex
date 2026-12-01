@@ -824,6 +824,9 @@ record disk.moving = {datastore, node, mover, flatten}; the disk stays Ready
     operations on and the mover at feature level 5: in the same write, a
     move-disk operation, named in moving.operation and disk.operation
 mover:
+    cancel asked (moving.cancel_asked) before the round copies:
+        copy in place on the destination? finish as below (no return)
+        else remove the temporary copy; cancelled (below)
     take source and destination volume locks
     destination already there? done (resume after a crash)
     copy to a temp: qemu-img convert when flattening, else a sparse copy
@@ -835,19 +838,37 @@ one write: datastore, node, worker, origin mode; clear moving (and the
 delete the source file
 any other error: clear moving (and the disk's operation), event MoveFailed;
     the source is untouched
+cancel asked while it copies (looked for every 0.5 s): kill the tool it
+    runs (qemu-img, cp), remove the temporary copy; unless the copy came
+    back in place: clear moving (and the disk's operation), event
+    MoveCancelled; the source is untouched
 ```
+
+A cancel (`CancelOperation` on the move's operation) is asked once by
+the operations runner: the leader sets `moving.cancel_asked`
+(`datastore/manage.rs` `cancel_move_of()`), which no node may write. The
+mover's tools run under a stop (`images/qemu_img.rs` `Stop`,
+`stoppable()`) that kills the child process once asked; its round's
+decisions are `before_copy()` and `after_copy()`.
 
 In a cluster, the mover's final write is accepted only if it ends exactly
 the move that was asked for (`cluster/sync.rs` `check_move_write()`), and
-the disk's `operation` only goes with `moving`. The `move-disk`
+the disk's `operation` only goes with `moving`. While it moves, the mover
+keeps `moving` exactly as it is, so it can neither ask a cancel nor drop
+one; its ending after a cancel is a failed move's ending. The `move-disk`
 operation's step (`operations/move_disk.rs`) only reads the disk: `moving`
 cleared with the disk on the destination is done, elsewhere failed (the
-`MoveFailed` event's message), the disk gone failed. A disk isn't deleted
+`MoveFailed` event's message) or cancelled after a cancel, the disk gone
+failed (or cancelled). A disk isn't deleted
 while it moves.
 Moving a node-local disk to another node goes through a shared datastore.
 
 **Tests.**
-- `datastore/file.rs`: `a_shared_volume_is_locked_once`.
+- `datastore/file.rs`: `a_shared_volume_is_locked_once`,
+  `a_stopped_copy_is_killed_and_leaves_nothing_behind`.
+- `controller/disk.rs`: `a_round_after_a_cancel`.
+- `operations/move_disk_tests.rs`: a cancel while pending, while copying
+  and after the rename; `random_moves_against_a_model`.
 - `glidex-vm-shim`: `a_file_lock_is_held_once`, `a_locked_disk_stops_the_launch`.
 - `tests/datastore_tests.rs`: `disks_move_between_datastores`.
 - `tests/cluster_tests.rs`:

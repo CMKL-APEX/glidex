@@ -753,10 +753,9 @@ async fn the_old_cancel_route_goes_through_a_migrations_operation_as_the_one_who
 /// spec/34-operations.md D25, O9, through the router: while a disk moves
 /// with an operation, the disk names it; deleting the disk, resizing it and
 /// a move elsewhere answer `409 conflict` with `details.operation`, over
-/// REST and Connect; `CancelOperation` refuses it (a move's cancel is
-/// OP3's task 2), and it runs on, named in the audit of the refusals. The
-/// runner follows the move to its end (the test plays the mover), and the
-/// end is audited once under `moveDisk` as `system:disk-move`.
+/// REST and Connect. The runner follows the move to its end (the test
+/// plays the mover), and the end is audited once under `moveDisk` as
+/// `system:disk-move`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disk_moves_operation_is_named_by_its_refusals() {
     use glidex_control_plane::images::{Disk, DiskOrigin, MoveSpec, qemu_img::DiskFormat};
@@ -786,6 +785,7 @@ async fn a_disk_moves_operation_is_named_by_its_refusals() {
         flatten: false,
         raw: false,
         operation: None,
+        cancel_asked: false,
     };
     let (op, _) = m
         .__start_move_for_tests("dm1", spec, "api:starter")
@@ -826,18 +826,6 @@ async fn a_disk_moves_operation_is_named_by_its_refusals() {
         assert_eq!(reason.as_deref(), Some("conflict"), "{method}: {v}");
         assert_eq!(details, json!({ "operation": op }), "{method}: {v}");
     }
-    // Not cancelled yet: refused, and it runs on.
-    let s = h.session(&admin);
-    let (st, v) = h
-        .rest("POST", &format!("/operations/{op}/cancel"), &s)
-        .await;
-    assert_eq!(st, StatusCode::CONFLICT, "{v}");
-    assert_eq!(v["details"]["operation"], op.as_str(), "{v}");
-    let (st, v) = h.rest("GET", &format!("/operations/{op}"), &at).await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(v["operation"]["state"], "OPERATION_STATE_RUNNING", "{v}");
-    assert!(v["operation"]["cancel_requested_by"].is_null(), "{v}");
-
     // The mover moves it: the operation ends done, the disk names none.
     let cur = m.images().get_disk("dm1").unwrap();
     let mut moved = m.images().moved_record(&cur, cur.moving.as_ref().unwrap());
@@ -875,6 +863,142 @@ async fn a_disk_moves_operation_is_named_by_its_refusals() {
         ends[0]
     );
     assert_eq!(ends[0]["target"], "disk:dm1", "{}", ends[0]);
+    runner.abort();
+}
+
+/// spec/34-operations.md D26, through the router: `CancelOperation` on a
+/// disk move's operation takes `moveDisk` on the disk and is accepted; the
+/// runner asks the move's cancel once (the leader sets
+/// `moving.cancel_asked`), audited as its `cancel` step; the mover (played by
+/// the test) ends the move with the disk where it was; the operation ends
+/// cancelled, its end audited once as `system:disk-move` under `moveDisk`
+/// with who cancelled it; the disk stays on its datastore and names no
+/// operation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_moves_cancel_goes_through_its_operation() {
+    use glidex_control_plane::images::{Disk, DiskOrigin, MoveSpec, qemu_img::DiskFormat};
+    let h = harness();
+    let admin = h.admin("ada");
+    let at = h.token(&admin);
+    let m = h.app.manager.clone();
+    let config = serde_json::from_value(json!({
+        "vcpu_count": 1, "mem_size_mib": 256, "kernel_image_path": "/k",
+        "rootfs_path": "/r", "kernel_args": ""
+    }))
+    .unwrap();
+    let project = m.create_vm("holder".into(), config).await.unwrap().project;
+    let d = Disk::new(
+        "dm2".into(),
+        "data-cx".into(),
+        project,
+        DiskFormat::Qcow2,
+        1 << 30,
+        DiskOrigin::Blank,
+    );
+    m.images().put_disk(&d).unwrap();
+    let spec = MoveSpec {
+        datastore: "ds-b".into(),
+        node: None,
+        mover: m.local_node_id(),
+        flatten: false,
+        raw: false,
+        operation: None,
+        cancel_asked: false,
+    };
+    let (op, _) = m
+        .__start_move_for_tests("dm2", spec, "api:starter")
+        .await
+        .unwrap()
+        .operation
+        .expect("operations are on");
+    let op = op.meta.id;
+    let runner = tokio::spawn(glidex_control_plane::operations::runner::run(m.clone()));
+
+    let s = h.session(&admin);
+    let (st, v) = h
+        .rest("POST", &format!("/operations/{op}/cancel"), &s)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["operation"]["cancel_requested_by"],
+        format!("api:{admin}"),
+        "{v}"
+    );
+    // The runner asks the move's cancel of its mover.
+    let mut asked = None;
+    for _ in 0..200 {
+        let d = m.images().get_disk("dm2").unwrap();
+        if d.moving.as_ref().is_some_and(|m| m.cancel_asked) {
+            asked = Some(d);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let cur = asked.expect("the leader asks the mover to cancel");
+    let (_, v) = h.rest("GET", &format!("/operations/{op}"), &at).await;
+    assert_eq!(v["operation"]["state"], "OPERATION_STATE_RUNNING", "{v}");
+
+    // The mover stops: the move ends, the disk where it was.
+    let mut w = cur.clone();
+    w.end_move();
+    m.images().put_disk(&w).unwrap();
+    let (st, v) = h
+        .rest("GET", &format!("/operations/{op}?wait=20"), &at)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["operation"]["state"], "OPERATION_STATE_CANCELLED", "{v}");
+    assert_eq!(
+        v["operation"]["message"], "cancelled; it stays on datastore local",
+        "{v}"
+    );
+    assert_eq!(v["operation"]["phase"], "cancelled", "{v}");
+    let (_, v) = h.rest("GET", "/disks/dm2", &at).await;
+    assert!(v["disk"]["operation"].is_null(), "{v}");
+    assert!(v["disk"]["moving_to"].is_null(), "{v}");
+    assert_eq!(m.images().get_disk("dm2").unwrap().datastore, "local");
+
+    // Audited: the cancel step and the end, once each, as the runner's,
+    // under `moveDisk`, with who cancelled; the end is written after its
+    // record: waited for.
+    let steps = |h: &H, what: &str| -> Vec<Value> {
+        h.audit()
+            .into_iter()
+            .filter(|e| e["details"]["operation"] == op.as_str() && e["details"]["step"] == what)
+            .collect()
+    };
+    for _ in 0..200 {
+        if !steps(&h, "end").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for what in ["cancel", "end"] {
+        let e = steps(&h, what);
+        assert_eq!(e.len(), 1, "{what}: {e:?}");
+        let e = &e[0];
+        assert_eq!(e["principal"], json!({ "system": "disk-move" }), "{e}");
+        assert_eq!(e["action"], "moveDisk", "{e}");
+        assert_eq!(e["target"], "disk:dm2", "{e}");
+        assert_eq!(e["details"]["started_by"], "api:starter", "{e}");
+        assert_eq!(e["details"]["cancelled_by"], format!("api:{admin}"), "{e}");
+    }
+    assert_eq!(steps(&h, "end")[0]["details"]["state"], "cancelled");
+    // The request itself, as the user, under `moveDisk`.
+    let asked: Vec<Value> = h
+        .audit()
+        .into_iter()
+        .filter(|e| {
+            e["details"]["operation"] == op.as_str()
+                && e["action"] == "moveDisk"
+                && e["principal"] != json!({ "system": "disk-move" })
+        })
+        .collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        asked[0]["details"]["operation_kind"], "move-disk",
+        "{}",
+        asked[0]
+    );
     runner.abort();
 }
 
