@@ -748,7 +748,9 @@ fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> 
     if !new["moving"].is_null() && new["moving"] != *m {
         return Err("a node may only end a move".into());
     }
-    if new["datastore"] == cur["datastore"] {
+    // A disk on `local` leaves `datastore` out (images::Disk).
+    let datastore = |v: &Value| v["datastore"].as_str().unwrap_or("local").to_string();
+    if datastore(new) == datastore(cur) {
         if new["node"] != cur["node"]
             || new["worker"] != cur["worker"]
             || new["origin"] != cur["origin"]
@@ -758,7 +760,7 @@ fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> 
         }
         return Ok(());
     }
-    if !new["moving"].is_null() || new["datastore"] != m["datastore"] || new["node"] != m["node"] {
+    if !new["moving"].is_null() || datastore(new) != datastore(m) || new["node"] != m["node"] {
         return Err("not the move that was asked for".into());
     }
     let worker = if m["node"].is_null() {
@@ -939,6 +941,18 @@ mod tests {
         ended["moving"] = Value::Null;
         ended["format"] = "raw".into();
         assert!(check_disk_status_only(&cur, &ended, "n1").is_err());
+        // Back to `local`, which a disk record leaves out: the move asked.
+        let shared = serde_json::json!({
+            "name": "d", "format": "qcow2", "datastore": "nfs", "worker": "n1",
+            "origin": {"kind": "blank"},
+            "moving": {"datastore": "local", "node": "n1", "mover": "n1"},
+        });
+        let mut home = shared.clone();
+        home.as_object_mut().unwrap().remove("datastore");
+        home.as_object_mut().unwrap().remove("worker");
+        home["node"] = "n1".into();
+        home["moving"] = Value::Null;
+        assert_eq!(check_disk_status_only(&shared, &home, "n1"), Ok(()));
     }
 
     #[test]
