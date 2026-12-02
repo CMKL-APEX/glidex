@@ -19,8 +19,19 @@ type Next = Result<Option<Duration>, VmManagerError>;
 const NOT_READY_FIRST: Duration = Duration::from_secs(3);
 const NOT_READY_MAX: Duration = Duration::from_secs(60);
 
-/// How often a mover looks for a cancel of the move it copies.
+/// How often a mover looks for a cancel of the move it copies, and at its
+/// copy's progress.
 const CANCEL_LOOK: Duration = Duration::from_millis(500);
+
+/// How often, at most, a mover records its copy's progress in
+/// `moving.bytes` (spec/34-operations.md D27).
+pub(crate) const PROGRESS_EVERY: Duration = Duration::from_secs(2);
+
+/// How long a move may wait (`MovePending`: its image isn't on the
+/// destination yet, or the volume is held) before it fails
+/// (spec/34-operations.md O10), in seconds, counted from when it began to
+/// wait (the condition's `last_transition_at`).
+pub(crate) const MOVE_PENDING_LIMIT_SECS: u64 = 3600;
 
 /// What a mover's round does next with its move (spec/24-storage.md §8.3;
 /// a cancel, spec/34-operations.md D26).
@@ -80,6 +91,66 @@ pub(crate) fn after_copy(
             MoveNext::Pending(e.to_string())
         }
         Err(e) => MoveNext::Failed(e.to_string()),
+    }
+}
+
+/// The disk to write for the progress of a copy that has written `written`
+/// bytes (spec/34-operations.md D27), from the disk as it is now
+/// (`latest`) and the move the round began with: `moving.bytes` set, and
+/// `MovePending` dropped (the copy is under way). `None` when there is
+/// nothing to write: the move ended or changed, it has no operation (a
+/// mover below feature level 5 never writes it, D30), a cancel was asked
+/// (the copy stops), or it would not go forwards.
+pub(crate) fn with_progress(
+    latest: &Disk,
+    began: &crate::images::MoveSpec,
+    written: u64,
+) -> Option<Disk> {
+    let m = latest.moving.as_ref().filter(|m| m.same_move(began))?;
+    if m.operation.is_none() || m.cancel_asked || written <= m.bytes {
+        return None;
+    }
+    let mut w = latest.clone();
+    if let Some(m) = w.moving.as_mut() {
+        m.bytes = written;
+    }
+    w.conditions
+        .retain(|c| !(c.kind == "Ready" && c.reason == "MovePending"));
+    Some(w)
+}
+
+/// A move that waits, `why`, at Unix second `now` (spec/34-operations.md
+/// O10): the disk with its `MovePending` condition, whose
+/// `last_transition_at` is when it began to wait (kept while it waits on),
+/// and whether it has waited more than `limit` seconds, when it fails.
+pub(crate) fn waiting(latest: &Disk, why: String, now: u64, limit: u64) -> (Disk, bool) {
+    let mut w = latest.clone();
+    let since = latest
+        .conditions
+        .iter()
+        .find(|c| c.kind == "Ready" && c.reason == "MovePending")
+        .map(|c| c.last_transition_at);
+    set_cond(
+        &mut w.conditions,
+        "Ready",
+        Tristate::False,
+        "MovePending",
+        why,
+    );
+    if let Some(c) = w.conditions.iter_mut().find(|c| c.kind == "Ready") {
+        c.last_transition_at = since.unwrap_or(now);
+    }
+    let expired = since.is_some_and(|t| now.saturating_sub(t) > limit);
+    (w, expired)
+}
+
+/// `1 hour`, `90 minutes` or `30 seconds`: a wait in words.
+fn duration_words(secs: u64) -> String {
+    match secs {
+        3600 => "1 hour".into(),
+        s if s % 3600 == 0 => format!("{} hours", s / 3600),
+        s if s % 60 == 0 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
     }
 }
 
@@ -315,20 +386,36 @@ impl VmManager {
             let _guard = guard;
             crate::images::qemu_img::stoppable(&s, || mgr.move_volume(&src, &to, flatten))
         });
-        // While it copies, a cancel stops the copy (D26).
+        // While it copies, a cancel stops the copy (D26), and its progress
+        // is recorded (D27).
+        let mut recorded_at = tokio::time::Instant::now();
         let result = loop {
             tokio::select! {
                 r = &mut copy => break r,
                 _ = tokio::time::sleep(CANCEL_LOOK) => {
-                    let asked = self
+                    let now = self
                         .images
                         .get_disk(&disk.id)
                         .ok()
                         .and_then(|d| d.moving)
-                        .is_some_and(|m| m.cancel_asked && m.same_move(&spec));
+                        .filter(|m| m.same_move(&spec));
+                    let asked = now.as_ref().is_some_and(|m| m.cancel_asked);
                     if asked && !stop.asked() {
                         tracing::info!(disk = %d.name, "the move was cancelled: stopping its copy");
                         stop.ask();
+                    }
+                    if let Some(m) = now.filter(|m| m.operation.is_some() && !asked)
+                        && recorded_at.elapsed() >= PROGRESS_EVERY
+                    {
+                        recorded_at = tokio::time::Instant::now();
+                        if let Some(written) = self.images.move_copy_written(&dst)
+                            && written > m.bytes
+                            && let Err(e) = self.record_move_progress(&disk.id, &spec, written).await
+                        {
+                            // The leader refuses one that crossed its cancel:
+                            // the next look sees the cancel.
+                            tracing::debug!(disk = %d.name, "recording the move's progress: {e}");
+                        }
                     }
                 }
             }
@@ -374,44 +461,97 @@ impl VmManager {
                 {
                     self.queue.add(Key::Image(image_id.clone()));
                 }
-                let mut w = latest;
-                set_cond(
-                    &mut w.conditions,
-                    "Ready",
-                    Tristate::False,
-                    "MovePending",
-                    e,
-                );
-                if w.conditions != disk.conditions {
-                    self.images.put_disk(&w)?;
+                if self.move_waits(latest, e, crate::tenancy::now(), MOVE_PENDING_LIMIT_SECS)? {
+                    return Ok(None);
                 }
                 Ok(Some(Duration::from_secs(5)))
             }
             MoveNext::Failed(e) => {
                 tracing::warn!(disk = %d.name, "moving the disk: {}", e);
-                let mut w = latest;
-                // The operation that follows the move ends with it
-                // (spec/34-operations.md D24), from this write and its event.
-                w.end_move();
-                w.conditions
-                    .retain(|c| !(c.kind == "Ready" && c.reason == "MovePending"));
-                let msg = format!(
-                    "it stays on datastore {}: {}",
-                    self.datastore_name(&w.datastore),
-                    e
-                );
-                self.put_disk_with_event(
-                    &w,
-                    Some(Event::new(
-                        "controller",
-                        EventKind::Warning,
-                        "MoveFailed",
-                        msg,
-                    )),
-                )?;
+                self.end_failed_move(latest, &e)?;
                 Ok(None)
             }
         }
+    }
+
+    /// The mover's record of its copy's progress, `written` bytes
+    /// (spec/34-operations.md D27), on the disk as the store has it now,
+    /// for the move `began`. Under the lock the leader's cancel takes on
+    /// this member, so neither write loses the other; elsewhere the
+    /// leader's check refuses one that would drop its cancel. `false` when
+    /// there was nothing to write ([`with_progress`]).
+    pub(crate) async fn record_move_progress(
+        &self,
+        id: &str,
+        began: &crate::images::MoveSpec,
+        written: u64,
+    ) -> Result<bool, VmManagerError> {
+        let _vms = self.vms.read().await;
+        let latest = self.images.get_disk(id)?;
+        let Some(w) = with_progress(&latest, began, written) else {
+            return Ok(false);
+        };
+        self.images.put_disk(&w)?;
+        Ok(true)
+    }
+
+    /// The mover's write of a move that waits, `why`, at Unix second `now`
+    /// (`MovePending`), disk `latest` as the store has it: past `limit`
+    /// seconds of waiting (spec/34-operations.md O10), the move fails, and
+    /// `true`.
+    pub(crate) fn move_waits(
+        &self,
+        latest: Disk,
+        why: String,
+        now: u64,
+        limit: u64,
+    ) -> Result<bool, VmManagerError> {
+        let (w, expired) = waiting(&latest, why.clone(), now, limit);
+        if expired {
+            let to = latest
+                .moving
+                .as_ref()
+                .map(|m| self.datastore_name(&m.datastore))
+                .unwrap_or_default();
+            let e = format!(
+                "it waited more than {} to copy to datastore {to}: {why}",
+                duration_words(limit)
+            );
+            tracing::warn!(disk = %latest.name, "moving the disk: {e}");
+            self.end_failed_move(latest, &e)?;
+            return Ok(true);
+        }
+        if w.conditions != latest.conditions {
+            self.images.put_disk(&w)?;
+        }
+        Ok(false)
+    }
+
+    /// The mover's end of a failed move, disk `d` as the store has it:
+    /// `moving` cleared, and the disk's `operation` with it, the disk where
+    /// it was, with the event `MoveFailed` (why, naming the datastore by
+    /// name). Its operation ends failed from this write and its event
+    /// (spec/34-operations.md D24).
+    pub(crate) fn end_failed_move(&self, d: Disk, why: &str) -> Result<Disk, VmManagerError> {
+        let mut w = d;
+        w.end_move();
+        w.conditions
+            .retain(|c| !(c.kind == "Ready" && c.reason == "MovePending"));
+        let msg = format!(
+            "it stays on datastore {}: {}",
+            self.datastore_name(&w.datastore),
+            why
+        );
+        self.put_disk_with_event(
+            &w,
+            Some(Event::new(
+                "controller",
+                EventKind::Warning,
+                "MoveFailed",
+                msg,
+            )),
+        )?;
+        Ok(w)
     }
 
     /// The mover's end of a cancelled move (spec/34-operations.md D26),
@@ -926,6 +1066,7 @@ mod tests {
             raw: false,
             operation: Some("op1".into()),
             cancel_asked,
+            bytes: 0,
         });
         d
     }
@@ -988,5 +1129,89 @@ mod tests {
         ended.end_move();
         assert_eq!(after_copy(&ended, &began, &Ok(())), MoveNext::LookAgain);
         assert!(ended.operation.is_none());
+    }
+
+    /// The mover's progress write (spec/34-operations.md D27): forwards
+    /// only, on the same move with an operation and no cancel; it keeps
+    /// what the leader wrote (a cancel's ask is the leader's to make), and
+    /// drops `MovePending` (the copy is under way).
+    #[test]
+    fn a_progress_write_goes_forwards_on_the_same_move() {
+        let mut d = moving(false);
+        let began = spec(&d);
+        crate::controller::vm::set_cond(
+            &mut d.conditions,
+            "Ready",
+            Tristate::False,
+            "MovePending",
+            "waiting",
+        );
+        let w = with_progress(&d, &began, 4096).unwrap();
+        assert_eq!(w.moving.as_ref().unwrap().bytes, 4096);
+        assert!(w.conditions.is_empty(), "{:?}", w.conditions);
+        assert!(with_progress(&w, &began, 4096).is_none(), "not forwards");
+        assert!(with_progress(&w, &began, 100).is_none(), "backwards");
+        // The round began before an earlier count: still the same move.
+        assert_eq!(
+            with_progress(&w, &began, 8192)
+                .unwrap()
+                .moving
+                .unwrap()
+                .bytes,
+            8192
+        );
+        // A cancel asked: no more progress.
+        assert!(with_progress(&moving(true), &began, 8192).is_none());
+        // Another move, none, or one without an operation (D30).
+        let mut other = moving(false);
+        other.moving.as_mut().unwrap().datastore = "ds-other".into();
+        assert!(with_progress(&other, &began, 8192).is_none());
+        let mut ended = moving(false);
+        ended.end_move();
+        assert!(with_progress(&ended, &began, 8192).is_none());
+        let mut old = moving(false);
+        old.moving.as_mut().unwrap().operation = None;
+        let old_began = spec(&old);
+        assert!(with_progress(&old, &old_began, 8192).is_none());
+    }
+
+    /// A move that waits (spec/34-operations.md O10): counted from when it
+    /// began to wait, kept while it waits on; past the limit it fails, not
+    /// at it.
+    #[test]
+    fn a_pending_move_fails_after_the_limit() {
+        const T: u64 = 1_800_000_000;
+        let d = moving(false);
+        let (w, expired) = waiting(&d, "not there yet".into(), T, 3600);
+        assert!(!expired);
+        let c = w.conditions.iter().find(|c| c.kind == "Ready").unwrap();
+        assert_eq!(
+            (c.reason.as_str(), c.last_transition_at),
+            ("MovePending", T)
+        );
+        // Waiting on, with another reason's message: since then still.
+        let (w2, expired) = waiting(&w, "held".into(), T + 3600, 3600);
+        assert!(!expired, "at the limit, not past it");
+        let c = w2.conditions.iter().find(|c| c.kind == "Ready").unwrap();
+        assert_eq!((c.message.as_str(), c.last_transition_at), ("held", T));
+        let (_, expired) = waiting(&w2, "held".into(), T + 3601, 3600);
+        assert!(expired);
+        // A Ready condition of another reason, from long ago, doesn't count.
+        let mut other = moving(false);
+        crate::controller::vm::set_cond(
+            &mut other.conditions,
+            "Ready",
+            Tristate::False,
+            "SomethingElse",
+            "old",
+        );
+        other.conditions[0].last_transition_at = 1;
+        let (w, expired) = waiting(&other, "not there yet".into(), T, 3600);
+        assert!(!expired);
+        assert_eq!(w.conditions[0].last_transition_at, T);
+        assert_eq!(duration_words(3600), "1 hour");
+        assert_eq!(duration_words(7200), "2 hours");
+        assert_eq!(duration_words(120), "2 minutes");
+        assert_eq!(duration_words(5), "5 seconds");
     }
 }

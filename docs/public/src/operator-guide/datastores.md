@@ -392,8 +392,14 @@ commands and what is refused.
 - The move is a long operation of kind `move-disk`
   ([`gxctl op`](../reference/gxctl.md#long-operations)), done when the
   disk is on the destination and failed, with the reason, when it isn't.
-  While it runs the disk can't be deleted (`409 conflict`): wait for the
-  move to end, or cancel it (`gxctl op cancel <id>`). A cancel stops the
+  Its progress is the bytes the copy on the destination takes so far, of
+  the disk's size, recorded every 2 s by the node that copies (a file
+  datastore's; an LVM-thin volume is its full size from the start, so a
+  move onto one shows no progress). A move that waits more than an hour
+  for its image on the destination fails, with the reason (event
+  `MoveFailed`). While it runs the disk can't be deleted (`409 conflict`): wait for the
+  move to end, or cancel it (`gxctl disk move --cancel <disk>`, or
+  `gxctl op cancel <id>`). A cancel stops the
   copy (the `qemu-img` or `cp` it runs is killed), deletes the partial
   copy on the destination, and leaves the disk where it was (event
   `MoveCancelled`); once the copy has been renamed into place, the move

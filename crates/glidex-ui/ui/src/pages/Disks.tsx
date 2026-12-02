@@ -10,6 +10,7 @@ import Modal from "../components/Modal";
 import { LoadingCard } from "../components/Loading";
 import NodeName from "../components/NodeName";
 import { useAllowed, useNodes } from "../nodes";
+import { operationFraction, useOperation } from "../operation";
 
 const inputClass =
   "mt-1 w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-500 focus:border-transparent";
@@ -55,6 +56,86 @@ function DiskStatus({ d }: { d: DiskInfo }) {
       {d.pending_growpart && <span className="ml-1 text-sky-700">· grows on boot</span>}
       {d.moving_to && <span className="ml-1 text-sky-700">· moving</span>}
       {why && d.status !== "ready" && <div className="text-gray-500 truncate max-w-xs">{why.message || why.reason}</div>}
+    </div>
+  );
+}
+
+/** A disk's move with an operation (spec/34-operations.md D24, D27), read
+ * every 2 s while it runs: its phase and message, the bytes copied of the
+ * disk's size as a bar, and **Cancel move** (`CancelOperation`, D26), which
+ * the operation's `cancel_requested_by` turns to Cancelling…. */
+function MoveStatus({
+  d,
+  to,
+  canCancel,
+  onDone,
+}: {
+  d: DiskInfo;
+  to: string;
+  canCancel: boolean;
+  onDone: () => void;
+}) {
+  const op = useOperation(d.operation);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Ended: the disk's next read drops its move.
+  useEffect(() => {
+    if (op?.state && op.state !== "OPERATION_STATE_RUNNING") onDone();
+  }, [op?.state, onDone]);
+  const cancel = async () => {
+    if (!d.operation) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.cancelOperation(d.operation);
+      onDone();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const fraction = op ? operationFraction(op) : null;
+  const cancelling = busy || !!op?.cancel_requested_by || op?.phase === "cancelling";
+  return (
+    <div className="mb-4 p-3 bg-sky-50 border border-sky-200 rounded-lg text-sm text-sky-800" data-testid="disk-move-status">
+      <div className="flex items-center justify-between gap-3">
+        <span>
+          <span className="font-medium">Moving {d.name}</span> to datastore {to}: {op?.phase || "moving"}.
+          {op?.message && (
+            <span className="block text-xs mt-1" data-testid="disk-move-message">
+              {op.message}
+            </span>
+          )}
+        </span>
+        {canCancel && (
+          <button
+            disabled={cancelling}
+            className="px-3 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg disabled:opacity-50"
+            onClick={cancel}
+          >
+            {cancelling ? "Cancelling…" : "Cancel move"}
+          </button>
+        )}
+      </div>
+      {op && fraction !== null && (
+        <div className="mt-2" data-testid="disk-move-progress">
+          <div
+            className="h-2 w-full bg-sky-100 rounded"
+            role="progressbar"
+            aria-label="Bytes copied"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(fraction * 100)}
+          >
+            <div className="h-2 bg-sky-500 rounded" style={{ width: `${fraction * 100}%` }} />
+          </div>
+          <span className="block text-xs mt-1">
+            {formatBytes(op.done)} of {formatBytes(op.total)} copied
+          </span>
+        </div>
+      )}
+      {error && <p className="text-red-600 mt-1">{error}</p>}
     </div>
   );
 }
@@ -408,6 +489,12 @@ export default function Disks() {
           ))}
         </div>
       )}
+
+      {(disks ?? [])
+        .filter((d) => d.moving_to && d.operation)
+        .map((d) => (
+          <MoveStatus key={d.id} d={d} to={storeName(d.moving_to)} canCancel={can(d, "moveDisk")} onDone={refresh} />
+        ))}
 
       {disks === null ? (
         <LoadingCard />

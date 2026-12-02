@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import * as api from "../api";
-import type { OperationJson } from "../gen/glidex/operation/v1/operation_pb";
+import { operationFraction, useOperation } from "../operation";
 import { formatBytes, formatTime, migrating, migrationPhase, type VmResponse } from "../types";
 import { useCan } from "../session";
 import { useNodes } from "../nodes";
@@ -133,40 +133,6 @@ export default function MigrateVm({ vm, running, onDone }: { vm: VmResponse; run
       )}
     </>
   );
-}
-
-/** How often the page reads a migration's operation while it runs. */
-const OPERATION_POLL_MS = 2000;
-
-/** Operation `id`, read now and every 2 s while the page shows it; `null`
- * before the first answer, or without an id. */
-function useOperation(id: string | undefined): OperationJson | null {
-  const [op, setOp] = useState<OperationJson | null>(null);
-  useEffect(() => {
-    if (!id) return;
-    let live = true;
-    const read = () =>
-      api.getOperation(id).then(
-        (o) => live && setOp(o),
-        () => undefined,
-      );
-    void read();
-    const t = window.setInterval(read, OPERATION_POLL_MS);
-    return () => {
-      live = false;
-      window.clearInterval(t);
-    };
-  }, [id]);
-  return id && op?.id === id ? op : null;
-}
-
-/** The memory sent of the VM's, as a fraction from 0 to 1; `null` before
- * any (spec/34-operations.md O8: `done` of `total`, in bytes). */
-function operationFraction(op: OperationJson): number | null {
-  const done = Number(op.done ?? 0);
-  const total = Number(op.total ?? 0);
-  if (op.unit !== "bytes" || !(total > 0) || !(done > 0)) return null;
-  return Math.min(1, done / total);
 }
 
 /** The VM's migration on its page (decision 20): in progress, with Cancel

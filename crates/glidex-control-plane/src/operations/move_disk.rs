@@ -19,6 +19,12 @@
 //! `moving` with the disk where it was, which ends the operation
 //! `cancelled`; or, its copy in place already (the point of no return),
 //! finishes the move, which ends it `done`.
+//!
+//! Progress (D27): the mover records the bytes its copy has written in
+//! `moving.bytes`, and the step shows them as `done` of the disk's size,
+//! capped and never going back. A move that waits for its image on the
+//! destination (`MovePending`) for more than an hour is ended failed by its
+//! mover (O10), which ends the operation failed with its reason.
 
 use super::runner::Step;
 use super::{Op, Work};
@@ -111,19 +117,31 @@ pub fn step(op: &Op, disk: Option<&Disk>, failure: Option<&str>, names: &Names, 
             format!("copying to datastore {dst} on node {mover}"),
         ),
     };
-    // Progress (D27) isn't recorded yet: `done` and `total` stay as they
-    // are.
+    // Progress (D27): the bytes the mover has written, of the disk's size,
+    // capped at it, and never going back (a cancel's write of `moving`
+    // by the leader may carry an older count than the mover's last).
     let s = &op.status;
-    if s.phase == phase && s.message == message {
+    let (done, total) = progress(s.done, m.bytes, d.size_bytes);
+    if s.phase == phase && s.message == message && s.done == done && s.total == total {
         return Step::Wait(now.saturating_add(LOOK_AGAIN_MS));
     }
     Step::Progress {
         phase: phase.into(),
-        done: s.done,
-        total: s.total,
+        done,
+        total,
         message,
         cursor: s.cursor.clone(),
     }
+}
+
+/// A move's `done` and `total` (D27), from what the operation shows
+/// (`done`), the bytes the mover has recorded (`bytes`) and the disk's
+/// size (`size`, its estimated size: a made disk's virtual size): the
+/// bytes capped at the size, never below what was shown. A sparse disk's
+/// copy writes only its data, so `done` may end short of `total` and the
+/// move then ends done.
+pub fn progress(done: u64, bytes: u64, size: u64) -> (u64, u64) {
+    (done.max(bytes.min(size)), size)
 }
 
 #[cfg(test)]
@@ -170,6 +188,7 @@ mod tests {
             raw: false,
             operation: Some(o.into()),
             cancel_asked: false,
+            bytes: 0,
         });
         d
     }
@@ -259,8 +278,8 @@ mod tests {
 
     /// While it moves: copying, or waiting for its image on the destination
     /// (`MovePending`, with the condition's message); names by name, or ids
-    /// when the names aren't known; nothing new is a wait; progress stays
-    /// as it is (D27 is task 3).
+    /// when the names aren't known; nothing new is a wait; the total is the
+    /// disk's size.
     #[test]
     fn a_move_in_progress_shows_its_phase() {
         let mut o = op();
@@ -277,7 +296,12 @@ mod tests {
         };
         assert_eq!(
             (phase.as_str(), message.as_str(), done, total),
-            ("copying", "copying to datastore nfs on node node-a", 0, 0)
+            (
+                "copying",
+                "copying to datastore nfs on node node-a",
+                0,
+                1 << 30
+            )
         );
         assert!(matches!(
             step(&o, Some(&d), None, &Names::default(), T0),
@@ -285,6 +309,7 @@ mod tests {
         ));
         o.status.phase = phase;
         o.status.message = message;
+        o.status.total = total;
         assert_eq!(
             step(&o, Some(&d), None, &names(), T0),
             Step::Wait(T0 + LOOK_AGAIN_MS)
@@ -324,5 +349,59 @@ mod tests {
                     && message == "cancel asked: node node-a stops the copy to datastore nfs, unless it is in place"
             ));
         }
+    }
+
+    /// Progress (D27): the mover's bytes into `done`, capped at the disk's
+    /// size (`total`), never going back; a change of it alone is a
+    /// progress, none is a wait.
+    #[test]
+    fn a_moves_progress_is_capped_and_never_goes_back() {
+        assert_eq!(progress(0, 0, 100), (0, 100));
+        assert_eq!(progress(0, 40, 100), (40, 100));
+        assert_eq!(progress(40, 70, 100), (70, 100));
+        assert_eq!(progress(70, 250, 100), (100, 100), "capped");
+        assert_eq!(progress(70, 30, 100), (70, 100), "never back");
+
+        let mut o = op();
+        let mut d = disk(Some("op1"));
+        d.moving.as_mut().unwrap().bytes = 300 << 20;
+        let Step::Progress {
+            phase,
+            message,
+            done,
+            total,
+            ..
+        } = step(&o, Some(&d), None, &names(), T0)
+        else {
+            panic!("progress");
+        };
+        assert_eq!(
+            (phase.as_str(), done, total),
+            ("copying", 300 << 20, 1 << 30)
+        );
+        (o.status.phase, o.status.message) = (phase, message);
+        (o.status.done, o.status.total) = (done, total);
+        assert_eq!(
+            step(&o, Some(&d), None, &names(), T0),
+            Step::Wait(T0 + LOOK_AGAIN_MS)
+        );
+        // More written: a progress of it alone.
+        d.moving.as_mut().unwrap().bytes = 700 << 20;
+        assert!(matches!(
+            step(&o, Some(&d), None, &names(), T0),
+            Step::Progress { done, total, .. } if done == 700 << 20 && total == 1 << 30
+        ));
+        // Fewer (an older count the leader's cancel carried): unchanged.
+        d.moving.as_mut().unwrap().bytes = 100 << 20;
+        assert_eq!(
+            step(&o, Some(&d), None, &names(), T0),
+            Step::Wait(T0 + LOOK_AGAIN_MS)
+        );
+        // More than the disk (a qcow2 copy's metadata): capped.
+        d.moving.as_mut().unwrap().bytes = 2 << 30;
+        assert!(matches!(
+            step(&o, Some(&d), None, &names(), T0),
+            Step::Progress { done, .. } if done == 1 << 30
+        ));
     }
 }

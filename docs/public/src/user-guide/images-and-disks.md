@@ -446,19 +446,33 @@ gxctl disk move data1 --datastore nfs1
 gxctl disk move web-root --datastore fast --flatten
 ```
 
-It waits up to five minutes and prints the disk, or that it is still
-moving, with the move's [long operation](../reference/gxctl.md#long-operations):
-follow it with `gxctl op watch <id>` (or `gxctl disk show`). A linked
-disk moved to a shared datastore waits for the image to be copied there
-first. Asking for the same move again while it runs answers the move in
-progress and its operation.
+It follows the move's [long operation](../reference/gxctl.md#long-operations)
+to its end, a line per change, with the bytes copied of the disk's size:
+
+```text
+Moving: data1 to datastore nfs1 (operation 0123456789abcdef)
+  copying to datastore nfs1 on node node-a
+  copying to datastore nfs1 on node node-a (1.2 GiB of 4.0 GiB)
+Moved: data1 is on datastore nfs1
+```
+
+It exits non-zero if the move fails or is cancelled. `--no-wait` returns
+at once; follow it later with `gxctl op watch <id>`. Ctrl-C stops
+following, not the move. A sparse disk's copy writes only its data, so
+the count can end short of the disk's size. A linked disk moved to a
+shared datastore waits for the image to be copied there first; a move
+that waits more than an hour fails, with the reason (event
+`MoveFailed`). Asking for the same move again while it runs answers the
+move in progress and its operation.
 
 While a disk moves, the **Disks** page shows it *· moving*, with
-**Resize** and **Move** disabled. Resizing it, extending its root,
+**Resize** and **Move** disabled, and above the table its phase, a bar
+of the bytes copied, and **Cancel move**. Resizing it, extending its root,
 adding it to a VM's data disks, moving it elsewhere and deleting it are
 refused (`409 conflict`, naming the move's operation in
 `details.operation`): wait for the move to end, or cancel it with
-`gxctl op cancel <operation>`. A cancelled move stops its copy, deletes
+**Cancel move**, `gxctl disk move --cancel <disk>` or `gxctl op cancel
+<operation>`. A cancelled move stops its copy, deletes
 the partial copy, and leaves the disk where it was (event
 `MoveCancelled`), unless the copy is already in place on the destination:
 then the move finishes. A VM using it waits to start (condition
