@@ -866,6 +866,12 @@ impl VmManager {
                 disk.name, dst.name
             )));
         }
+        let src = record::find(&db, &disk.datastore)?
+            .ok_or_else(|| DatastoreError::NotFound(disk.datastore.clone()))?;
+        // Between two pools of one hyperstor cluster, hyperstor moves the
+        // volume (S41); onto or off hyperstor otherwise there is no copy
+        // yet, so the move is refused here, before it is recorded.
+        let hyperstor_move = hyperstor_move(&disk.name, &src, &dst).map_err(invalid)?;
         let me = self.local_node_id();
         let rows = |ds: &str| record::rows(&db, ds).unwrap_or_default();
         let reaches = |ds: &Datastore, n: &str| {
@@ -884,6 +890,9 @@ impl VmManager {
         };
         let mover = match (holder, self.cluster().is_some()) {
             (_, false) => me.clone(),
+            // Hyperstor's API, as glidex's identity, which only servers
+            // hold: the leader, which this is (O14).
+            _ if hyperstor_move => me.clone(),
             (Some(h), true) if !shared_src || reaches(&dst, &h) => h,
             // A shared disk: any node reaching both, its VM's if placed.
             (_, true) if shared_src => {
@@ -907,7 +916,8 @@ impl VmManager {
             }
             _ => return Err(invalid(format!("disk {} is on no node", disk.name))),
         };
-        if !reaches(&dst, &mover) {
+        // A hyperstor move's mover only calls the cluster's API.
+        if !hyperstor_move && !reaches(&dst, &mover) {
             return Err(invalid(format!(
                 "node {mover}, which has disk {}, doesn't reach datastore {}",
                 disk.name, dst.name
@@ -938,7 +948,17 @@ impl VmManager {
         }
         if !dst.overcommit {
             let need = self.images.estimated_size(&disk);
-            let free = rows(&dst.id).get(&mover).map(|r| r.free_bytes).unwrap_or(0);
+            // A pool's space is the same from every node that reports it.
+            let free = if hyperstor_move {
+                rows(&dst.id)
+                    .values()
+                    .filter(|r| r.reachable)
+                    .map(|r| r.free_bytes)
+                    .max()
+                    .unwrap_or(0)
+            } else {
+                rows(&dst.id).get(&mover).map(|r| r.free_bytes).unwrap_or(0)
+            };
             if need > free {
                 return Err(ImageError::InsufficientStorage {
                     message: format!(
@@ -955,7 +975,8 @@ impl VmManager {
         }
         // Onto or off block volumes the copy is standalone, and onto them
         // raw (spec/24-storage.md §11.1).
-        let src_block = record::find(&db, &disk.datastore)?.is_some_and(|d| d.driver.is_block());
+        // Hyperstor flattens a linked disk's volume as it moves it (S41).
+        let src_block = src.driver.is_block();
         let raw = dst.driver.is_block();
         let work = crate::operations::Work::MoveDisk {
             disk: disk.id.clone(),
@@ -977,6 +998,37 @@ impl VmManager {
         let r = self.record_move_start(disk, spec, work, actor);
         drop(vms);
         r
+    }
+}
+
+/// Whether a move of disk `disk` from `src` to `dst` is hyperstor's
+/// `MoveVolume`, between two pools of one hyperstor cluster
+/// (spec/24-storage.md S41): `Err` with why for a move onto or off
+/// hyperstor from another driver, or between two hyperstor clusters, which
+/// have no copy yet and are refused before they start.
+pub(crate) fn hyperstor_move(disk: &str, src: &Datastore, dst: &Datastore) -> Result<bool, String> {
+    use super::hyperstor::cluster_of;
+    match (src.driver.is_hyperstor(), dst.driver.is_hyperstor()) {
+        (false, false) => Ok(false),
+        (true, false) => Err(format!(
+            "disk {disk} can't be moved off a hyperstor datastore yet: only to another pool of its hyperstor cluster, and datastore {} isn't one",
+            dst.name
+        )),
+        (false, true) => Err(format!(
+            "disk {disk} can't be moved onto a hyperstor datastore yet: only between pools of one hyperstor cluster, and datastore {} isn't one",
+            src.name
+        )),
+        (true, true) => match (cluster_of(&src.driver), cluster_of(&dst.driver)) {
+            (Some(a), Some(b)) if a == b => Ok(true),
+            (Some(a), Some(b)) => Err(format!(
+                "disk {disk} can't be moved between hyperstor clusters yet: datastore {} is a pool of hyperstor cluster {a}, and datastore {} of {b}",
+                src.name, dst.name
+            )),
+            _ => Err(format!(
+                "disk {disk} can't be moved from datastore {} to {}: which hyperstor cluster each is a pool of isn't known (a datastore without its identity)",
+                src.name, dst.name
+            )),
+        },
     }
 }
 

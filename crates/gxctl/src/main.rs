@@ -828,7 +828,7 @@ fn help_text() -> String {
     );
     line!(
         "  {} - Create a disk",
-        "disk create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D]".cyan()
+        "disk create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D] [--node N]".cyan()
     );
     line!(
         "  {} - Grow or shrink a disk",

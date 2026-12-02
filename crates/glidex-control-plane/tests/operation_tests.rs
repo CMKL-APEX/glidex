@@ -1258,3 +1258,118 @@ fn connect_error(v: &Value) -> (Option<String>, Value) {
         .unwrap_or(Value::Null);
     (reason, details)
 }
+
+/// spec/24-storage.md S41, OP3 task 6's finding 1, through the router: a
+/// move onto or off hyperstor from another datastore, or between two
+/// hyperstor clusters, is refused at the start, `400 invalid_disk` over
+/// REST and `invalid_argument` (reason `invalid_disk`) over Connect, with
+/// no operation made and nothing recorded on the disk.
+#[tokio::test(flavor = "multi_thread")]
+async fn moves_onto_off_or_between_hyperstor_clusters_are_refused_at_the_start() {
+    use glidex_control_plane::datastore::record::{self, Datastore, DriverSpec, HyperstorIdentity};
+    use glidex_control_plane::images::{Disk, DiskOrigin, qemu_img::DiskFormat};
+    let h = harness();
+    let admin = h.admin("ada");
+    let at = h.token(&admin);
+    let m = h.app.manager.clone();
+    // Two hyperstor clusters' pools: their identities name the cluster.
+    for (id, cluster, pool) in [("hs-a", "c-one", 1), ("hs-x", "c-two", 1)] {
+        let ds = Datastore {
+            id: id.into(),
+            name: id.into(),
+            driver: DriverSpec::Hyperstor {
+                api: vec!["192.0.2.11:8850".into()],
+                map: "192.0.2.11:8849".into(),
+                pool,
+                identity: Some(HyperstorIdentity {
+                    cert: String::new(),
+                    root: String::new(),
+                    name: format!("hyperstor://{cluster}/mgmt/glidex"),
+                    not_after: u64::MAX,
+                }),
+                mgmt_url: None,
+                addresses_checked: None,
+                node_paths: Default::default(),
+            },
+            nodes: Vec::new(),
+            default_for_disks: false,
+            overcommit: true,
+            created_at: 1,
+        };
+        record::put(&m.database(), &ds, &record::root()).unwrap();
+    }
+    let config = serde_json::from_value(json!({
+        "vcpu_count": 1, "mem_size_mib": 256, "kernel_image_path": "/k",
+        "rootfs_path": "/r", "kernel_args": ""
+    }))
+    .unwrap();
+    let project = m.create_vm("holder".into(), config).await.unwrap().project;
+    let mut on_hs = Disk::new(
+        "dh1".into(),
+        "on-hyperstor".into(),
+        project.clone(),
+        DiskFormat::Raw,
+        1 << 30,
+        DiskOrigin::Blank,
+    );
+    on_hs.datastore = "hs-a".into();
+    m.images().put_disk(&on_hs).unwrap();
+    let mut on_local = Disk::new(
+        "dl1".into(),
+        "on-local".into(),
+        project,
+        DiskFormat::Qcow2,
+        1 << 30,
+        DiskOrigin::Blank,
+    );
+    on_local.node = Some(m.local_node_id());
+    m.images().put_disk(&on_local).unwrap();
+
+    let cases = [
+        (
+            "dh1",
+            "local",
+            "can't be moved off a hyperstor datastore yet",
+        ),
+        (
+            "dl1",
+            "hs-a",
+            "can't be moved onto a hyperstor datastore yet",
+        ),
+        (
+            "dh1",
+            "hs-x",
+            "can't be moved between hyperstor clusters yet",
+        ),
+    ];
+    for (disk, to, says) in cases {
+        // REST.
+        let req = h
+            .request("POST", &format!("/disks/{disk}/move"), &at)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "datastore": to }).to_string()))
+            .unwrap();
+        let resp = h.router.clone().oneshot(req).await.unwrap();
+        let st = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{disk} to {to}: {v}");
+        assert_eq!(v["error"], "invalid_disk", "{v}");
+        assert!(v["message"].as_str().unwrap().contains(says), "{v}");
+        // Connect.
+        let (st, v) = h
+            .rpc_on(
+                "/glidex.storage.v1.DiskService/MoveDisk",
+                json!({ "id": disk, "datastore": to }),
+                &at,
+            )
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{disk} to {to}: {v}");
+        assert_eq!(v["code"], "invalid_argument", "{v}");
+        assert_eq!(connect_error(&v).0.as_deref(), Some("invalid_disk"), "{v}");
+        assert!(v["message"].as_str().unwrap().contains(says), "{v}");
+        let d = m.images().get_disk(disk).unwrap();
+        assert!(d.moving.is_none() && d.operation.is_none(), "{d:?}");
+    }
+    assert!(m.operations().list().unwrap().is_empty(), "no operation");
+}

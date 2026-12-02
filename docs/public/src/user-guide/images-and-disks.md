@@ -448,7 +448,9 @@ reaches the datastore. What differs from a disk file:
   volume in that datastore, made at once. The image is written into that
   volume the first time a linked disk needs it.
 - **Grow, never shrink**, root partition included.
-- **No moves yet** onto or off the datastore.
+- **Moves between pools of one hyperstor cluster** only (see
+  [Moving a disk](#moving-a-disk)); not onto or off the datastore from
+  another kind.
 - **A full pool** refuses new disks with `507 insufficient_storage`,
   whether or not overcommit is on. Disks already there keep working.
 
@@ -514,15 +516,29 @@ use the destination datastore. It is refused:
   conflict`, with the move's operation in `details.operation`);
 - for the datastore the disk is already on, or one that the node with
   the disk, or its VM's node, doesn't reach (`400 invalid_disk`);
+- onto or off hyperstor from another kind of datastore, or between two
+  hyperstor clusters (`400 invalid_disk`);
 - for an unknown datastore (`404 not_found`);
 - when the destination has overcommit off and lacks the space
   (`507 insufficient_storage`).
 
 Onto or off an LVM-thin datastore, a disk is always copied whole; see
 [Disks on an LVM-thin datastore](#disks-on-an-lvm-thin-datastore).
-Disks can't move onto or off a hyperstor datastore yet: the move fails
-(*disk … can't be moved onto a hyperstor datastore yet*) and the disk
-stays where it was.
+
+Between two hyperstor datastores that are pools of the same hyperstor
+cluster, hyperstor moves the disk's volume itself: it keeps its id, so
+nothing is copied through glidex and no old copy is left to delete. The
+move is followed the same way, with the bytes hyperstor has gone
+through. A linked disk comes out full. Cancelling stops it before
+hyperstor switches the volume to its new pool; after that, the move
+finishes. Hyperstor refuses a disk with hyperstor snapshots, or a pool
+outside its tenant's realm: the move fails with hyperstor's reason
+(event `MoveFailed`).
+
+A move onto or off a hyperstor datastore from another kind, or between
+two hyperstor clusters, isn't possible yet: it is refused at once
+(`400 invalid_disk`, *disk … can't be moved off a hyperstor datastore
+yet*), without an operation.
 
 Moving a disk from one node's own storage to another node's isn't
 possible directly: move it to a shared datastore, then from there. A

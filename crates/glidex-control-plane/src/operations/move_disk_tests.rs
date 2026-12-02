@@ -5,11 +5,13 @@
 //! the limit, its rounds again after a restart, the move done, failed or
 //! cancelled), cancels, deletes (refused while it moves) and a disk gone
 //! with its VM, and leader changes (the runner opened again over the
-//! store).
+//! store); and moves between two hyperstor pools, hyperstor's own (D31,
+//! spec/24-storage.md S41).
 
 use super::runner::{Act, Next, acted, advance};
 use super::{Operations, State, Work};
-use crate::controller::disk::{MoveNext, after_copy, before_copy};
+use crate::controller::disk::{MoveNext, after_copy, before_copy, hyperstor_next, with_progress};
+use crate::datastore::hyperstor::{HsOperation, HsState};
 use crate::datastore::manage::MoveStart;
 use crate::images::ImageError;
 use crate::images::qemu_img::DiskFormat;
@@ -48,7 +50,8 @@ async fn manager() -> (tempfile::TempDir, Arc<VmManager>) {
     (dir, m)
 }
 
-/// A ready disk `id` on the local datastore.
+/// A ready disk `id` on the local datastore; one named `h…` on the
+/// hyperstor datastore `hs-a` (spec/24-storage.md S41).
 fn new_disk(m: &VmManager, id: &str) {
     let mut d = Disk::new(
         id.into(),
@@ -58,8 +61,20 @@ fn new_disk(m: &VmManager, id: &str) {
         1 << 30,
         DiskOrigin::Blank,
     );
-    d.node = Some("node-a".into());
+    if is_hyperstor(id) {
+        d.datastore = "hs-a".into();
+        d.format = DiskFormat::Raw;
+    } else {
+        d.node = Some("node-a".into());
+    }
     m.images.put_disk(&d).unwrap();
+}
+
+/// Whether the model's disk `id` is on hyperstor, moving only between its
+/// pools `hs-a` and `hs-b` (moves onto and off it are refused at the
+/// start, S41).
+fn is_hyperstor(id: &str) -> bool {
+    id.starts_with('h')
 }
 
 fn spec(datastore: &str) -> MoveSpec {
@@ -568,6 +583,17 @@ enum Made {
     Placed,
 }
 
+/// Hyperstor's move of a disk's volume (S41), as the model's hyperstor
+/// runs it: what `GetOperation` and `ListOperations` would say.
+#[derive(Debug, Clone)]
+struct HsMove {
+    op: HsOperation,
+    /// The datastore (pool) it moves the volume to.
+    to: String,
+    /// Past its switch: the volume is there.
+    switched: bool,
+}
+
 struct Run {
     m: Arc<VmManager>,
     ops: Operations,
@@ -575,6 +601,15 @@ struct Run {
     following: HashSet<String>,
     /// Copies on destinations, by disk.
     copies: BTreeMap<String, Made>,
+    /// Hyperstor's last move of each hyperstor disk's volume.
+    hs: BTreeMap<String, HsMove>,
+    /// Where hyperstor has each hyperstor disk's volume: the truth the
+    /// disk's record must come back to.
+    hs_at: BTreeMap<String, String>,
+    /// The hyperstor disks whose mover follows hyperstor's move by its id
+    /// (forgotten when the mover restarts).
+    hs_following: HashSet<String>,
+    hs_ops: u32,
     seed: u64,
 }
 
@@ -634,6 +669,124 @@ impl Run {
         }
     }
 
+    /// A step of a hyperstor move (S41, D31): hyperstor's own (its
+    /// progress, its switch, its end), or the mover's round, which decides
+    /// from hyperstor's operation as [`hyperstor_next`] does: it follows the
+    /// running one (found by the volume after a restart), starts one when
+    /// none runs, forwards its progress, asks its cancel once, and records
+    /// its end in one write.
+    fn hyperstor_mover(&mut self, rng: &mut Rng, id: &str, d: &Disk, s: &MoveSpec) {
+        let seed = self.seed;
+        let running = |h: &HsMove| h.op.state == HsState::Running;
+        match rng.below(8) {
+            // Hyperstor goes on: its progress (MiB), its switch, its end
+            // (done, which switches; failed only before the switch).
+            0 => {
+                if let Some(h) = self.hs.get_mut(id).filter(|h| running(h)) {
+                    h.op.done = (h.op.done + rng.below(400) as u32).min(h.op.total);
+                }
+            }
+            1 => {
+                if let Some(h) = self.hs.get_mut(id).filter(|h| running(h)) {
+                    h.switched = true;
+                    self.hs_at.insert(id.to_string(), h.to.clone());
+                }
+            }
+            2 => {
+                if let Some(h) = self.hs.get_mut(id).filter(|h| running(h)) {
+                    if h.switched || rng.below(2) == 0 {
+                        h.switched = true;
+                        h.op.state = HsState::Done;
+                        self.hs_at.insert(id.to_string(), h.to.clone());
+                    } else {
+                        h.op.state = HsState::Failed;
+                        h.op.message = "pool full".into();
+                    }
+                }
+            }
+            // The mover restarts: it knows hyperstor's move no more.
+            3 => {
+                self.hs_following.remove(id);
+            }
+            // Its round.
+            _ => {
+                let following = self.hs_following.contains(id);
+                // What it sees: the move it follows, by its id; else the
+                // running one of the volume to the destination.
+                let seen = self
+                    .hs
+                    .get(id)
+                    .filter(|h| h.to == s.datastore && (following || running(h)))
+                    .cloned();
+                let in_dest = self.hs_at.get(id) == Some(&s.datastore);
+                let op = d.moving.as_ref().and_then(|m| m.operation.clone());
+                match hyperstor_next(s, seen.as_ref().map(|h| &h.op), in_dest) {
+                    MoveNext::Copy => match seen {
+                        Some(h) => {
+                            self.hs_following.insert(id.to_string());
+                            // The cancel, asked of hyperstor: it stops
+                            // before its switch.
+                            if s.cancel_asked {
+                                let h = self.hs.get_mut(id).unwrap();
+                                if !h.switched {
+                                    h.op.state = HsState::Cancelled;
+                                }
+                            } else {
+                                let bytes = h.op.bytes(d.size_bytes);
+                                if let Some(w) = with_progress(d, s, bytes) {
+                                    self.m.images.put_disk(&w).unwrap();
+                                }
+                            }
+                        }
+                        None => {
+                            // MoveVolume: never a second one running.
+                            assert!(
+                                !self.hs.get(id).is_some_and(running),
+                                "seed {seed}: two hyperstor moves of {id}"
+                            );
+                            assert!(!s.cancel_asked, "seed {seed}");
+                            self.hs_ops += 1;
+                            self.hs.insert(
+                                id.to_string(),
+                                HsMove {
+                                    op: HsOperation {
+                                        id: format!("hs-{}", self.hs_ops),
+                                        state: HsState::Running,
+                                        done: 0,
+                                        total: 1024,
+                                        message: String::new(),
+                                    },
+                                    to: s.datastore.clone(),
+                                    switched: false,
+                                },
+                            );
+                            self.hs_following.insert(id.to_string());
+                        }
+                    },
+                    MoveNext::Moved => {
+                        assert_eq!(self.hs_at.get(id), Some(&s.datastore), "seed {seed}");
+                        mover_ends(&self.m, id, true);
+                        self.hs_following.remove(id);
+                        self.ended(op.as_deref(), State::Done);
+                    }
+                    MoveNext::Cancelled => {
+                        let o = self.ops.get(op.as_deref().unwrap()).unwrap().unwrap();
+                        assert!(o.spec.cancel.is_some(), "seed {seed}");
+                        self.m.end_cancelled_move(d.clone()).unwrap();
+                        self.hs_following.remove(id);
+                        self.ended(op.as_deref(), State::Cancelled);
+                    }
+                    MoveNext::Failed(_) => {
+                        mover_ends(&self.m, id, false);
+                        self.hs_following.remove(id);
+                        self.ended(op.as_deref(), State::Failed);
+                    }
+                    n => panic!("seed {seed}: not a hyperstor move's: {n:?}"),
+                }
+            }
+        }
+    }
+
     /// One of the mover's rounds or writes, among those a move in progress
     /// allows, from its round's own decisions (D26's included); `false`
     /// when the disk doesn't move.
@@ -644,6 +797,10 @@ impl Run {
         let Some(s) = d.moving.clone() else {
             return false;
         };
+        if is_hyperstor(id) {
+            self.hyperstor_mover(rng, id, &d, &s);
+            return true;
+        }
         let copy = self.copies.get(id).copied();
         match rng.below(8) {
             // While it copies, its progress (D27): forwards, or a count
@@ -811,6 +968,22 @@ impl Run {
                     assert_eq!(d.operation, None, "seed {seed} round {round}");
                     // A move that ended left no copy behind.
                     assert_eq!(self.copies.get(id), None, "seed {seed} round {round}");
+                    // A hyperstor disk is recorded where hyperstor has its
+                    // volume, however its move ended, and hyperstor runs no
+                    // move of it.
+                    if is_hyperstor(id) {
+                        assert_eq!(
+                            self.hs_at.get(id),
+                            Some(&d.datastore),
+                            "seed {seed} round {round}: {id}"
+                        );
+                        assert!(
+                            self.hs
+                                .get(id)
+                                .is_none_or(|h| h.op.state != HsState::Running),
+                            "seed {seed} round {round}: {id}"
+                        );
+                    }
                 }
             }
         }
@@ -831,19 +1004,25 @@ impl Run {
 /// asks a move's cancel, and only of a cancelled operation; a move that
 /// ended leaves no copy behind; the disk names the running one; the step
 /// never writes the disk; an operation's `done` never goes back, nor past
-/// its total (D27).
+/// its total (D27). Disks `h…` are on hyperstor and move between two of
+/// its pools (S41, D31): the model's hyperstor runs each move (progress,
+/// switch, end) and the mover decides as its round does
+/// ([`hyperstor_next`]), restarts included; such a disk is always
+/// recorded where hyperstor has its volume once its move ends, and
+/// hyperstor never runs two moves of one volume.
 #[tokio::test]
 async fn random_moves_against_a_model() {
     const DATASTORES: [&str; 3] = ["local", "ds-b", "ds-c"];
+    const HYPERSTOR: [&str; 2] = ["hs-a", "hs-b"];
     let mut seen = BTreeMap::new();
     for seed in 1..=8u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1);
         let (_d, m) = manager().await;
         let db = m.database();
-        let mut disks: Vec<String> = (0..3).map(|i| format!("d{i}")).collect();
-        for d in &disks {
-            new_disk(&m, d);
-        }
+        let mut disks: Vec<String> = ["d0", "d1", "d2", "h3", "h4"]
+            .into_iter()
+            .map(String::from)
+            .collect();
         let mut next_disk = disks.len();
         let mut run = Run {
             ops: Operations::new(db.clone()),
@@ -851,8 +1030,15 @@ async fn random_moves_against_a_model() {
             known: BTreeMap::new(),
             following: HashSet::new(),
             copies: BTreeMap::new(),
+            hs: BTreeMap::new(),
+            hs_at: BTreeMap::new(),
+            hs_following: HashSet::new(),
+            hs_ops: 0,
             seed,
         };
+        for d in &disks {
+            run.add(d);
+        }
         let mut now = 1u64;
         for round in 0..300u32 {
             now += 1;
@@ -864,11 +1050,15 @@ async fn random_moves_against_a_model() {
                     let Ok(cur) = m.images.get_disk(&id) else {
                         continue;
                     };
-                    let to: Vec<&str> = DATASTORES
-                        .iter()
-                        .copied()
-                        .filter(|d| *d != cur.datastore)
-                        .collect();
+                    let to: Vec<&str> = if is_hyperstor(&id) {
+                        &HYPERSTOR[..]
+                    } else {
+                        &DATASTORES[..]
+                    }
+                    .iter()
+                    .copied()
+                    .filter(|d| *d != cur.datastore)
+                    .collect();
                     let to = rng.pick(&to);
                     let busy = run
                         .ops
@@ -945,9 +1135,13 @@ async fn random_moves_against_a_model() {
                     } else {
                         run.remove(&id);
                         disks.retain(|d| *d != id);
-                        let n = format!("d{next_disk}");
+                        let n = if is_hyperstor(&id) {
+                            format!("h{next_disk}")
+                        } else {
+                            format!("d{next_disk}")
+                        };
                         next_disk += 1;
-                        new_disk(&m, &n);
+                        run.add(&n);
                         disks.push(n);
                     }
                 }
@@ -962,9 +1156,13 @@ async fn random_moves_against_a_model() {
                         run.ended(s.operation.as_deref(), State::Failed);
                         run.remove(&id);
                         disks.retain(|d| *d != id);
-                        let n = format!("d{next_disk}");
+                        let n = if is_hyperstor(&id) {
+                            format!("h{next_disk}")
+                        } else {
+                            format!("d{next_disk}")
+                        };
                         next_disk += 1;
-                        new_disk(&m, &n);
+                        run.add(&n);
                         disks.push(n);
                     }
                 }
@@ -1034,9 +1232,14 @@ async fn random_moves_against_a_model() {
                 },
             };
             *ends.entry(how).or_insert(0) += 1;
-            *seen.entry(how).or_insert(0) += 1;
+            let kind = if is_hyperstor(&k.disk) {
+                "hyperstor "
+            } else {
+                ""
+            };
+            *seen.entry(format!("{kind}{how}")).or_insert(0) += 1;
             if k.done > 0 {
-                *seen.entry("with progress").or_insert(0) += 1;
+                *seen.entry(format!("{kind}with progress")).or_insert(0) += 1;
             }
         }
         eprintln!("seed {seed}: {} operations, ends {ends:?}", run.known.len());
@@ -1048,12 +1251,26 @@ async fn random_moves_against_a_model() {
         "cancelled by its mover",
         "done after a cancel",
         "with progress",
+        // A move between hyperstor pools (S41): each of hyperstor's ends.
+        "hyperstor done",
+        "hyperstor failed",
+        "hyperstor cancelled by its mover",
+        "hyperstor done after a cancel",
+        "hyperstor with progress",
     ] {
         assert!(seen.contains_key(how), "{how} never seen: {seen:?}");
     }
 }
 
 impl Run {
+    /// A new disk `id`; a hyperstor one's volume in `hs-a`.
+    fn add(&mut self, id: &str) {
+        new_disk(&self.m, id);
+        if is_hyperstor(id) {
+            self.hs_at.insert(id.to_string(), "hs-a".into());
+        }
+    }
+
     /// The disk's record removed, as its controller does once it is
     /// deleted, with its events.
     fn remove(&mut self, id: &str) {
@@ -1071,6 +1288,10 @@ impl Run {
         self.m.images.uncache_disk(id);
         // Its copies go with the datastore's files of a deleted disk.
         self.copies.remove(id);
+        // A hyperstor disk's volume goes too (its move, if one ran, with it).
+        self.hs.remove(id);
+        self.hs_at.remove(id);
+        self.hs_following.remove(id);
     }
 }
 

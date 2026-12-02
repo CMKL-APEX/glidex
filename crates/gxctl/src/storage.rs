@@ -754,18 +754,64 @@ async fn disk_datastore_name(client: &ApiClient, id: &str) -> String {
     let Some(ds) = ds.filter(|d| !d.is_empty()) else {
         return "?".into();
     };
+    datastore_label(&ds, &datastores(&t).await)
+}
+
+/// Every datastore, to name them; none when they can't be read.
+async fn datastores(t: &RpcTransport) -> Vec<Datastore> {
     DatastoreServiceClient::new(t.clone(), t.config())
         .list_datastores(ListDatastoresRequest::default())
         .await
-        .ok()
-        .and_then(|r| {
-            r.into_owned()
-                .datastores
-                .into_iter()
-                .find(|d| d.id == ds)
-                .map(|d| d.name)
-        })
-        .unwrap_or(ds)
+        .map(|r| r.into_owned().datastores)
+        .unwrap_or_default()
+}
+
+/// Datastore `id` by its name, from `all`; its id when it isn't there (an
+/// older server, or no right to list them). A disk record names `local`,
+/// or nothing, for the built-in one.
+fn datastore_label(id: &str, all: &[Datastore]) -> String {
+    if id.is_empty() {
+        return "local".into();
+    }
+    all.iter()
+        .find(|d| d.id == id)
+        .map(|d| d.name.clone())
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// `disk create`'s request, from its arguments: `--node N` binds a disk on
+/// a node-local datastore to that node now (spec/24-storage.md §5).
+fn create_disk_request(
+    name: &str,
+    project: Option<String>,
+    args: &[&str],
+) -> Result<CreateDiskRequest, String> {
+    let mut req = CreateDiskRequest {
+        name: name.to_string(),
+        project,
+        image: flag_value(args, "--image").map(String::from),
+        datastore: flag_value(args, "--datastore").map(String::from),
+        node: flag_value(args, "--node").map(String::from),
+        // Making it may wait for its image to download.
+        wait_secs: Some(300),
+        ..Default::default()
+    };
+    if let Some(n) = flag_value(args, "--size-gib") {
+        req.size_gib = Some(
+            n.parse::<u64>()
+                .map_err(|_| format!("{} is not a whole number of GiB", n))?,
+        );
+    }
+    if has_flag(args, "--full") {
+        req.clone = CloneMode::CLONE_MODE_FULL.into();
+    }
+    if has_flag(args, "--raw") {
+        req.format = DiskFormat::DISK_FORMAT_RAW.into();
+    }
+    if has_flag(args, "--no-extend") {
+        req.extend_root = Some(false);
+    }
+    Ok(req)
 }
 
 /// A `move-disk` or `import-image` operation's line while it runs: its
@@ -930,7 +976,7 @@ fn cancel_move_line(name: &str, o: &glidex_api::proto::glidex::operation::v1::Op
 
 /// `disk …`
 pub async fn disk(client: &ApiClient, args: &[&str]) {
-    let u = "Usage: disk list | show <disk> | create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D] | resize <disk> <GiB> [--no-extend] | move <disk> --datastore D [--node N] [--flatten] [--no-wait] | move --cancel <disk> | extend-root <disk> [--on-boot] | rm <disk>";
+    let u = "Usage: disk list | show <disk> | create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D] [--node N] | resize <disk> <GiB> [--no-extend] | move <disk> --datastore D [--node N] [--flatten] [--no-wait] | move --cancel <disk> | extend-root <disk> [--on-boot] | rm <disk>";
     let gib = |s: &str| {
         s.parse::<u64>()
             .map_err(|_| format!("{} is not a whole number of GiB", s))
@@ -988,7 +1034,11 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
                 Ok(r) => {
                     let d = r.disk.as_option().cloned().unwrap_or_default();
                     print_disk_result(&d);
-                    println!("  datastore: {}", d.datastore);
+                    let all = datastores(&t).await;
+                    println!("  datastore: {}", datastore_label(&d.datastore, &all));
+                    if let Some(to) = &d.moving_to {
+                        println!("  moving to datastore: {}", datastore_label(to, &all));
+                    }
                     println!("  path: {}", d.path);
                     if let Some(b) = d.info.as_option().and_then(|i| i.backing_filename.as_ref()) {
                         println!("  backing file: {}", b);
@@ -1026,30 +1076,10 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
             let Some(name) = args.get(1).filter(|a| !a.starts_with("--")) else {
                 return usage(u);
             };
-            let mut req = CreateDiskRequest {
-                name: name.to_string(),
-                project: client.project(),
-                image: flag_value(args, "--image").map(String::from),
-                datastore: flag_value(args, "--datastore").map(String::from),
-                // Making it may wait for its image to download.
-                wait_secs: Some(300),
-                ..Default::default()
+            let req = match create_disk_request(name, client.project(), args) {
+                Ok(r) => r,
+                Err(e) => return err(e),
             };
-            if let Some(n) = flag_value(args, "--size-gib") {
-                match gib(n) {
-                    Ok(n) => req.size_gib = Some(n),
-                    Err(e) => return err(e),
-                }
-            }
-            if has_flag(args, "--full") {
-                req.clone = CloneMode::CLONE_MODE_FULL.into();
-            }
-            if has_flag(args, "--raw") {
-                req.format = DiskFormat::DISK_FORMAT_RAW.into();
-            }
-            if has_flag(args, "--no-extend") {
-                req.extend_root = Some(false);
-            }
             match svc.create_disk(req).await.map(|r| r.into_owned()) {
                 Ok(r) => {
                     println!("{}", "Disk created:".green());
@@ -1607,6 +1637,57 @@ pub async fn datastore(client: &ApiClient, args: &[&str]) {
 #[cfg(test)]
 mod datastore_tests {
     use super::*;
+
+    /// `disk show` names a disk's datastore by its name (a hyperstor
+    /// datastore's id is a UUID), its id when the list doesn't have it.
+    #[test]
+    fn a_disks_datastore_is_shown_by_name() {
+        let all = [
+            Datastore {
+                id: "7f3c2a10-0000-4000-8000-000000000001".into(),
+                name: "hs-nvme".into(),
+                ..Default::default()
+            },
+            Datastore {
+                id: "local".into(),
+                name: "local".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            datastore_label("7f3c2a10-0000-4000-8000-000000000001", &all),
+            "hs-nvme"
+        );
+        assert_eq!(datastore_label("local", &all), "local");
+        assert_eq!(datastore_label("", &all), "local");
+        assert_eq!(datastore_label("gone", &all), "gone");
+        assert_eq!(datastore_label("gone", &[]), "gone");
+    }
+
+    /// `disk create --node N` asks the disk bound to node N (a disk on a
+    /// node-local datastore); without it, none.
+    #[test]
+    fn disk_create_takes_a_node() {
+        let args = [
+            "create",
+            "scratch",
+            "--size-gib",
+            "20",
+            "--datastore",
+            "local",
+            "--node",
+            "node-a",
+        ];
+        let r = create_disk_request("scratch", Some("p".into()), &args).unwrap();
+        assert_eq!(r.name, "scratch");
+        assert_eq!(r.node.as_deref(), Some("node-a"));
+        assert_eq!(r.datastore.as_deref(), Some("local"));
+        assert_eq!(r.size_gib, Some(20));
+        assert_eq!(r.project.as_deref(), Some("p"));
+        let r = create_disk_request("scratch", None, &["create", "scratch"]).unwrap();
+        assert_eq!(r.node, None);
+        assert!(create_disk_request("x", None, &["create", "x", "--size-gib", "big"]).is_err());
+    }
 
     #[test]
     fn node_paths_are_node_equals_path() {

@@ -913,6 +913,46 @@ failed (or cancelled). A disk isn't deleted
 while it moves.
 Moving a node-local disk to another node goes through a shared datastore.
 
+### Moving a disk between hyperstor pools
+
+Between two hyperstor datastores whose identities name the same hyperstor
+cluster (`datastore/manage.rs` `hyperstor_move()`), hyperstor moves the
+volume, keeping its id. `move_disk()` refuses any other move onto or off
+hyperstor (another driver, another hyperstor cluster) with
+`400 invalid_disk` before it records anything. The mover is the leader
+when the move starts, which holds the hyperstor identity; it skips the
+reach check (it only calls the API). Its round is
+`hyperstor_move_round()` (`controller/disk.rs`):
+
+```text
+take the disk's busy mark ("move"); no volume locks: hyperstor holds the
+    volume while it moves it
+ListOperations: hyperstor's running move of the volume to the pool? follow it
+else, the volume in the destination pool already? record it moved (below)
+else, cancel asked? cancelled (below)
+else MoveVolume(volume, pool)
+    hyperstor unreachable -> MovePending, retried every 5 s (fails after an hour)
+    refused (attached, snapshots, realm) -> MoveFailed with hyperstor's message
+every 2 s, GetOperation:
+    running: done (MiB) -> moving.bytes, capped at the disk's size, forwards
+        (record_move_progress); cancel asked -> CancelOperation, once
+    done, or the volume in the destination however it ended -> one write:
+        datastore, worker (the mover), origin full (flattened), clear moving
+        and the disk's operation; event Moved
+    cancelled, as asked -> clear moving; event MoveCancelled
+    failed (or cancelled in hyperstor without a cancel asked) -> MoveFailed
+        with hyperstor's message
+nothing is deleted or discarded: no remove_disk_file(), no discard_copy()
+```
+
+The decision is `hyperstor_next()`. The mover's writes are the same as a
+copy's, so `check_move_write()` needs nothing new: the move done names
+the destination, no node, the mover as worker, and `full` for a linked
+disk (`flatten` is set, the source being block volumes); the format is
+already `raw`. No record field and no feature level are new: a restarted
+mover finds hyperstor's operation by the volume instead of keeping its
+id. One that restarted after hyperstor's move failed starts it again.
+
 **Tests.**
 - `datastore/file.rs`: `a_shared_volume_is_locked_once`,
   `a_stopped_copy_is_killed_and_leaves_nothing_behind`,
@@ -923,7 +963,13 @@ Moving a node-local disk to another node goes through a shared datastore.
 - `operations/move_disk.rs`: `a_moves_progress_is_capped_and_never_goes_back`.
 - `operations/move_disk_tests.rs`: a cancel while pending, while copying
   and after the rename; progress reaching the operation; a pending move
-  failing after the limit; `random_moves_against_a_model`.
+  failing after the limit; `random_moves_against_a_model`, with moves
+  between hyperstor pools.
+- `operations/move_disk_hyperstor_tests.rs`, against a fake hyperstor API
+  (`datastore/hyperstor_fake.rs`): done with its progress and nothing
+  deleted, failed and refused with hyperstor's reason, a cancel before
+  and after the switch, a restarted mover following the running
+  operation, and the refusals at the start.
 - `cluster/sync.rs`: `a_movers_progress_goes_forwards_and_keeps_the_leaders_cancel`.
 - `glidex-vm-shim`: `a_file_lock_is_held_once`, `a_locked_disk_stops_the_launch`.
 - `tests/datastore_tests.rs`: `disks_move_between_datastores`.

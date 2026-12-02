@@ -1,0 +1,363 @@
+//! A hyperstor cluster's API in-process, for tests of what glidex asks of
+//! it (spec/24-storage.md S41): mutual TLS on loopback with certificates
+//! from a root of its own, Connect over protobuf, and the calls a move
+//! between two pools makes: `ListVolumes`, `MoveVolume`, and the
+//! operations' `GetOperation`, `ListOperations` and `CancelOperation`.
+//! Every call is recorded by name, so a test can say what was never
+//! asked (`DeleteVolume`). Any other call is answered `unimplemented`.
+//!
+//! A move is an operation the test steps: its progress, its switch (the
+//! volume then in the new pool: the point of no return), and its end. A
+//! cancel before the switch ends it cancelled at once, as hyperstor's
+//! does; one after it is recorded, and the move runs on.
+
+use super::hyperstor::{HsState, Identity, move_target};
+use super::record::{DriverSpec, HyperstorIdentity};
+use buffa::Message;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyperstor_api::proto::hyperstor::v1 as pb;
+use hyperstor_pki::{Identity as Who, Role};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+/// The hyperstor cluster the fake is.
+pub const CLUSTER: &str = "c-fake";
+
+/// A move as the fake runs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FakeOp {
+    pub id: String,
+    pub volume: String,
+    pub pool: u32,
+    pub state: HsState,
+    pub done: u32,
+    pub total: u32,
+    pub message: String,
+    /// Past the switch: the volume is in `pool`.
+    pub switched: bool,
+    pub cancel_asked: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct State {
+    /// Volume id → its pool.
+    pub volumes: BTreeMap<String, u32>,
+    pub ops: Vec<FakeOp>,
+    /// Each call, by its method's name, in order.
+    pub calls: Vec<String>,
+    /// `MoveVolume`'s refusal: its Connect code and message.
+    pub refuse_move: Option<(&'static str, String)>,
+}
+
+pub struct FakeHyperstor {
+    /// `127.0.0.1:<port>`.
+    pub addr: String,
+    /// glidex's certificate and key, and the cluster's root.
+    pub identity: Identity,
+    pub state: Arc<Mutex<State>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeHyperstor {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn op_pb(o: &FakeOp) -> pb::Operation {
+    let state = match o.state {
+        HsState::Running => pb::OperationState::OPERATION_STATE_RUNNING,
+        HsState::Done => pb::OperationState::OPERATION_STATE_DONE,
+        HsState::Failed => pb::OperationState::OPERATION_STATE_FAILED,
+        HsState::Cancelled => pb::OperationState::OPERATION_STATE_CANCELLED,
+    };
+    pb::Operation {
+        id: o.id.clone(),
+        kind: "move".into(),
+        target: move_target(&o.volume, o.pool),
+        state: state.into(),
+        done: o.done,
+        total: o.total,
+        message: o.message.clone(),
+        ..Default::default()
+    }
+}
+
+/// A Connect error: its code, as HTTP and in the body.
+fn error(code: &'static str, message: &str) -> (u16, &'static str, Bytes) {
+    let status = match code {
+        "not_found" => 404,
+        "unavailable" => 503,
+        "unimplemented" => 501,
+        "permission_denied" => 403,
+        _ => 400,
+    };
+    let body = serde_json::json!({ "code": code, "message": message }).to_string();
+    (status, "application/json", Bytes::from(body))
+}
+
+fn ok(m: &impl Message) -> (u16, &'static str, Bytes) {
+    (200, "application/proto", Bytes::from(m.encode_to_vec()))
+}
+
+fn answer(state: &Mutex<State>, method: &str, body: &[u8]) -> (u16, &'static str, Bytes) {
+    let mut s = state.lock().unwrap();
+    s.calls.push(method.to_string());
+    let bad = |e: buffa::DecodeError| error("invalid_argument", &e.to_string());
+    match method {
+        "ListVolumes" => {
+            let req = match pb::ListVolumesRequest::decode_from_slice(body) {
+                Ok(r) => r,
+                Err(e) => return bad(e),
+            };
+            ok(&pb::ListVolumesResponse {
+                volumes: s
+                    .volumes
+                    .iter()
+                    .filter(|(_, p)| **p == req.pool)
+                    .map(|(id, p)| pb::Volume {
+                        id: id.clone(),
+                        pool: *p,
+                        size: 1 << 30,
+                        name: id.clone(),
+                        state: "active".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        }
+        "MoveVolume" => {
+            let req = match pb::MoveVolumeRequest::decode_from_slice(body) {
+                Ok(r) => r,
+                Err(e) => return bad(e),
+            };
+            if let Some((code, m)) = s.refuse_move.clone() {
+                return error(code, &m);
+            }
+            match s.volumes.get(&req.id) {
+                None => return error("not_found", &format!("no volume {}", req.id)),
+                Some(p) if *p == req.pool => {
+                    return error(
+                        "invalid_argument",
+                        &format!("volume {} is in pool {p} already", req.id),
+                    );
+                }
+                Some(_) => {}
+            }
+            let o = FakeOp {
+                id: format!("op-{}", s.ops.len() + 1),
+                volume: req.id.clone(),
+                pool: req.pool,
+                state: HsState::Running,
+                done: 0,
+                total: 1024,
+                message: format!("moving {} to pool {}", req.id, req.pool),
+                switched: false,
+                cancel_asked: false,
+            };
+            s.ops.push(o.clone());
+            ok(&pb::MoveVolumeResponse {
+                operation: buffa::MessageField::some(op_pb(&o)),
+                ..Default::default()
+            })
+        }
+        "GetOperation" => {
+            let req = match pb::GetOperationRequest::decode_from_slice(body) {
+                Ok(r) => r,
+                Err(e) => return bad(e),
+            };
+            match s.ops.iter().find(|o| o.id == req.id) {
+                Some(o) => ok(&op_pb(o)),
+                None => error("not_found", &format!("no operation {}", req.id)),
+            }
+        }
+        "ListOperations" => ok(&pb::ListOperationsResponse {
+            // Newest first, as hyperstor lists them.
+            operations: s.ops.iter().rev().map(op_pb).collect(),
+            ..Default::default()
+        }),
+        "CancelOperation" => {
+            let req = match pb::CancelOperationRequest::decode_from_slice(body) {
+                Ok(r) => r,
+                Err(e) => return bad(e),
+            };
+            let Some(o) = s.ops.iter_mut().find(|o| o.id == req.id) else {
+                return error("not_found", &format!("no operation {}", req.id));
+            };
+            o.cancel_asked = true;
+            if o.state == HsState::Running && !o.switched {
+                o.state = HsState::Cancelled;
+                o.message = "cancelled; it stays in its pool".into();
+            }
+            ok(&op_pb(o))
+        }
+        _ => error(
+            "unimplemented",
+            &format!("the fake doesn't answer {method}"),
+        ),
+    }
+}
+
+impl FakeHyperstor {
+    /// A cluster on a free loopback port, with no volumes.
+    pub async fn start() -> FakeHyperstor {
+        let root = hyperstor_pki::new_root(CLUSTER).unwrap();
+        let ca = hyperstor_pki::new_intermediate(&root, CLUSTER).unwrap();
+        let who = |role, id: &str| Who {
+            cluster: CLUSTER.into(),
+            role,
+            id: id.into(),
+        };
+        let server = hyperstor_pki::issue(
+            &ca,
+            &who(Role::Meta, "1"),
+            &[std::net::Ipv4Addr::LOCALHOST.into()],
+            &[],
+            30,
+        )
+        .unwrap();
+        let client = hyperstor_pki::issue(&ca, &who(Role::Mgmt, "glidex"), &[], &[], 30).unwrap();
+        let cfg = hyperstor_pki::server_config(&server.cert, &server.key, &root.cert).unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let state: Arc<Mutex<State>> = Arc::default();
+        let st = state.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    continue;
+                };
+                let (acceptor, st) = (acceptor.clone(), st.clone());
+                tokio::spawn(async move {
+                    let Ok(tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let svc = hyper::service::service_fn(
+                        move |req: hyper::Request<hyper::body::Incoming>| {
+                            let st = st.clone();
+                            async move {
+                                let method = req
+                                    .uri()
+                                    .path()
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or_default()
+                                    .to_string();
+                                let body = req
+                                    .into_body()
+                                    .collect()
+                                    .await
+                                    .map(|b| b.to_bytes())
+                                    .unwrap_or_default();
+                                let (status, kind, body) = answer(&st, &method, &body);
+                                Ok::<_, std::convert::Infallible>(
+                                    hyper::Response::builder()
+                                        .status(status)
+                                        .header(http::header::CONTENT_TYPE, kind)
+                                        .body(Full::new(body))
+                                        .unwrap(),
+                                )
+                            }
+                        },
+                    );
+                    let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(tls), svc)
+                        .await;
+                });
+            }
+        });
+        FakeHyperstor {
+            addr,
+            identity: Identity {
+                cert: client.cert,
+                key: zeroize::Zeroizing::new(client.key),
+                root: root.cert,
+            },
+            state,
+            task,
+        }
+    }
+
+    /// A hyperstor datastore's driver record for pool `pool` of this
+    /// cluster (`cluster` names another cluster's identity instead).
+    pub fn driver(&self, pool: u32, cluster: &str) -> DriverSpec {
+        DriverSpec::Hyperstor {
+            api: vec![self.addr.clone()],
+            map: "127.0.0.1:1".into(),
+            pool,
+            identity: Some(HyperstorIdentity {
+                cert: self.identity.cert.clone(),
+                root: self.identity.root.clone(),
+                name: format!("hyperstor://{cluster}/mgmt/glidex"),
+                not_after: u64::MAX,
+            }),
+            mgmt_url: None,
+            addresses_checked: None,
+            node_paths: Default::default(),
+        }
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        self.state.lock().unwrap().calls.clone()
+    }
+
+    pub fn ops(&self) -> Vec<FakeOp> {
+        self.state.lock().unwrap().ops.clone()
+    }
+
+    pub fn pool_of(&self, volume: &str) -> Option<u32> {
+        self.state.lock().unwrap().volumes.get(volume).copied()
+    }
+
+    pub fn add_volume(&self, volume: &str, pool: u32) {
+        self.state
+            .lock()
+            .unwrap()
+            .volumes
+            .insert(volume.into(), pool);
+    }
+
+    /// Steps the running move `id`: `f` changes it as hyperstor would.
+    fn step(&self, id: &str, f: impl FnOnce(&mut FakeOp, &mut BTreeMap<String, u32>)) {
+        let mut s = self.state.lock().unwrap();
+        let State { ops, volumes, .. } = &mut *s;
+        let o = ops.iter_mut().find(|o| o.id == id).expect("an operation");
+        f(o, volumes);
+    }
+
+    /// Its progress, in MiB.
+    pub fn progress(&self, id: &str, done: u32) {
+        self.step(id, |o, _| o.done = done);
+    }
+
+    /// Its switch: the volume is in its new pool from now on.
+    pub fn switch(&self, id: &str) {
+        self.step(id, |o, v| {
+            o.switched = true;
+            v.insert(o.volume.clone(), o.pool);
+        });
+    }
+
+    /// Its end: done (switched first, if it wasn't), or failed with `why`.
+    pub fn end(&self, id: &str, failed: Option<&str>) {
+        self.step(id, |o, v| match failed {
+            None => {
+                o.switched = true;
+                v.insert(o.volume.clone(), o.pool);
+                o.done = o.total;
+                o.state = HsState::Done;
+                o.message = format!("volume {} moved to pool {}", o.volume, o.pool);
+            }
+            Some(why) => {
+                o.state = HsState::Failed;
+                o.message = why.into();
+            }
+        });
+    }
+}
