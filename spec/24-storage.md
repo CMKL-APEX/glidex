@@ -143,6 +143,7 @@ later milestones (§11, §12).
 | S38 | **Only cluster administrators, re-authenticated, may ask** (Cedar `createHyperstorHostToken`, in `host.cluster.critical` like join and rejoin tokens). | The token lets a host join the hyperstor cluster and read its volumes' data once it attaches them: it is as strong as a join token. |
 | S39 | **A refusal from hyperstor is passed on, with what to do.** A realm-bound glidex identity may make `host` tokens only after a hyperstor administrator grants it (hyperstor D382, hyperstor#439: `hsctl realm client-tokens --client <glidex's client name> --role host`). Without the grant hyperstor answers `permission_denied` (`outside_realm`); glidex answers `failed_precondition` with hyperstor's message, which names that command, and the manual way: `hsctl token create --role host --name <host name>` on a map service host. glidex doesn't try to read the grant (a bound client can't: hyperstor `ListRealms`). | An unbound identity may make host tokens today; a bound one, the usual set-up with tenancy, needs the grant, which is hyperstor's to give. |
 | S40 | **A node whose `hyperstor-vhost` presents no hyperstor identity gets a warning on the datastore.** The node's probe of a hyperstor datastore already sends `hyperstor-vhost` its control `hello`. When the answer says it runs without an identity (`"identity": null`), the probe adds a warning to the node's row (`DatastoreNode.warnings`, shown on the Datastores page and by `gxctl datastore get`), with the `host-token` command. When the answer names one (`hyperstor://<cluster>/host/<name>`, or a node or API identity on a host that also runs a hyperstor role), or doesn't say (an older `hyperstor-vhost`), nothing. Asking `hyperstor-vhost` is the only reliable way: glidex's service user can't list `/etc/hyperstor/pki` (mode 0751), and storage nodes' certificates are named by node number (`node-N.crt`). Depends on hyperstor adding `identity` to `hello`. | A node set up the old way (`--role vhost --map …`) works while the cluster's mode is `off` or `allow`, and loses its disks once someone sets `require`: the warning shows it before then. |
+| S41 | **A disk moves between two hyperstor datastores of one hyperstor cluster through hyperstor's `MoveVolume`** (settled 2026-12-03; hyperstor D214; 34-operations.md D31, OP3 task 6). Two datastores are of one cluster when their identities name the same hyperstor cluster; they then differ in pool. The mover is a glidex server, because only a server holds the hyperstor identity (S35). The mover asks `MoveVolume(volume, pool)` and follows hyperstor's operation. Its `done` becomes `moving.bytes`. A cancel becomes hyperstor's `CancelOperation`. When hyperstor's operation ends, one write records where the disk is now. The volume keeps its id, so glidex copies nothing, keeps no temporary copy and deletes no source: hyperstor deletes the old pool's data itself. A linked disk comes out flattened (its origin becomes `full`). A disk with hyperstor snapshots, or a destination pool outside its tenant's realm, is refused by hyperstor, and the move fails with hyperstor's reason. Moves between hyperstor and a file or LVM datastore, or between two hyperstor clusters, are still not built. They are now refused before they start (`400 invalid_disk`, no operation), instead of failing on the mover. | Every shared datastore of the test cluster is a hyperstor pool, so no disk could move at all (OP3's host check, 2026-12-02). Hyperstor already copies a detached volume between pools as an operation, with progress, a cancel before its switch and a resume after a leader change; it skips holes and zeros, and it keeps the id glidex records. A copy through glidex would need region reads and writes through `hsctl` and a temporary copy the size of the disk. |
 
 ## 3. What changes, at a glance
 
@@ -839,6 +840,30 @@ over the cluster port.
   Disks page has a Move form when there is more than one datastore, and
   shows a move with an operation: its phase, a bar of the bytes copied,
   its message and **Cancel move**.
+- **Between two hyperstor datastores** (S41; 34-operations.md D31, OP3
+  task 6; settled, not built yet). Both datastores must be pools of one
+  hyperstor cluster.
+  - **Mover:** a glidex server, the leader when the move starts.
+  - **Copy:** instead of the copy above, the mover asks hyperstor's
+    `MoveVolume(volume, pool)`. A mover that restarts first looks for
+    the running hyperstor operation on the volume
+    (`ListOperations`), so it never starts a second one.
+  - **Following:** it follows hyperstor's operation every 2 s, and its
+    `done` becomes `moving.bytes` (the existing write, forwards only).
+  - **Cancel:** `moving.cancel_asked` becomes hyperstor's
+    `CancelOperation`. Hyperstor stops before its switch, and after
+    the switch the move finishes.
+  - **Ending:** hyperstor's end decides glidex's. Done: one write
+    records the disk on the destination, with the origin `full` for a
+    linked disk, which hyperstor flattened. Cancelled: `MoveCancelled`.
+    Failed: `MoveFailed`, with hyperstor's message.
+  - **No source to delete:** the volume keeps its id, and hyperstor
+    deletes the old pool's data itself. There is nothing for
+    `discard_copy` to remove.
+  - **Refused at the start:** a move between hyperstor and another
+    driver, or between hyperstor clusters, is refused by
+    `POST /disks/{id}/move` with `400 invalid_disk`, without an
+    operation. Until now, it was started and then failed on the mover.
 - **Tests:** API `disks_move_between_datastores` (blank disk to shared
   and back, a linked disk rebased then flattened, refusals); cluster
   `a_node_local_disk_moves_to_a_shared_datastore_and_its_vm_can_go_anywhere`.
@@ -1156,8 +1181,11 @@ node is lost reaches the same volume.
 - `prepare` (extend the root partition) runs on the tool binding: the
   partition code reads and writes regions through `hsctl` with
   `--map` (S21).
-- Shrinking is refused; moves onto and off hyperstor are refused
-  (`copy_in`, `move_volume`) until a copy path exists.
+- Shrinking is refused. A move between two pools of one hyperstor
+  cluster is hyperstor's `MoveVolume` (S41, §8.3). Moves onto and off
+  hyperstor from other drivers, and between hyperstor clusters, are
+  refused until a copy path exists. That refusal comes at the start
+  (S41); before, it came from `copy_in` and `move_volume` on the mover.
 
 **Staging** (the VM's node):
 - `attach_for_vm` asks `hyperstor-vhost`'s control socket
