@@ -83,6 +83,7 @@ Surveyed on `main` (2026-11-28).
 | D28 | (Settled 2026-12-01.) **`import-image` is the pull, not the copies.** The operation is `POST /images` (a pull from the catalog or a URL) and `POST /images/{id}/retry`. A node's cache copy, and a datastore's copy of an image, are made because something needs them, and have no end of their own, so they stay reconciliation (D1). This corrects §6's row, which named each datastore copy. | A copy is desired state, made and remade as nodes and disks need it. |
 | D29 | (Settled 2026-12-01.) **`import-image` follows the image's `status`.** The pull runs on the leader as now. The operation's progress is `Downloading{received_bytes, total_bytes}` and its phases are downloading, verifying and extracting. It ends `done` at `Ready`, and `failed` at `Failed` with its reason. A retry of a failed image starts a new operation. A cancel is today's cancel, deleting the image, which ends the operation `cancelled`, and a `DELETE /images/{id}` while one runs does the same. A pull that a change of leader restarts from zero says so in its message. Its progress goes back, rather than pretending (O12). A catalog pull's kernel record is part of its operation (O11). The image's `status.operation` names it. | The same "follow, don't drive" rule. Deleting is already the cancel, so it is kept and named. |
 | D30 | (Settled 2026-12-01.) **The new fields come with feature level 5.** `moving.operation`, `moving.cancel_asked`, `moving.bytes` and the image's and disk's `status.operation` are written only once the nodes that write those records have level 5. For a move, that's the mover (an agent may be on the release before). For an import, that's every server, since the leader writes the image. Below that, a move or a pull runs as today, without an operation (D23's rule). | The lesson of #718: a node of the level before drops fields it doesn't know, and the leader refuses its writes. |
+| D31 | (Proposed 2026-12-03.) **A move between two pools of one hyperstor cluster is a `move-disk` operation like any other, carried by hyperstor's own operation** (24-storage.md S41). Nothing changes in the kind or its record. The mover asks hyperstor's `MoveVolume` and follows it. Hyperstor's progress becomes `moving.bytes`, with `total` the disk's size. A cancel asked before hyperstor's switch ends cancelled; after it, the move finishes done. Hyperstor's failure message becomes `MoveFailed`. No new field and no new feature level: a restarted mover finds hyperstor's operation by the volume instead of keeping its id. | OP3's host check found that no disk could move on the test cluster, whose shared datastores are all hyperstor pools. Hyperstor already moves a volume between pools with the progress, cancel and resume that D24–D27 ask for. A new field would need a new feature level (D30's lesson). |
 
 ## 3. The record
 
@@ -194,7 +195,7 @@ Run on 2026-12-01 on the test cluster, at glidex `6a2dd4f` (feature level 4 on e
 
 ### OP3's tasks
 
-The design is D24–D30 (settled 2026-12-01, with O9–O12 answered).
+The design is D24–D30 (settled 2026-12-01, with O9–O12 answered). Task 6 adds D31 and 24-storage.md S41, proposed 2026-12-03 with O13 and O14 open.
 
 | # | Task | State |
 |---|---|---|
@@ -202,7 +203,21 @@ The design is D24–D30 (settled 2026-12-01, with O9–O12 answered).
 | 2 | The move's cancel (D26): `moving.cancel_asked` from the leader, the mover's undo up to the point of no return, `check_move_write`'s ending after a cancel; `CancelOperation` then takes a `move-disk` operation (task 1 refuses it). Tests: a cancel while pending, one while copying, and one after the rename. | Built |
 | 3 | The move's progress and the pending move's end (D27). gxctl `disk move --wait` follows the operation; the UI's disk page shows its progress and Cancel. | Built |
 | 4 | `import-image` (D28, D29): the kind following `status`, started in `pull_image` and in a retry. Cancel as delete. The kernel record (O11). Progress after a leader change (O12). gxctl `image pull --wait`, and the UI. Tests: each end, a retry, a delete, and a pull across a leader change. | Built |
-| 5 | The host check: a disk moved between datastores and followed, one cancelled while copying, and an image pulled and followed, one cancelled by delete. | — |
+| 5 | The host check: a disk moved between datastores and followed, one cancelled while copying, and an image pulled and followed, one cancelled by delete. On the test cluster, the moves are between two hyperstor pools (`hs-nvme` to `hs`), so this task waits for task 6. | Tried 2026-12-02: no move could run (below) |
+| 6 | A move between two hyperstor pools (D31; 24-storage.md S41). Also the three things task 5's first try found. Tests: a fake hyperstor API standing in for `MoveVolume`, `GetOperation`, `ListOperations` and `CancelOperation`, covering done, failed with hyperstor's reason, cancelled before the switch, done after a cancel that came too late, and a mover restarted mid-move that follows the running operation. Also the up-front refusals over REST and Connect, and the model test extended with this kind of move. | — |
+
+**Task 5's first try** (2026-12-02, on the test cluster at feature level 5; the log is in glidex-apex). The cluster's shared datastores are three pools of one hyperstor cluster, and a disk on `local` can't move to another node's `local`. So no move could run. Two tries, each with a 20 GiB test disk deleted afterwards:
+
+| Try | Result |
+|---|---|
+| `hs-nvme` to `local` | Failed at once: "can't be moved off a hyperstor datastore yet" |
+| `local` (node-a) to `hs-nvme` | Failed at once: "can't be moved onto a hyperstor datastore yet" |
+
+The failure path worked as designed: each start made a `move-disk` operation, gxctl followed it, the operation ended failed with the reason, gxctl exited 1, and the messages named the datastores and the node by name. It found three things, which task 6 fixes:
+
+1. These refusals come from the mover, after the start has made an operation. They belong in `POST /disks/{id}/move`, as `400 invalid_disk`, without an operation.
+2. `gxctl disk show` names a hyperstor disk's datastore by id.
+3. `gxctl disk create` has no `--node`, so a disk on `local` could be bound to a node only through the API.
 
 ## 9. Open questions
 
@@ -227,6 +242,8 @@ Open:
 | # | Question | Recommendation |
 |---|---|---|
 | O6 | Export operations, and glidex's other health (the reconcile queue, Raft stalls), to a monitoring system such as Prometheus? | Not in this spec: glidex has no export of any kind yet (§0 #8), and one for operations alone would be the odd one out. Decide it for all of glidex's health at once. |
+| O13 | May glidex's hyperstor identity call `MoveVolume`? It has the `mgmt` role (hyperstor D122), and `MoveVolume` is in hyperstor's `Store` group. | Check it on the test cluster before building. If the `mgmt` role isn't allowed, the fix is hyperstor's: let `mgmt` move a volume within the realms it already serves. Glidex shouldn't get a broader token for this. |
+| O14 | Which glidex server is the mover of a hyperstor move: the leader when it starts, or the server that is the disk's `worker`? | The leader when it starts. Hyperstor runs the copy on its own leader, so the glidex mover only asks and follows. If that server goes away, the move waits for it, as any mover's does today. A restarted mover finds hyperstor's operation by the volume (D31), and so would a later takeover by another server. |
 
 ## 10. Status
 
