@@ -83,7 +83,7 @@ Surveyed on `main` (2026-11-28).
 | D28 | (Settled 2026-12-01.) **`import-image` is the pull, not the copies.** The operation is `POST /images` (a pull from the catalog or a URL) and `POST /images/{id}/retry`. A node's cache copy, and a datastore's copy of an image, are made because something needs them, and have no end of their own, so they stay reconciliation (D1). This corrects §6's row, which named each datastore copy. | A copy is desired state, made and remade as nodes and disks need it. |
 | D29 | (Settled 2026-12-01.) **`import-image` follows the image's `status`.** The pull runs on the leader as now. The operation's progress is `Downloading{received_bytes, total_bytes}` and its phases are downloading, verifying and extracting. It ends `done` at `Ready`, and `failed` at `Failed` with its reason. A retry of a failed image starts a new operation. A cancel is today's cancel, deleting the image, which ends the operation `cancelled`, and a `DELETE /images/{id}` while one runs does the same. A pull that a change of leader restarts from zero says so in its message. Its progress goes back, rather than pretending (O12). A catalog pull's kernel record is part of its operation (O11). The image's `status.operation` names it. | The same "follow, don't drive" rule. Deleting is already the cancel, so it is kept and named. |
 | D30 | (Settled 2026-12-01.) **The new fields come with feature level 5.** `moving.operation`, `moving.cancel_asked`, `moving.bytes` and the image's and disk's `status.operation` are written only once the nodes that write those records have level 5. For a move, that's the mover (an agent may be on the release before). For an import, that's every server, since the leader writes the image. Below that, a move or a pull runs as today, without an operation (D23's rule). | The lesson of #718: a node of the level before drops fields it doesn't know, and the leader refuses its writes. |
-| D31 | (Proposed 2026-12-03.) **A move between two pools of one hyperstor cluster is a `move-disk` operation like any other, carried by hyperstor's own operation** (24-storage.md S41). Nothing changes in the kind or its record. The mover asks hyperstor's `MoveVolume` and follows it. Hyperstor's progress becomes `moving.bytes`, with `total` the disk's size. A cancel asked before hyperstor's switch ends cancelled; after it, the move finishes done. Hyperstor's failure message becomes `MoveFailed`. No new field and no new feature level: a restarted mover finds hyperstor's operation by the volume instead of keeping its id. | OP3's host check found that no disk could move on the test cluster, whose shared datastores are all hyperstor pools. Hyperstor already moves a volume between pools with the progress, cancel and resume that D24–D27 ask for. A new field would need a new feature level (D30's lesson). |
+| D31 | (Settled 2026-12-03.) **A move between two pools of one hyperstor cluster is a `move-disk` operation like any other, carried by hyperstor's own operation** (24-storage.md S41). Nothing changes in the kind or its record. The mover asks hyperstor's `MoveVolume` and follows it. Hyperstor's progress becomes `moving.bytes`, with `total` the disk's size. A cancel asked before hyperstor's switch ends cancelled; after it, the move finishes done. Hyperstor's failure message becomes `MoveFailed`. No new field and no new feature level: a restarted mover finds hyperstor's operation by the volume instead of keeping its id. | OP3's host check found that no disk could move on the test cluster, whose shared datastores are all hyperstor pools. Hyperstor already moves a volume between pools with the progress, cancel and resume that D24–D27 ask for. A new field would need a new feature level (D30's lesson). |
 
 ## 3. The record
 
@@ -195,7 +195,7 @@ Run on 2026-12-01 on the test cluster, at glidex `6a2dd4f` (feature level 4 on e
 
 ### OP3's tasks
 
-The design is D24–D30 (settled 2026-12-01, with O9–O12 answered). Task 6 adds D31 and 24-storage.md S41, proposed 2026-12-03, with O13 answered from hyperstor's code and O14 open.
+The design is D24–D30 (settled 2026-12-01, with O9–O12 answered). Task 6 adds D31 and 24-storage.md S41, settled 2026-12-03 with O13 and O14.
 
 | # | Task | State |
 |---|---|---|
@@ -221,7 +221,7 @@ The failure path worked as designed: each start made a `move-disk` operation, gx
 
 ## 9. Open questions
 
-Answered 2026-11-28 (O1–O5), 2026-11-29 (O7, O8) and 2026-12-01 (O9–O12):
+Answered 2026-11-28 (O1–O5), 2026-11-29 (O7, O8), 2026-12-01 (O9–O12) and 2026-12-03 (O13, O14):
 
 | # | Question | Answer |
 |---|---|---|
@@ -236,14 +236,14 @@ Answered 2026-11-28 (O1–O5), 2026-11-29 (O7, O8) and 2026-12-01 (O9–O12):
 | O10 | How long may a move wait for its image on the destination (`MovePending`)? | 1 hour, then `failed` with the reason. |
 | O11 | A catalog pull's kernel record (`Extracting`): one operation or two? | One, which ends when both have. If only the kernel failed, it is `done`, and its message says so. |
 | O12 | An import restarted from zero by a change of leader: progress back, or the highest seen? | Back, with "restarted on a new leader" in the message. |
+| O13 | May glidex's hyperstor identity call `MoveVolume`? It has the `mgmt` role (hyperstor D122), and `MoveVolume` is in hyperstor's `Store` group. | Yes, from hyperstor's code (main, 2026-12-03). The cluster API lets an `admin` or `mgmt` certificate make changes (`Api::authorize`). `MoveVolume` takes a caller bound to realms (`authorize_in`), and checks that the volume and the destination pool are in reach (`volume_in`, `pool_for`). The `Store` group is the management UI's policy for people, and doesn't apply to glidex's certificate. Task 6 confirms it on the test cluster with a first move. A refusal there would be a hyperstor fix, not a broader token for glidex. |
+| O14 | Which glidex server is the mover of a hyperstor move: the leader when it starts, or the server that is the disk's `worker`? | The leader when it starts. Hyperstor runs the copy on its own leader, so the glidex mover only asks and follows. If that server goes away, the move waits for it, as any mover's does today. A restarted mover finds hyperstor's operation by the volume (D31), and so would a later takeover by another server. |
 
 Open:
 
 | # | Question | Recommendation |
 |---|---|---|
 | O6 | Export operations, and glidex's other health (the reconcile queue, Raft stalls), to a monitoring system such as Prometheus? | Not in this spec: glidex has no export of any kind yet (§0 #8), and one for operations alone would be the odd one out. Decide it for all of glidex's health at once. |
-| O13 | May glidex's hyperstor identity call `MoveVolume`? It has the `mgmt` role (hyperstor D122), and `MoveVolume` is in hyperstor's `Store` group. | Yes, from hyperstor's code (main, 2026-12-03). The cluster API lets an `admin` or `mgmt` certificate make changes (`Api::authorize`). `MoveVolume` takes a caller bound to realms (`authorize_in`), and checks that the volume and the destination pool are in reach (`volume_in`, `pool_for`). The `Store` group is the management UI's policy for people, and doesn't apply to glidex's certificate. Task 6 confirms it on the test cluster with a first move. A refusal there would be a hyperstor fix, not a broader token for glidex. |
-| O14 | Which glidex server is the mover of a hyperstor move: the leader when it starts, or the server that is the disk's `worker`? | The leader when it starts. Hyperstor runs the copy on its own leader, so the glidex mover only asks and follows. If that server goes away, the move waits for it, as any mover's does today. A restarted mover finds hyperstor's operation by the volume (D31), and so would a later takeover by another server. |
 
 ## 10. Status
 
