@@ -138,6 +138,20 @@ impl ImageManager {
         name: Option<String>,
         nodes: Vec<String>,
     ) -> Result<(Image, bool), ImageError> {
+        self.pull_kernel_as(key, name, nodes, None)
+    }
+
+    /// [`pull_kernel_from`](Self::pull_kernel_from), the new kernel image
+    /// with id `link.0`, naming operation `link.1`: the kernel a catalog
+    /// pull extracts, which is part of the pull's operation
+    /// (spec/34-operations.md O11).
+    pub(crate) fn pull_kernel_as(
+        &self,
+        key: &str,
+        name: Option<String>,
+        nodes: Vec<String>,
+        link: Option<(String, String)>,
+    ) -> Result<(Image, bool), ImageError> {
         let src = self.get_image(key)?;
         if src.kind != ImageKind::Disk {
             return Err(ImageError::InvalidImage(format!(
@@ -191,6 +205,10 @@ impl ImageManager {
             verified: false,
         };
         img.for_image = Some(src.id.clone());
+        if let Some((id, op)) = link {
+            img.id = id;
+            img.operation = Some(op);
+        }
         self.insert_image(&img)?;
         tracing::info!(image = %img.name, from = %src.name, "kernel extraction queued");
         Ok((img, true))
@@ -461,6 +479,7 @@ fn extraction_record(name: String, arch: Arch, nodes: Vec<String>) -> Image {
         for_image: None,
         owner: None,
         extract_node: None,
+        operation: None,
     }
 }
 

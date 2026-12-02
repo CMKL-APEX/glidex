@@ -183,6 +183,21 @@ impl ImageManager {
         self: &Arc<Self>,
         req: PullImageRequest,
     ) -> Result<(Image, bool), ImageError> {
+        self.pull_image_with(req, |_| None)
+            .await
+            .map(|(i, created, _)| (i, created))
+    }
+
+    /// [`pull_image`](Self::pull_image), with `start` asked for the operation
+    /// of a new download (spec/34-operations.md D28): the image is recorded
+    /// naming it, in the same write as its row (D29). Imports of host files
+    /// and kernel extractions aren't downloads, and have none. The
+    /// operation, when one was made.
+    pub async fn pull_image_with(
+        self: &Arc<Self>,
+        req: PullImageRequest,
+        start: impl FnOnce(&Image) -> Option<crate::operations::Op>,
+    ) -> Result<(Image, bool, Option<crate::operations::Op>), ImageError> {
         // A kernel extracted from a disk image (spec/23-kernel-boot.md §10).
         if let Some(from) = &req.kernel_from {
             if req.catalog.is_some()
@@ -200,7 +215,9 @@ impl ImageManager {
                     "kernel_from takes a disk image and, optionally, name and nodes".into(),
                 ));
             }
-            return self.pull_kernel_from(from, req.name.clone(), req.nodes.clone());
+            return self
+                .pull_kernel_from(from, req.name.clone(), req.nodes.clone())
+                .map(|(i, c)| (i, c, None));
         }
         if req.with_kernel.is_some()
             && (req.firmware.is_some()
@@ -326,7 +343,7 @@ impl ImageManager {
                             )
                     })
                 {
-                    return Ok((existing.clone(), false));
+                    return Ok((existing.clone(), false, None));
                 }
                 hypervisor = Some(entry.hypervisor);
                 match entry.source {
@@ -426,7 +443,7 @@ impl ImageManager {
                             )
                     })
                 {
-                    return Ok((existing.clone(), false));
+                    return Ok((existing.clone(), false, None));
                 }
                 ImageSource::Catalog {
                     key: key.clone(),
@@ -588,6 +605,7 @@ impl ImageManager {
             for_image: None,
             owner: None,
             extract_node: None,
+            operation: None,
         };
         if let Some((kernel_file, initrd_file)) = kernel_import {
             // Copied before the record exists, so a failure leaves nothing.
@@ -601,7 +619,7 @@ impl ImageManager {
             img.status = ImageStatus::Ready;
             self.insert_image(&img)?;
             tracing::info!(image = %img.name, source = ?img.source, "kernel imported");
-            return Ok((img, true));
+            return Ok((img, true, None));
         }
         if let Some((code, vars)) = import {
             // A local copy: made before the record exists, so a failure
@@ -620,12 +638,14 @@ impl ImageManager {
             img.status = ImageStatus::Ready;
             self.insert_image(&img)?;
             tracing::info!(image = %img.name, source = ?img.source, "firmware imported");
-            return Ok((img, true));
+            return Ok((img, true, None));
         }
-        self.insert_image(&img)?;
+        let op = start(&img);
+        img.operation = op.as_ref().map(|o| o.meta.id.clone());
+        self.insert_image_with(&img, op.as_ref())?;
         tracing::info!(image = %img.name, source = ?img.source, "image download queued");
         self.spawn_download(img.id.clone());
-        Ok((img, true))
+        Ok((img, true, op))
     }
 
     /// Import each firmware catalog entry that has a local source, once

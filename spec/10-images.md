@@ -131,6 +131,8 @@ pub struct Image {
     pub kernel_release: Option<String>, // from the kernel's header
     pub for_image: Option<String>,  // the disk image it was extracted from
     pub owner: Option<String>,      // the VM whose disk it came from (23-kernel-boot.md K12)
+    pub operation: Option<String>,  // the running `import-image` operation of its pull
+                                    // (34-operations.md D29); cleared by the write that ends it
 }
 
 pub enum ImageSource {
@@ -412,6 +414,24 @@ sets `applied_retry_seq`, removes any `.part`, sets `Downloading` and
 starts the download (event `Retrying`). Retrying an image that is
 already downloading is a no-op; a `ready` or `missing` one is
 `400 invalid_image`.
+
+**Operation** (34-operations.md D28, D29). Once every server has
+feature level 5, a download (a pull from the catalog, a URL or the
+firmware catalog, and a retry) is an `import-image` long operation's: the
+image is recorded naming it, in the same write as the operation's row,
+and every write of an image that ends its pull (`Ready`, `Failed` with no
+retry asked, `Missing`) clears `operation` (`Image::end_operation`). The
+operation follows the image and never writes it: the bytes received of
+the download's size, `verifying`, then a catalog pull's kernel image,
+which names the same operation (O11). A repeated catalog pull, or a retry
+of an image in flight, answers it; a retry of a failed image is a new
+one, refused (`409 conflict`) while the last one hasn't ended. The
+cancel is the delete above: `DELETE /images/{id}` while a pull runs asks
+its operation's cancel, as the caller, once the delete is allowed and
+before it is written, and the operation ends `cancelled`. A VM that would
+boot a kernel or firmware image still being pulled is `409 conflict` with
+the operation in `details.operation`. Below the feature level a pull
+runs as before.
 
 **Ready ↔ Missing.** The image controller checks a `Ready` image's file
 each round. Gone → `Missing` (event `FileMissing`); back → `Ready`

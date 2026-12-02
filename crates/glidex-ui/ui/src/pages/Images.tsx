@@ -21,6 +21,7 @@ import { LoadingCard } from "../components/Loading";
 import { useLiveRefresh } from "../live";
 import { useAllowed, useNodes } from "../nodes";
 import { useCan } from "../session";
+import { operationFraction, useOperation } from "../operation";
 
 const inputClass =
   "mt-1 w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-500 focus:border-transparent";
@@ -61,6 +62,88 @@ function StatusBadge({ image }: { image: ImageInfo }) {
     }
   }
   return null;
+}
+
+/** A pull with an operation (spec/34-operations.md D28, D29), read every 2 s while it runs: its
+ * phase and message, the bytes received of the download's size as a bar, and **Cancel pull
+ * (deletes the image)**: `CancelOperation`, whose undo is today's, deleting the image (and its
+ * partial download). The operation's `cancel_requested_by` turns it to Cancelling…. A catalog
+ * pull's kernel is part of it (O11): shown once, from whichever image names it. */
+function PullStatus({
+  img,
+  canCancel,
+  onDone,
+}: {
+  img: ImageInfo;
+  /** Whether the caller may delete the image the operation pulls (`deleteImage`). */
+  canCancel: (imageId: string) => boolean;
+  onDone: () => void;
+}) {
+  const op = useOperation(img.operation);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Ended: the images' next read drops it.
+  useEffect(() => {
+    if (op?.state && op.state !== "OPERATION_STATE_RUNNING") onDone();
+  }, [op?.state, onDone]);
+  const target = op?.target?.startsWith("image:") ? op.target.slice("image:".length) : undefined;
+  const cancel = async () => {
+    if (!img.operation) return;
+    if (!confirm(`Cancel the pull of ${img.name}? The image and what it has downloaded are deleted.`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.cancelOperation(img.operation);
+      onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to cancel the pull");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const fraction = op ? operationFraction(op) : null;
+  const cancelling = busy || !!op?.cancel_requested_by || op?.phase === "deleting";
+  return (
+    <div className="mb-4 p-3 bg-sky-50 border border-sky-200 rounded-lg text-sm text-sky-800" data-testid="image-pull-status">
+      <div className="flex items-center justify-between gap-3">
+        <span>
+          <span className="font-medium">Pulling {img.name}</span>: {op?.phase || imageState(img) || "pulling"}.
+          {op?.message && (
+            <span className="block text-xs mt-1" data-testid="image-pull-message">
+              {op.message}
+            </span>
+          )}
+        </span>
+        {target && canCancel(target) && (
+          <button
+            disabled={cancelling}
+            className="px-3 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg disabled:opacity-50 whitespace-nowrap"
+            onClick={cancel}
+          >
+            {cancelling ? "Cancelling…" : "Cancel pull (deletes the image)"}
+          </button>
+        )}
+      </div>
+      {op && fraction !== null && (
+        <div className="mt-2" data-testid="image-pull-progress">
+          <div
+            className="h-2 w-full bg-sky-100 rounded"
+            role="progressbar"
+            aria-label="Bytes downloaded"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(fraction * 100)}
+          >
+            <div className="h-2 bg-sky-500 rounded" style={{ width: `${fraction * 100}%` }} />
+          </div>
+          <span className="block text-xs mt-1">
+            {formatBytes(op.done)} of {formatBytes(op.total)} downloaded
+          </span>
+        </div>
+      )}
+      {error && <p className="text-red-600 mt-1">{error}</p>}
+    </div>
+  );
 }
 
 function PullUrlForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
@@ -602,6 +685,13 @@ export default function Images() {
         (imageState(i) === "downloading" || imageState(i) === "verifying"),
     );
 
+  // Pulls an operation follows, one per operation: the pulled image's own,
+  // else a catalog pull's kernel still extracting (spec/34-operations.md O11).
+  const pulls = (images ?? [])
+    .filter((i) => !!i.operation)
+    .sort((a, b) => Number(!!a.for_image) - Number(!!b.for_image))
+    .filter((i, n, all) => all.findIndex((j) => j.operation === i.operation) === n);
+
   const diskImages = images?.filter(isDiskImage) ?? [];
   const firmwareImages = images?.filter(isFirmware) ?? [];
   const kernelImages = images?.filter(isKernel) ?? [];
@@ -705,6 +795,10 @@ export default function Images() {
           </div>
         ))}
       </div>
+
+      {pulls.map((img) => (
+        <PullStatus key={img.operation} img={img} canCancel={(id) => !!mayDelete?.({ type: "Image", id }, "deleteImage")} onDone={refresh} />
+      ))}
 
       <h2 className="text-lg font-semibold text-gray-800 mb-3">Cloud images</h2>
       {images === null ? (

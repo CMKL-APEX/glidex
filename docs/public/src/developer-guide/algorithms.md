@@ -650,6 +650,35 @@ fsync, chmod 0444, rename into place
 The rename is the commit. A file under its final name is complete and
 verified.
 
+### A pull's long operation
+
+A download (`POST /images` from the catalog or a URL, and a retry) is an
+`import-image` operation's (`operations/import_image.rs`), which follows
+the image and never writes it:
+
+```text
+start: the image (Downloading, naming the operation) and the operation's
+       row in one write (images/mod.rs insert_image_with, put_image_with)
+step:  read the image (and a catalog pull's kernel) from the store
+       Downloading{r, t}   -> downloading, done r of t
+       Verifying           -> verifying
+       Ready               -> done; with a kernel, extracting until it has
+                              ended (a failed kernel: done, saying so)
+       Failed              -> failed with the reason
+       being deleted       -> deleting; gone after a cancel -> cancelled
+end:   the image's write that ends its pull clears `operation`
+       (Image::end_operation, in every write of an image)
+```
+
+The cancel is the delete: `CancelOperation` and `DELETE /images/{id}`
+ask the operation's cancel as the caller once the delete is allowed and
+before it is written (`request_image_delete_then`), so a refused delete
+cancels nothing and an image is never gone before its operation knows.
+A new leader restarts a download from zero: the step records the member
+it runs on in the cursor, and a download that went back under another
+member says `restarted on a new leader`; the runner lets this kind's
+`done` go back (`Work::progress_may_go_back`).
+
 ### Linked disks
 
 A linked disk shares its image's data and stores only its own writes.
@@ -702,6 +731,11 @@ root privileges are needed. Partition numbers don't matter; position does.
 
 **Tests.**
 - `download.rs`: `hashing`.
+- `operations/import_image.rs`: each status and end, a retry's wait, a
+  catalog pull's kernel, a restart on a new leader.
+- `operations/import_image_tests.rs`: the start's one write, a repeated
+  pull, a retry, a delete and a refused one, the kernel, a leader's
+  restart; `random_pulls_against_a_model`.
 - `partition.rs`: `gpt_root_by_type_last`,
   `ubuntu_layout_root_is_partition_one_at_the_end`,
   `gpt_root_not_last_is_refused`, `edit_qcow2_through_shadow_keeps_data`.

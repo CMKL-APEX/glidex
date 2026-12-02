@@ -250,6 +250,15 @@ pub fn error_to_response(error: VmManagerError) -> (StatusCode, Json<ApiError>) 
             }
             (StatusCode::CONFLICT, Json(e))
         }
+        // spec/34-operations.md D29: what waits for an image's pull, with the
+        // operation that follows it.
+        VmManagerError::ImagePulling { operation, .. } => {
+            let mut e = ApiError::new("conflict", error.to_string());
+            if let Some(op) = operation {
+                e = e.with_details(serde_json::json!({ "operation": op }));
+            }
+            (StatusCode::CONFLICT, Json(e))
+        }
         VmManagerError::NotMigrating(_) => (
             StatusCode::CONFLICT,
             Json(ApiError::new("not_migrating", error.to_string())),
@@ -307,6 +316,28 @@ mod tests {
             operation: None,
         });
         assert_eq!((s, e.error.as_str()), (StatusCode::CONFLICT, "migrating"));
+        assert!(e.details.is_null(), "{:?}", e.details);
+    }
+
+    /// spec/34-operations.md D29: a refusal because an image's pull runs is
+    /// `409 conflict`, with the operation when the pull has one.
+    #[test]
+    fn image_pulling_names_the_operation_when_there_is_one() {
+        let (s, Json(e)) = error_to_response(VmManagerError::ImagePulling {
+            message: "kernel k is not ready (downloading)".into(),
+            operation: Some("op-3".into()),
+        });
+        assert_eq!((s, e.error.as_str()), (StatusCode::CONFLICT, "conflict"));
+        assert_eq!(e.details, serde_json::json!({ "operation": "op-3" }));
+        assert_eq!(
+            e.message,
+            "kernel k is not ready (downloading) (operation op-3)"
+        );
+        let (s, Json(e)) = error_to_response(VmManagerError::ImagePulling {
+            message: "kernel k is not ready".into(),
+            operation: None,
+        });
+        assert_eq!((s, e.error.as_str()), (StatusCode::CONFLICT, "conflict"));
         assert!(e.details.is_null(), "{:?}", e.details);
     }
 

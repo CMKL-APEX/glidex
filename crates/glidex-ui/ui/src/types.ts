@@ -575,6 +575,9 @@ export interface ImageInfo {
   info?: ImgInfo;
   /** Deletion requested; the image controller is removing it. */
   deleting?: boolean;
+  /** The long operation of its pull while it runs (spec/34-operations.md D29): a catalog pull's
+   * kernel names its image's. Follow it with `getOperation`. */
+  operation?: string;
 }
 
 /** An image's state without its prefix: `ready`, `downloading`, … (`""` when unset). */

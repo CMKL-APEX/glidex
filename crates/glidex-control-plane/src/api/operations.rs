@@ -83,7 +83,7 @@ pub async fn cancel(c: Caller, Path(id): Path<String>) -> Result<impl IntoRespon
         id,
         ..Default::default()
     };
-    Ok(Proto(StatusCode::OK, svc::cancel_operation(&c, req)?))
+    Ok(Proto(StatusCode::OK, svc::cancel_operation(&c, req).await?))
 }
 
 /// `GET /system/operations` (spec/34-operations.md D13): how operations go,

@@ -333,7 +333,7 @@ fn image_status(img: &Image) -> String {
 
 /// `image …`
 pub async fn image(client: &ApiClient, args: &[&str]) {
-    let u = "Usage: image catalog | list | pull <catalog-key|url> [--name N] [--sha256 H] [--no-kernel] [--firmware-for <cloudhypervisor|qemu|pylon> [--vars-url U] [--vars-sha256 H]] | pull <url> --kernel [--sha256 H] [--initrd-url U [--initrd-sha256 H]] [--cmdline S] | pull --kernel-path P [--initrd-path P] [--cmdline S] | pull --firmware <key> [--name N] | extract-kernel <image> [--name N] | retry <name|id> | rm <name|id>";
+    let u = "Usage: image catalog | list | pull <catalog-key|url> [--name N] [--sha256 H] [--no-kernel] [--firmware-for <cloudhypervisor|qemu|pylon> [--vars-url U] [--vars-sha256 H]] | pull <url> --kernel [--sha256 H] [--initrd-url U [--initrd-sha256 H]] [--cmdline S] | pull --kernel-path P [--initrd-path P] [--cmdline S] | pull --firmware <key> [--name N] | extract-kernel <image> [--name N] | retry <name|id> [--no-wait] | rm <name|id>  (pull waits for the image unless --no-wait)";
     let t = match rpc(client).await {
         Ok(t) => t,
         Err(e) => return err(e),
@@ -492,10 +492,39 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
             req.vars_sha256 = flag_value(args, "--vars-sha256").map(String::from);
             req.name = flag_value(args, "--name").map(String::from);
             req.sha256 = flag_value(args, "--sha256").map(String::from);
-            let img = match svc.pull_image(req).await.map(|r| r.into_owned()) {
-                Ok(r) => r.image.as_option().cloned().unwrap_or_default(),
+            let wait = crate::vm::wait_secs(args).is_some();
+            let (img, op) = match svc.pull_image(req).await.map(|r| r.into_owned()) {
+                Ok(r) => (
+                    r.image.as_option().cloned().unwrap_or_default(),
+                    r.operation.as_option().map(|o| o.id.clone()),
+                ),
                 Err(e) => return err(rpc_err(e)),
             };
+            // A download that an operation follows (spec/34-operations.md
+            // D29): followed through it.
+            if let Some(op) = op {
+                println!(
+                    "{} {} as {} (operation {op})",
+                    "Pulling".green(),
+                    what,
+                    img.name.yellow()
+                );
+                if wait {
+                    follow_pull(client, &img.name, &op).await;
+                }
+                return;
+            }
+            if !wait {
+                println!(
+                    "{} {} as {} (follow it with: image list)",
+                    "Pulling".green(),
+                    what,
+                    img.name.yellow()
+                );
+                return;
+            }
+            // Without one (a host file's import, a kernel extraction, an
+            // older server): the image's record, as before.
             println!(
                 "Pulling {} as {} (Ctrl-C stops watching; the download continues)",
                 what,
@@ -561,19 +590,33 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
         }
-        "retry" => match args.get(1) {
+        "retry" => match args.get(1).filter(|a| !a.starts_with("--")) {
             Some(name) => match svc
                 .retry_image(RetryImageRequest {
                     id: name.to_string(),
                     ..Default::default()
                 })
                 .await
+                .map(|r| r.into_owned())
             {
-                Ok(_) => println!(
-                    "{} {} (follow it with: image list)",
-                    "Downloading again:".green(),
-                    name
-                ),
+                Ok(r) => match r.operation.as_option().map(|o| o.id.clone()) {
+                    Some(op) => {
+                        println!("{} {} (operation {op})", "Downloading again:".green(), name);
+                        if crate::vm::wait_secs(args).is_some() {
+                            let n = r
+                                .image
+                                .as_option()
+                                .map(|i| i.name.clone())
+                                .unwrap_or_else(|| name.to_string());
+                            follow_pull(client, &n, &op).await;
+                        }
+                    }
+                    None => println!(
+                        "{} {} (follow it with: image list)",
+                        "Downloading again:".green(),
+                        name
+                    ),
+                },
                 Err(e) => err(rpc_err(e)),
             },
             None => usage(u),
@@ -671,7 +714,7 @@ fn print_written(d: Option<&Disk>, name: &str) {
 /// its phase and progress, to its end: done prints where the disk is;
 /// failed or cancelled fail the command, as `op watch` does.
 async fn follow_move(client: &ApiClient, id: &str, name: &str, op: &str) {
-    let Some(o) = crate::op::follow(client, op, move_operation_line).await else {
+    let Some(o) = crate::op::follow(client, op, operation_line).await else {
         return;
     };
     match crate::op::state(&o).as_str() {
@@ -725,23 +768,74 @@ async fn disk_datastore_name(client: &ApiClient, id: &str) -> String {
         .unwrap_or(ds)
 }
 
-/// A `move-disk` operation's line while it runs: its message (the phase,
-/// the destination and the mover), and the bytes copied of the disk's size
-/// (spec/34-operations.md D27) once there are any.
-fn move_operation_line(o: &glidex_api::proto::glidex::operation::v1::Operation) -> String {
+/// A `move-disk` or `import-image` operation's line while it runs: its
+/// message (the phase, and what it moves or pulls), and the bytes copied of
+/// the disk's size (spec/34-operations.md D27), or received of the
+/// download's (D29), once there are any; the bytes alone when the size
+/// isn't known (a server that didn't say).
+fn operation_line(o: &glidex_api::proto::glidex::operation::v1::Operation) -> String {
     let mut l = if o.message.is_empty() {
         o.phase.clone()
     } else {
         o.message.clone()
     };
-    if o.unit == "bytes" && o.done > 0 && o.total > 0 {
-        l.push_str(&format!(
-            " ({} of {})",
-            format_bytes(o.done),
-            format_bytes(o.total)
-        ));
+    if o.unit == "bytes" && o.done > 0 {
+        if o.total > 0 {
+            l.push_str(&format!(
+                " ({} of {})",
+                format_bytes(o.done),
+                format_bytes(o.total)
+            ));
+        } else {
+            l.push_str(&format!(" ({})", format_bytes(o.done)));
+        }
     }
     format!("  {l}")
+}
+
+/// Follows a pull through its `import-image` operation (`WatchOperation`,
+/// spec/34-operations.md D29), printing each change of its phase and
+/// progress, to its end: done prints the image ready (and its kernel's end,
+/// for a catalog pull, O11); failed or cancelled fail the command.
+async fn follow_pull(client: &ApiClient, name: &str, op: &str) {
+    let Some(o) = crate::op::follow(client, op, operation_line).await else {
+        return;
+    };
+    for l in pull_end_lines(name, &o) {
+        println!("{l}");
+    }
+    if crate::op::state(&o) != "done" {
+        crate::tenancy::set_failed();
+    }
+}
+
+/// What a pull's end prints: `Ready: <image>`, and the message when it says
+/// more (its kernel); `Cancelled: …` or `Error: …`.
+fn pull_end_lines(
+    name: &str,
+    o: &glidex_api::proto::glidex::operation::v1::Operation,
+) -> Vec<String> {
+    match crate::op::state(o).as_str() {
+        "done" => {
+            let mut v = vec![format!("{} {}", "Ready:".green(), name)];
+            if !o.message.is_empty() && o.message != format!("{name} is ready") {
+                v.push(format!("  {}", o.message));
+            }
+            v
+        }
+        "cancelled" => vec![format!(
+            "{} the pull of {}: {}",
+            "Cancelled:".yellow(),
+            name,
+            o.message
+        )],
+        _ => vec![format!(
+            "{} the pull of {} failed: {}",
+            "Error:".red(),
+            name,
+            o.message
+        )],
+    }
 }
 
 /// A move without an operation (spec/34-operations.md D30, or an older
@@ -1555,19 +1649,75 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            move_operation_line(&o),
+            operation_line(&o),
             "  waiting on node node-a to copy to datastore nfs: the image isn't there yet"
         );
         o.phase = "copying".into();
         o.done = 1_288_490_189;
         o.message = "copying to datastore nfs on node node-a".into();
         assert_eq!(
-            move_operation_line(&o),
+            operation_line(&o),
             "  copying to datastore nfs on node node-a (1.2 GiB of 4.0 GiB)"
         );
         o.message.clear();
         o.total = 0;
-        assert_eq!(move_operation_line(&o), "  copying");
+        // No size known: the bytes alone.
+        assert_eq!(operation_line(&o), "  copying (1.2 GiB)");
+        o.done = 0;
+        assert_eq!(operation_line(&o), "  copying");
+    }
+
+    /// `image pull` through the operation (spec/34-operations.md D29): the
+    /// message and the bytes received of the download's size, the bytes
+    /// alone when the size isn't known; a restart's note; the end's lines.
+    #[test]
+    fn a_pulls_line_and_end_show_the_bytes_and_the_image() {
+        colored::control::set_override(false);
+        use glidex_api::proto::glidex::operation::v1::OperationState;
+        let mut o = Operation {
+            kind: "import-image".into(),
+            phase: "downloading".into(),
+            unit: "bytes".into(),
+            message: "downloading noble".into(),
+            ..Default::default()
+        };
+        assert_eq!(operation_line(&o), "  downloading noble");
+        o.done = 1_288_490_189;
+        assert_eq!(operation_line(&o), "  downloading noble (1.2 GiB)");
+        o.total = 4 << 30;
+        assert_eq!(
+            operation_line(&o),
+            "  downloading noble (1.2 GiB of 4.0 GiB)"
+        );
+        o.message = "downloading noble (restarted on a new leader)".into();
+        o.done = 1 << 20;
+        assert_eq!(
+            operation_line(&o),
+            "  downloading noble (restarted on a new leader) (1.0 MiB of 4.0 GiB)"
+        );
+        o.state = OperationState::OPERATION_STATE_DONE.into();
+        o.message = "noble is ready".into();
+        assert_eq!(pull_end_lines("noble", &o), ["Ready: noble"]);
+        o.message = "noble is ready, but its kernel noble-kernel failed: no kernel".into();
+        assert_eq!(
+            pull_end_lines("noble", &o),
+            [
+                "Ready: noble",
+                "  noble is ready, but its kernel noble-kernel failed: no kernel"
+            ]
+        );
+        o.state = OperationState::OPERATION_STATE_CANCELLED.into();
+        o.message = "cancelled; image i1 was deleted before its pull ended".into();
+        assert_eq!(
+            pull_end_lines("noble", &o),
+            ["Cancelled: the pull of noble: cancelled; image i1 was deleted before its pull ended"]
+        );
+        o.state = OperationState::OPERATION_STATE_FAILED.into();
+        o.message = "checksum mismatch".into();
+        assert_eq!(
+            pull_end_lines("noble", &o),
+            ["Error: the pull of noble failed: checksum mismatch"]
+        );
     }
 
     /// `disk move --cancel`: the disk's move's operation, or why there is

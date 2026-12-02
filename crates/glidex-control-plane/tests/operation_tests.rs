@@ -1023,6 +1023,213 @@ async fn a_disk_moves_cancel_goes_through_its_operation() {
     runner.abort();
 }
 
+/// A new image to download from a URL, as a pull records it.
+fn pulled_image(id: &str, name: &str) -> glidex_control_plane::images::Image {
+    serde_json::from_value(json!({
+        "id": id,
+        "name": name,
+        "source": {"kind": "url", "url": format!("https://example.com/{name}.img")},
+        "status": {"state": "downloading", "received_bytes": 0},
+        "format": "qcow2",
+        "virtual_size_bytes": 0,
+        "file_size_bytes": 0,
+        "sha256": "",
+        "arch": "x86_64",
+        "created_at": 0,
+    }))
+    .unwrap()
+}
+
+/// The download's write of image `id`'s status.
+fn download(m: &glidex_control_plane::state::VmManager, id: &str, status: Value) {
+    let mut i = m.images().get_image(id).unwrap();
+    i.status = serde_json::from_value(status).unwrap();
+    m.images().put_image(&i).unwrap();
+}
+
+/// spec/34-operations.md D28, D29: a pull's `import-image` operation through
+/// the router, with authentication on: the image names it; its progress is
+/// the bytes received, read with `GetOperation`; `CancelOperation` deletes
+/// the image as the caller (`deleteImage`, audited once under it as the
+/// user) and it ends cancelled; `DELETE /images/{id}` does the same; one
+/// that downloads to the end is done; each end is audited once, as
+/// `system:image-import` under `pullImage`; a retry answers a new operation.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_image_pulls_operation_is_followed_and_cancelled_by_deleting_it() {
+    let h = harness();
+    let admin = h.admin("ada");
+    let at = h.token(&admin);
+    let m = h.app.manager.clone();
+    let start = |id: &str, name: &str| -> String {
+        m.__start_pull_for_tests(pulled_image(id, name), None, "api:starter")
+            .unwrap()
+            .1
+            .expect("operations are on")
+            .meta
+            .id
+    };
+    let op = start("im1", "noble-op");
+    let runner = tokio::spawn(glidex_control_plane::operations::runner::run(m.clone()));
+
+    let (st, v) = h.rest("GET", "/images/im1", &at).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["image"]["operation"], op.as_str(), "{v}");
+    download(
+        &m,
+        "im1",
+        json!({"state": "downloading", "received_bytes": 300, "total_bytes": 1000}),
+    );
+    let mut seen = Value::Null;
+    for _ in 0..200 {
+        let (_, v) = h.rest("GET", &format!("/operations/{op}"), &at).await;
+        if num(&v["operation"]["done"]) == 300 {
+            seen = v;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let o = &seen["operation"];
+    assert_eq!(o["kind"], "import-image", "{seen}");
+    assert_eq!(o["target"], "image:im1", "{seen}");
+    assert_eq!(o["unit"], "bytes", "{seen}");
+    assert_eq!(o["phase"], "downloading", "{seen}");
+    assert_eq!(num(&o["total"]), 1000, "{seen}");
+    assert_eq!(o["message"], "downloading noble-op", "{seen}");
+    // Over Connect too.
+    let (st, v) = h.rpc("GetOperation", json!({ "id": op }), &at).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(num(&v["operation"]["done"]), 300, "{v}");
+
+    // The cancel deletes the image, as the caller.
+    let s = h.session(&admin);
+    let (st, v) = h
+        .rest("POST", &format!("/operations/{op}/cancel"), &s)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["operation"]["cancel_requested_by"],
+        format!("api:{admin}"),
+        "{v}"
+    );
+    let (st, v) = h
+        .rest("GET", &format!("/operations/{op}?wait=20"), &at)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["operation"]["state"], "OPERATION_STATE_CANCELLED", "{v}");
+    assert_eq!(
+        v["operation"]["message"], "cancelled; image im1 was deleted before its pull ended",
+        "{v}"
+    );
+    let (st, _) = h.rest("GET", "/images/im1", &at).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // `DELETE /images/{id}` during a pull: cancelled too, as the deleter.
+    let op2 = start("im2", "jammy-op");
+    let (st, v) = h.rest("DELETE", "/images/im2", &s).await;
+    assert!(st.is_success(), "{st} {v}");
+    let (_, v) = h
+        .rest("GET", &format!("/operations/{op2}?wait=20"), &at)
+        .await;
+    assert_eq!(v["operation"]["state"], "OPERATION_STATE_CANCELLED", "{v}");
+    assert_eq!(
+        v["operation"]["cancel_requested_by"],
+        format!("api:{admin}"),
+        "{v}"
+    );
+
+    // A pull to its end: done.
+    let op3 = start("im3", "trixie-op");
+    download(&m, "im3", json!({"state": "verifying"}));
+    download(&m, "im3", json!({"state": "ready"}));
+    let (_, v) = h
+        .rest("GET", &format!("/operations/{op3}?wait=20"), &at)
+        .await;
+    assert_eq!(v["operation"]["state"], "OPERATION_STATE_DONE", "{v}");
+    assert_eq!(v["operation"]["message"], "trixie-op is ready", "{v}");
+    let (_, v) = h.rest("GET", "/images/im3", &at).await;
+    assert!(v["image"]["operation"].is_null(), "{v}");
+
+    // A failed one, retried: a new operation, in the answer.
+    let op4 = start("im4", "alma-op");
+    download(&m, "im4", json!({"state": "failed", "reason": "HTTP 500"}));
+    let (_, v) = h
+        .rest("GET", &format!("/operations/{op4}?wait=20"), &at)
+        .await;
+    assert_eq!(v["operation"]["state"], "OPERATION_STATE_FAILED", "{v}");
+    assert_eq!(v["operation"]["message"], "HTTP 500", "{v}");
+    let (st, v) = h.rest("POST", "/images/im4/retry", &s).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{v}");
+    let op5 = v["operation"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!op5.is_empty() && op5 != op4, "{v}");
+    assert_eq!(v["operation"]["kind"], "import-image", "{v}");
+    assert_eq!(v["image"]["operation"], op5.as_str(), "{v}");
+
+    // Audited: each end once, as the runner's, under `pullImage`; the
+    // cancel's request and the delete's once each, as the user, under
+    // `deleteImage`.
+    let ends = |h: &H, op: &str| -> Vec<Value> {
+        h.audit()
+            .into_iter()
+            .filter(|e| e["details"]["operation"] == op && e["details"]["step"] == "end")
+            .collect()
+    };
+    for (op, state) in [
+        (&op, "cancelled"),
+        (&op2, "cancelled"),
+        (&op3, "done"),
+        (&op4, "failed"),
+    ] {
+        for _ in 0..200 {
+            if !ends(&h, op).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let e = ends(&h, op);
+        assert_eq!(e.len(), 1, "{op}: {e:?}");
+        let e = &e[0];
+        assert_eq!(e["principal"], json!({ "system": "image-import" }), "{e}");
+        assert_eq!(e["action"], "pullImage", "{e}");
+        assert_eq!(e["details"]["kind"], "import-image", "{e}");
+        assert_eq!(e["details"]["started_by"], "api:starter", "{e}");
+        assert_eq!(e["details"]["state"], state, "{e}");
+        if state == "cancelled" {
+            assert_eq!(e["details"]["cancelled_by"], format!("api:{admin}"), "{e}");
+        }
+    }
+    for op in [&op, &op2] {
+        let asked: Vec<Value> = h
+            .audit()
+            .into_iter()
+            .filter(|e| {
+                e["details"]["operation"] == op.as_str()
+                    && e["action"] == "deleteImage"
+                    && e["principal"] != json!({ "system": "image-import" })
+            })
+            .collect();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+    }
+    let cancel = h
+        .audit()
+        .into_iter()
+        .find(|e| e["details"]["operation"] == op.as_str() && e["action"] == "deleteImage")
+        .unwrap();
+    assert_eq!(
+        cancel["details"]["operation_kind"], "import-image",
+        "{cancel}"
+    );
+    // No runner cancel step: the request deleted the image itself.
+    assert!(
+        !h.audit()
+            .iter()
+            .any(|e| e["details"]["operation"] == op.as_str() && e["details"]["step"] == "cancel")
+    );
+    runner.abort();
+}
+
 /// The reason and `glidex.api.v1.ErrorDetails` of a Connect error.
 fn connect_error(v: &Value) -> (Option<String>, Value) {
     use base64::Engine as _;

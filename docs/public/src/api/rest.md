@@ -371,13 +371,18 @@ for an aarch64 VM.
 | `GET` | `/images/catalog` | Built-in cloud images for this host's architecture |
 | `GET` | `/images/firmware-catalog` | Built-in UEFI firmware images |
 | `GET` | `/images` | List images |
-| `POST` | `/images` | Download and verify an image (`catalog`, `url` + `sha256`, or `firmware`); `202` for a new one, `200` with one already in flight. Kernel images: `kind: IMAGE_KIND_KERNEL` with `url`, `initrd_url`, `initrd_sha256` and `cmdline`; `kernel_path` and `initrd_path` (host files); `kernel_from` (extract from a disk image); `with_kernel` (also extract a pulled disk image's kernel). See [Kernel boot](../user-guide/kernel-boot.md#kernel-images) |
+| `POST` | `/images` | Download and verify an image (`catalog`, `url` + `sha256`, or `firmware`); `202` for a new one, `200` with one already in flight. Answers `{image, created, operation}`: `operation` is the `import-image` [operation](#long-operations) that follows a download (a new one, or the running one of the download in flight, which the same pull again answers); absent while some server runs a release before feature level 5, and for a pull that downloads nothing (a host file's import, `kernel_from`). Kernel images: `kind: IMAGE_KIND_KERNEL` with `url`, `initrd_url`, `initrd_sha256` and `cmdline`; `kernel_path` and `initrd_path` (host files); `kernel_from` (extract from a disk image); `with_kernel` (also extract a pulled disk image's kernel). See [Kernel boot](../user-guide/kernel-boot.md#kernel-images) |
 | `GET` | `/images/{id}` | Get an image and its download progress |
-| `DELETE` | `/images/{id}` | Delete, or cancel a download (`?wait=`; `409` while a disk uses it, or a VM boots or keeps a kernel image) |
-| `POST` | `/images/{id}/retry` | Download a failed image again, or run a failed kernel extraction again |
+| `DELETE` | `/images/{id}` | Delete, or cancel a download (`?wait=`; `409` while a disk uses it, or a VM boots or keeps a kernel image). Deleting an image whose pull runs cancels the pull's operation, as you |
+| `POST` | `/images/{id}/retry` | Download a failed image again, or run a failed kernel extraction again. Answers `{image, operation}`: a new `import-image` operation, or the running one when the download is in flight already; `409 conflict` with `details.operation` while the operation of the pull that failed hasn't ended yet (a moment) |
 | `GET` | `/images/{id}/events` | The image's last events |
 | `POST` | `/images/{id}/copies` | Cluster: keep a copy on a node (`{node}`) |
 | `DELETE` | `/images/{id}/copies/{node}` | Cluster: drop a node's copy |
+
+While its pull runs, an image names its long operation in `operation`
+(a catalog pull's kernel image names its image's). A VM that would boot
+a kernel or firmware image still downloading or being extracted is
+`409 conflict`, with the pull's operation in `details.operation`.
 
 ### Disks
 
@@ -838,6 +843,7 @@ Kinds:
 |---|---|---|---|---|
 | `migrate` | `vm:<id>`; read with `readVm` | `POST /vms/{id}/migrate` (`migrateVm`) | `phase` is the migration's (`preparing`, `copying`, `switching`, `cancelling`); `done` of `total` is the memory sent of the VM's, in `bytes` (the VM's `migration.bytes`, capped at `total`; 0 until the copy starts), and `message` names the pass | Takes `migrateVm`. Before the guest has moved, the migration is cancelled and the operation ends `…_CANCELLED` once both nodes have let go; after, the migration finishes and the operation ends `…_DONE` |
 | `move-disk` | `disk:<id>`; read with `readDisk` | `POST /disks/{id}/move` (`moveDisk`) | `phase` is `copying`, `pending` while it waits for its image on the destination, or `cancelling` once its cancel reached the node that copies; `message` names the datastore and the node that copies. `done` of `total` is the bytes copied of the disk's size, in `bytes`: what the copy on the destination takes so far, recorded by the node that copies at most every 2 s, capped at `total` and never going back. A sparse disk's copy writes only its data, so `done` can end short of `total` | Takes `moveDisk`. Before the copy is in place on the destination, the node that copies stops it, deletes its partial copy, and the disk stays where it was: the operation ends `…_CANCELLED`. After, the move finishes and the operation ends `…_DONE` |
+| `import-image` | `image:<id>`; read with `readImage` | `POST /images` from the catalog, a URL or the firmware catalog, when it downloads; `POST /images/{id}/retry` (`pullImage`) | `phase` is `downloading`, `verifying`, `extracting` (a catalog pull's kernel, once the image is ready, or a kernel image's own extraction), or `deleting` once its image is being deleted; `done` of `total` is the bytes received of the download's size, in `bytes` (`total` 0 when the server didn't say). When a change of leader restarts the download from zero, `done` goes back, and `message` says `restarted on a new leader` | Takes `deleteImage` on the image, and is audited under it: the cancel deletes the image with its partial download, as `DELETE /images/{id}` does, and the operation ends `…_CANCELLED`. A delete refused (a disk waiting for the image) is the answer, and cancels nothing |
 
 A `migrate` operation follows the VM's `migration` and ends with it:
 `…_DONE` when the VM has moved, `…_FAILED` with the migration's reason,
@@ -865,6 +871,18 @@ then asks, and its end, as `system:disk-move`, with the operation id and
 who started it. A move whose disk is moved by a node of a release before
 feature level 5 runs without an operation, as before, and can't be
 cancelled.
+
+An `import-image` operation follows its image's `status` and ends with
+it: `…_DONE` when the image is ready (for a catalog pull, once its kernel
+has been extracted too, or has failed: then the message says so),
+`…_FAILED` with the download's reason, and `…_CANCELLED` when the image
+was deleted, through its cancel or `DELETE /images/{id}`. A retry of a
+failed image is a new operation. It has no deadline of its own: the
+download's own tries end it. Its cancel, or the delete, is audited as the
+user who asked, under `deleteImage`; its end as `system:image-import`,
+under `pullImage`, with the operation id and who started it. Pulls start
+operations only once every server runs feature level 5; before, a pull
+runs as before, without one.
 
 In a cluster where some servers still run a release without long
 operations, there are none: lists are empty, and starting one is `503

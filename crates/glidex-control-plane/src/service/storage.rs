@@ -195,6 +195,7 @@ pub fn image_pb(i: &ImageResponse) -> pb::Image {
         info: i.info.as_ref().map(info_pb).into(),
         deleting: i.deleting.then_some(true),
         for_image: i.for_image.clone(),
+        operation: i.operation.clone(),
         owner: i.owner.clone(),
         kernel: i
             .kernel
@@ -650,11 +651,19 @@ pub async fn pull_image(
         kernel_from: req.kernel_from,
         with_kernel: req.with_kernel,
     };
-    let (i, created) = call.manager().pull_image(r).await.map_err(manager_err)?;
+    let (i, created, op) = call
+        .manager()
+        .pull_image(r, &call.actor())
+        .await
+        .map_err(manager_err)?;
     call.set_target(format!("image:{}", i.id));
+    if let Some((op, new)) = &op {
+        super::operation::started(call, op, *new);
+    }
     Ok(pb::PullImageResponse {
         image: image_pb(&i).into(),
         created: Some(created),
+        operation: op.map(|(o, _)| super::operation::op_pb(&o)).into(),
         ..Default::default()
     })
 }
@@ -666,7 +675,16 @@ pub async fn delete_image(
 ) -> ServiceResult<pb::DeleteImageResponse> {
     require_image(call, &req.id)?;
     let m = call.manager();
-    let Some(still) = m.delete_image(&req.id).await.map_err(manager_err)? else {
+    // Deleting an image whose pull runs cancels the pull's operation
+    // (spec/34-operations.md D29): the request's audit names it.
+    if let Some(op) = m.images.get_image(&req.id).ok().and_then(|i| i.operation) {
+        call.detail("operation", serde_json::json!(op));
+    }
+    let Some(still) = m
+        .delete_image(&req.id, &call.actor())
+        .await
+        .map_err(manager_err)?
+    else {
         return Ok(pb::DeleteImageResponse::default());
     };
     let still = match req.wait_secs {
@@ -697,9 +715,16 @@ pub fn retry_image(
 ) -> ServiceResult<pb::RetryImageResponse> {
     call.require(Ent::Cluster, EntitySet::new())?;
     call.set_target(format!("image:{}", req.id));
-    let i = call.manager().retry_image(&req.id).map_err(manager_err)?;
+    let (i, op) = call
+        .manager()
+        .retry_image(&req.id, &call.actor())
+        .map_err(manager_err)?;
+    if let Some((op, new)) = &op {
+        super::operation::started(call, op, *new);
+    }
     Ok(pb::RetryImageResponse {
         image: image_pb(&i).into(),
+        operation: op.map(|(o, _)| super::operation::op_pb(&o)).into(),
         ..Default::default()
     })
 }

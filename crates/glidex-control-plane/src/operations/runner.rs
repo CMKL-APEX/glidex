@@ -74,6 +74,14 @@ pub enum Seen {
         Option<String>,
         super::move_disk::Names,
     ),
+    /// An `import-image` operation's image and, for a catalog pull, its
+    /// kernel image, as the store has them (`None`: deleted), and the member
+    /// the runner runs on (D29, O11, O12).
+    Image {
+        image: Option<Box<crate::images::Image>>,
+        kernel: Option<Box<crate::images::Image>>,
+        member: String,
+    },
 }
 
 /// What a step asks the runner to do outside the store, before it steps
@@ -175,8 +183,11 @@ pub fn advance(ops: &Operations, id: &str, now: u64) -> Result<Next, super::Erro
             message,
             cursor,
         } => {
+            // Progress never goes back, except a pull's restarted from zero
+            // (O12).
+            let back = op.spec.work.progress_may_go_back();
             ops.update(id, |o| {
-                if same(o) && done >= o.status.done {
+                if same(o) && (back || done >= o.status.done) {
                     o.status.phase = phase;
                     o.status.done = done;
                     o.status.total = total;
@@ -248,6 +259,14 @@ fn look(ops: &Operations, op: &Op) -> Result<Seen, super::Error> {
             };
             Seen::Disk(d.map(Box::new), failed, names)
         }
+        Work::ImportImage { image, kernel } => {
+            let (image, kernel) = ops.images(image, kernel.as_deref())?;
+            Seen::Image {
+                image: image.map(Box::new),
+                kernel: kernel.map(Box::new),
+                member: ops.member(),
+            }
+        }
         _ => Seen::Nothing,
     })
 }
@@ -290,6 +309,9 @@ fn finish(
                 Work::MoveDisk { .. } => {
                     o.status.phase = super::move_disk::end_phase(state).to_string()
                 }
+                Work::ImportImage { .. } => {
+                    o.status.phase = super::import_image::end_phase(state).to_string()
+                }
                 _ => {}
             }
         }
@@ -320,6 +342,14 @@ fn step(op: &Op, seen: &Seen, now: u64) -> Step {
                 super::move_disk::step(op, d.as_deref(), failed.as_deref(), names, now)
             }
             _ => Step::Fail("the disk wasn't read".into()),
+        },
+        Work::ImportImage { .. } => match seen {
+            Seen::Image {
+                image,
+                kernel,
+                member,
+            } => super::import_image::step(op, image.as_deref(), kernel.as_deref(), member, now),
+            _ => Step::Fail("the image wasn't read".into()),
         },
         #[cfg(feature = "test-kinds")]
         Work::Sleep { ms, steps, fail } => {
@@ -353,6 +383,7 @@ fn undo(op: &Op) -> String {
         Work::None => "nothing to undo".into(),
         Work::Migrate { .. } => "the migration was asked to cancel".into(),
         Work::MoveDisk { .. } => "the move runs to its end".into(),
+        Work::ImportImage { .. } => "the pull runs to its end".into(),
         #[cfg(feature = "test-kinds")]
         Work::Sleep { steps, .. } => {
             format!("stopped after step {} of {steps}", op.status.done)
@@ -431,6 +462,7 @@ fn may_run(m: &VmManager) -> bool {
 /// Steps operation `id` until it ends, or until this member can't write it.
 async fn follow(m: Arc<VmManager>, id: String, _f: Followed) {
     let ops = m.operations().clone();
+    ops.set_member(&m.local_node_id());
     let mut bell = m.changed.subscribe();
     loop {
         if !may_run(&m) {

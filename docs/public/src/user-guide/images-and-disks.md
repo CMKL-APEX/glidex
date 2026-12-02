@@ -42,7 +42,8 @@ gxctl image catalog
 
 **Web UI:** **Images**, then **Pull** on a catalog entry. The image
 appears under *Cloud images* and shows its download progress, then
-**Ready**.
+**Ready**. Above the tables, each pull shows its phase, a bar of the
+bytes received, and **Cancel pull (deletes the image)**.
 
 **gxctl:**
 
@@ -50,8 +51,27 @@ appears under *Cloud images* and shows its download progress, then
 gxctl image pull ubuntu-24.04
 ```
 
-It follows the download until the image is ready; Ctrl-C stops watching,
-not the download. `--name <name>` names the image (default: the catalog key, or
+It follows the pull's [long operation](../reference/gxctl.md#long-operations)
+to its end, a line per change, with the bytes received:
+
+```text
+Pulling ubuntu-24.04 as ubuntu-24.04 (operation 0123456789abcdef)
+  downloading ubuntu-24.04
+  downloading ubuntu-24.04 (1.2 GiB of 4.0 GiB)
+  verifying ubuntu-24.04 (4.0 GiB of 4.0 GiB)
+  ubuntu-24.04 is ready; extracting its kernel ubuntu-24.04-kernel (4.0 GiB of 4.0 GiB)
+Ready: ubuntu-24.04
+  ubuntu-24.04 is ready, with its kernel ubuntu-24.04-kernel
+```
+
+It exits non-zero if the pull fails or is cancelled; `--no-wait` returns
+at once (follow it later with `gxctl op watch <id>`), and Ctrl-C stops
+following, not the download. A catalog pull ends once its kernel has
+been extracted too; a kernel that couldn't be leaves the image ready,
+and the last line says why. Pulling the same catalog image again while
+it downloads answers the download in flight and its operation. In a
+cluster, a change of leader restarts a download from zero: the count
+goes back, and the line says `restarted on a new leader`. `--name <name>` names the image (default: the catalog key, or
 the file name for a URL); names are 1-64 characters of letters, digits, `.`, `_` and
 `-`.
 
@@ -86,6 +106,14 @@ gxctl image rm my-image
 `ready`, `failed: <reason>`, `missing`), size and source. In the web UI
 the image tables have **Retry** for a failed download, **Cancel** for
 one in progress and **Delete**.
+
+A retry is a new long operation, which `image retry` follows as `image
+pull` does. Cancelling a pull is deleting its image, with what it has
+downloaded: `gxctl image rm`, **Cancel** or **Cancel pull (deletes the
+image)** in the web UI, or `gxctl op cancel <operation>` all do it, and
+the operation ends cancelled. A VM that would boot a kernel or firmware
+image still downloading is refused (`409 conflict`, naming the pull's
+operation in `details.operation`).
 
 An image can't be deleted while a disk is being made from it or a
 linked disk still uses it as its base (see [Clone modes](#clone-modes)).
