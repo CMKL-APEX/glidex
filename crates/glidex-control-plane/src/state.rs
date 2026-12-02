@@ -99,6 +99,17 @@ pub enum VmManagerError {
         datastore: String,
         operation: Option<String>,
     },
+    /// What waits for an image's pull is refused while the pull runs (a VM
+    /// booting a kernel or firmware still being pulled, a retry while the
+    /// last pull's operation hasn't ended):
+    /// `message` says what. `operation`: the `import-image` operation of the
+    /// pull, if it has one (spec/34-operations.md D7, D29), which the API
+    /// answers as `details.operation`, with `409 conflict`. Made with
+    /// [`VmManager::image_pulling`].
+    ImagePulling {
+        message: String,
+        operation: Option<String>,
+    },
 }
 
 pub(crate) fn router_err(e: crate::router::RouterError) -> VmManagerError {
@@ -194,6 +205,14 @@ impl std::fmt::Display for VmManagerError {
                 f,
                 "disk {disk} is moving to datastore {datastore}; wait for the move to end"
             ),
+            VmManagerError::ImagePulling {
+                message,
+                operation: Some(op),
+            } => write!(f, "{message} (operation {op})"),
+            VmManagerError::ImagePulling {
+                message,
+                operation: None,
+            } => write!(f, "{message}"),
             VmManagerError::PreconditionFailed { expected, actual } => {
                 write!(f, "resource version is {}, not {}", actual, expected)
             }
@@ -3256,11 +3275,11 @@ impl VmManager {
             );
         }
         if fw.status != images::ImageStatus::Ready {
-            return Err(ImageError::NotReady(format!(
-                "firmware {} is not ready ({:?})",
-                fw.name, fw.status
-            ))
-            .into());
+            let why = format!("firmware {} is not ready ({:?})", fw.name, fw.status);
+            if fw.in_progress() {
+                return Err(Self::image_pulling(fw, why));
+            }
+            return Err(ImageError::NotReady(why).into());
         }
         Ok(())
     }
@@ -3274,11 +3293,11 @@ impl VmManager {
             return Err(ImageError::NotReady(format!("kernel {} is being deleted", k.name)).into());
         }
         if k.status != images::ImageStatus::Ready {
-            return Err(ImageError::NotReady(format!(
-                "kernel {} is not ready ({:?})",
-                k.name, k.status
-            ))
-            .into());
+            let why = format!("kernel {} is not ready ({:?})", k.name, k.status);
+            if k.in_progress() {
+                return Err(Self::image_pulling(k, why));
+            }
+            return Err(ImageError::NotReady(why).into());
         }
         Ok(())
     }
@@ -4632,10 +4651,18 @@ impl VmManager {
         Ok(self.with_users(r).await)
     }
 
+    /// `POST /images`. With import operations on
+    /// ([`VmManager::import_operations_supported`]), a new download is an
+    /// `import-image` operation's, started as `actor`'s in the image's own
+    /// write (spec/34-operations.md D28, D29), with the kernel a catalog
+    /// pull extracts as part of it (O11); a pull answered with the download
+    /// already in flight answers its running operation too (D6). The image,
+    /// whether it is new, and the operation with whether it is new.
     pub async fn pull_image(
         &self,
         mut req: PullImageRequest,
-    ) -> Result<(ImageResponse, bool), VmManagerError> {
+        actor: &str,
+    ) -> Result<(ImageResponse, bool, Option<(crate::operations::Op, bool)>), VmManagerError> {
         // In a cluster: copies on chosen nodes, and their architecture (§9.2.1–2).
         if !req.nodes.is_empty() || req.keep_server_copy == Some(false) {
             if self.cluster().is_none() {
@@ -4694,30 +4721,158 @@ impl VmManager {
             ))
             .into());
         }
-        let (img, created) = self.images.pull_image(req).await?;
-        if created && img.kind == images::ImageKind::Disk && with_kernel {
+        let ops_on = self.import_operations_supported();
+        // Whether this pull extracts a kernel, decided before the download is
+        // recorded: its operation names the kernel image to come (O11).
+        let kernel_for = |img: &images::Image| -> Option<String> {
+            if img.kind != images::ImageKind::Disk || !with_kernel {
+                return None;
+            }
             if let Some(why) = self.extraction_unavailable(img.arch) {
                 tracing::info!(image = %img.name, "no kernel extracted: {why}");
-            } else {
-                let kernel_name = name.map(|n| {
-                    let mut k = format!("{n}-kernel");
-                    k.truncate(64);
-                    k
-                });
-                match self.images.pull_kernel_from(&img.id, kernel_name, nodes) {
-                    Ok((k, _)) => self.queue.add(Key::Image(k.id)),
-                    Err(e) => tracing::warn!(image = %img.name, "no kernel extracted: {e}"),
-                }
+                return None;
+            }
+            Some(uuid::Uuid::new_v4().to_string())
+        };
+        let mut kernel_id = None;
+        let (img, created, op) = self
+            .images
+            .pull_image_with(req, |img| {
+                kernel_id = kernel_for(img);
+                ops_on.then(|| Self::new_pull_op(&img.id, kernel_id.clone(), actor))
+            })
+            .await?;
+        if op.is_some() {
+            self.operations().wake();
+        }
+        if created && let Some(kid) = kernel_id {
+            let kernel_name = name.map(|n| {
+                let mut k = format!("{n}-kernel");
+                k.truncate(64);
+                k
+            });
+            let link = op.as_ref().map(|o| (kid.clone(), o.meta.id.clone()));
+            let made = match link {
+                Some(link) => self
+                    .images
+                    .pull_kernel_as(&img.id, kernel_name, nodes, Some(link)),
+                None => self.images.pull_kernel_from(&img.id, kernel_name, nodes),
+            };
+            match made {
+                Ok((k, _)) => self.queue.add(Key::Image(k.id)),
+                Err(e) => tracing::warn!(image = %img.name, "no kernel extracted: {e}"),
             }
         }
         self.queue.add(Key::Image(img.id.clone()));
-        Ok((self.images.image_response(&img, false), created))
+        // A pull answered with the download in flight answers its operation
+        // (D6), if it has one.
+        let operation = match op {
+            Some(op) => Some((op, true)),
+            None if !created && ops_on => self.running_pull(&img)?.map(|o| (o, false)),
+            None => None,
+        };
+        Ok((self.images.image_response(&img, false), created, operation))
+    }
+
+    /// A new `import-image` operation of a pull of image `image`, with the
+    /// kernel image `kernel` it extracts (O11), started by `actor`.
+    pub(crate) fn new_pull_op(
+        image: &str,
+        kernel: Option<String>,
+        actor: &str,
+    ) -> crate::operations::Op {
+        crate::operations::new_op(
+            crate::operations::Work::ImportImage {
+                image: image.to_string(),
+                kernel,
+            },
+            crate::operations::image_target(image),
+            actor.to_string(),
+            crate::operations::Scope::default(),
+            None,
+            glidex_ops::now_ms(),
+        )
+    }
+
+    /// A pull's start as [`VmManager::pull_image`] writes it for a new
+    /// download, image `img` (`Downloading`) and, with import operations on,
+    /// its operation in one write, and the kernel image named `kernel` a
+    /// catalog pull extracts, but without its checks and without starting
+    /// the download: for tests of the steps that follow, which play the
+    /// download.
+    #[doc(hidden)]
+    pub fn __start_pull_for_tests(
+        &self,
+        mut img: images::Image,
+        kernel: Option<String>,
+        actor: &str,
+    ) -> Result<(images::Image, Option<crate::operations::Op>), VmManagerError> {
+        let kernel_id = kernel.as_ref().map(|_| uuid::Uuid::new_v4().to_string());
+        let op = self
+            .import_operations_supported()
+            .then(|| Self::new_pull_op(&img.id, kernel_id.clone(), actor));
+        img.operation = op.as_ref().map(|o| o.meta.id.clone());
+        self.images.insert_image_with(&img, op.as_ref())?;
+        if let Some(kid) = kernel_id {
+            let link = op.as_ref().map(|o| (kid, o.meta.id.clone()));
+            self.images
+                .pull_kernel_as(&img.id, kernel, Vec::new(), link)?;
+        }
+        Ok((img, op))
+    }
+
+    /// Whether a pull and its image may name an operation: once every
+    /// server has the operations table and keeps the image's `operation`
+    /// when it writes the image as the leader (spec/34-operations.md D30,
+    /// [`IMPORT_OPERATION_FEATURE_LEVEL`](crate::operations::IMPORT_OPERATION_FEATURE_LEVEL)).
+    /// Below that, a pull runs as before, without one. Always on a
+    /// standalone host.
+    pub fn import_operations_supported(&self) -> bool {
+        self.operations_supported()
+            && match self.cluster() {
+                None => true,
+                Some(c) => c.feature_level() >= crate::operations::IMPORT_OPERATION_FEATURE_LEVEL,
+            }
+    }
+
+    /// The running operation image `img`'s pull names, if any.
+    pub(crate) fn running_pull(
+        &self,
+        img: &images::Image,
+    ) -> Result<Option<crate::operations::Op>, VmManagerError> {
+        let Some(id) = &img.operation else {
+            return Ok(None);
+        };
+        Ok(self
+            .operations()
+            .get(id)
+            .map_err(|e| VmManagerError::PersistenceError(e.to_string()))?
+            .filter(|o| o.running()))
+    }
+
+    /// The refusal of an action on image `img` that waits for its pull
+    /// (spec/34-operations.md D7): `409 conflict`, with the pull's
+    /// operation, which the image names while its pull runs; `why` says
+    /// what was refused.
+    pub(crate) fn image_pulling(img: &images::Image, why: String) -> VmManagerError {
+        VmManagerError::ImagePulling {
+            message: why,
+            operation: img.operation.clone(),
+        }
     }
 
     /// Delete an image (or cancel its download): refused while a disk
     /// depends on it; otherwise a deletion request the image controller
     /// finishes. `None` once gone, else the image still being deleted.
-    pub async fn delete_image(&self, key: &str) -> Result<Option<ImageResponse>, VmManagerError> {
+    ///
+    /// Deleting an image whose pull runs is that pull's cancel
+    /// (spec/34-operations.md D29): its operation is asked to stop, as
+    /// `actor`, before the delete is written, so it ends `cancelled`.
+    pub async fn delete_image(
+        &self,
+        key: &str,
+        actor: &str,
+    ) -> Result<Option<ImageResponse>, VmManagerError> {
         let img = {
             // Held across the check and the request, so create_vm (which
             // holds the write lock) can't pick it up in between.
@@ -4737,7 +4892,24 @@ impl VmManager {
                 ))
                 .into());
             }
-            self.images.request_image_delete(key)?
+            let ops = self.operations().clone();
+            let ops_on = self.import_operations_supported();
+            self.images.request_image_delete_then(key, |img| {
+                // The pull of this image, while it runs (its kernel's
+                // extraction too, O11); a catalog pull's kernel being
+                // deleted leaves its pull running.
+                if !ops_on {
+                    return Ok(());
+                }
+                if let Some(op) = ops
+                    .running_on(&crate::operations::image_target(&img.id))
+                    .map_err(|e| ImageError::Storage(e.to_string()))?
+                {
+                    ops.cancel(&op.meta.id, actor, glidex_ops::now_ms())
+                        .map_err(|e| ImageError::Storage(e.to_string()))?;
+                }
+                Ok(())
+            })?
         };
         self.reconcile_now(Key::Image(img.id.clone())).await?;
         Ok(self

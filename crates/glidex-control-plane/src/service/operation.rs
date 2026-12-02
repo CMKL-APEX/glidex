@@ -5,7 +5,8 @@
 //! decided per operation (D17). Seeing one takes reading its target (the
 //! kind says with which action): one the caller can't see is not found,
 //! and lists leave it out. Cancelling one takes the action that starts its
-//! kind, and is audited under that action.
+//! kind (a pull's, which deletes its image, `deleteImage`), and is audited
+//! under that action.
 //!
 //! Until every server has the operations table (D15) there are none: lists
 //! are empty, and a start answers `503`.
@@ -236,15 +237,20 @@ pub async fn open_watch(
 }
 
 /// `CancelOperation`, `POST /operations/{id}/cancel` (D5): asks it to stop;
-/// its runner ends it. Takes the action that starts its kind, and is
-/// audited under it, as the caller. One that has ended is answered as it
-/// is.
-pub fn cancel_operation(
+/// its runner ends it. Takes the action that cancels its kind (the one that
+/// starts it, but `deleteImage` for a pull), and is audited under it, as the
+/// caller. One that has ended is answered as it is.
+///
+/// A pull's cancel is today's, deleting its image (D29): the request deletes
+/// it as the caller, which asks the operation's cancel first
+/// ([`crate::state::VmManager::delete_image`]); a delete refused (a disk
+/// waiting for the image) is the answer, and cancels nothing.
+pub async fn cancel_operation(
     call: &Call,
     req: pb::CancelOperationRequest,
 ) -> ServiceResult<pb::CancelOperationResponse> {
     let op = find(call, &req.id)?;
-    let action = op.spec.work.start_action();
+    let action = op.spec.work.cancel_action();
     call.audit_as(action);
     call.set_target(op.spec.target.clone());
     if let Some(p) = &op.meta.scope.project {
@@ -254,6 +260,16 @@ pub fn cancel_operation(
     call.detail("operation_kind", serde_json::json!(op.spec.work.kind()));
     let (ent, es) = op.spec.work.target_entity(&op.meta.scope);
     call.require_action(action, ent, es, &[])?;
+    if let Work::ImportImage { image, .. } = &op.spec.work
+        && op.running()
+    {
+        match call.manager().delete_image(image, &call.actor()).await {
+            // Gone already: the cancel below ends it.
+            Ok(_)
+            | Err(crate::state::VmManagerError::Image(crate::images::ImageError::NotFound(_))) => {}
+            Err(e) => return Err(crate::api::error_to_response(e).into()),
+        }
+    }
     let op = call
         .manager()
         .operations()

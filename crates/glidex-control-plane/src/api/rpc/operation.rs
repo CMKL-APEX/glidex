@@ -72,7 +72,7 @@ impl OperationService for Svc {
     ) -> ServiceResult<CancelOperationResponse> {
         let req = req.to_owned_message();
         unary(&self.app, &ctx, |c| async move {
-            svc::cancel_operation(&c.expect("authenticated operation"), req)
+            svc::cancel_operation(&c.expect("authenticated operation"), req).await
         })
         .await
     }

@@ -18,9 +18,12 @@
 //!
 //! The kinds: `migrate` (OP2, [`migrate`]), which follows a live
 //! migration's record on the VM (D19); `move-disk` (OP3, [`move_disk`]),
-//! which follows a disk's `moving` (D24); and `sleep`, which only steps and
-//! waits, when the `test-kinds` feature is on (D16), for tests.
+//! which follows a disk's `moving` (D24); `import-image` (OP3,
+//! [`import_image`]), which follows a pulled image's `status` (D29); and
+//! `sleep`, which only steps and waits, when the `test-kinds` feature is on
+//! (D16), for tests.
 
+pub mod import_image;
 pub mod migrate;
 pub mod move_disk;
 pub mod runner;
@@ -50,6 +53,11 @@ pub const MIGRATE_OPERATION_FEATURE_LEVEL: u32 = 4;
 /// while it moves it, and one of a lower level would drop `moving.operation`
 /// and the disk's `operation`, which the leader would refuse.
 pub const MOVE_OPERATION_FEATURE_LEVEL: u32 = 5;
+
+/// The feature level every server needs before a pull and its image name an
+/// operation (spec/34-operations.md D30): the leader writes the image, and
+/// a leader of a lower level would drop the image's `operation`.
+pub const IMPORT_OPERATION_FEATURE_LEVEL: u32 = 5;
 
 /// Finished operations are kept a week, then pruned by the leader (D2).
 pub const KEEP: Duration = Duration::from_secs(7 * 86_400);
@@ -98,6 +106,15 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         flatten: bool,
     },
+    /// A pull of image `image` (an id): `POST /images` from the catalog or a
+    /// URL, or `POST /images/{id}/retry` (D28). With `kernel`, the kernel
+    /// image a catalog pull extracts from it (O11), which the operation
+    /// waits for too. Its step follows the images' `status` (D29).
+    ImportImage {
+        image: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kernel: Option<String>,
+    },
     /// Test only (D16): `steps` steps, `ms` apart. The first `fail` tries
     /// fail (retried with backoff, D4).
     #[cfg(feature = "test-kinds")]
@@ -128,6 +145,12 @@ pub fn disk_target(id: &str) -> String {
     format!("disk:{id}")
 }
 
+/// The target of an operation on image `id` (`image:<id>`, the target of
+/// the image's own requests' audit lines).
+pub fn image_target(id: &str) -> String {
+    format!("image:{id}")
+}
+
 impl Work {
     /// The kind's name, as the API shows it.
     pub fn kind(&self) -> &'static str {
@@ -135,6 +158,7 @@ impl Work {
             Work::None => "none",
             Work::Migrate { .. } => "migrate",
             Work::MoveDisk { .. } => "move-disk",
+            Work::ImportImage { .. } => "import-image",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "sleep",
         }
@@ -149,6 +173,8 @@ impl Work {
             // The bytes written to the destination, against the disk's
             // estimated size (D27).
             Work::MoveDisk { .. } => "bytes",
+            // The bytes received, against the download's size (D29).
+            Work::ImportImage { .. } => "bytes",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "steps",
         }
@@ -159,6 +185,7 @@ impl Work {
         match *self {
             Work::Migrate { .. } => "migration",
             Work::MoveDisk { .. } => "disk-move",
+            Work::ImportImage { .. } => "image-import",
             _ => self.kind(),
         }
     }
@@ -171,8 +198,19 @@ impl Work {
             Work::None => "snapshotCluster",
             Work::Migrate { .. } => "migrateVm",
             Work::MoveDisk { .. } => "moveDisk",
+            Work::ImportImage { .. } => "pullImage",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "snapshotCluster",
+        }
+    }
+
+    /// The Cedar action that cancelling it takes, on its target, and under
+    /// which the cancel's request is audited (D17): the start's, except for
+    /// a pull, whose cancel deletes its image (D29), so takes `deleteImage`.
+    pub fn cancel_action(&self) -> &'static str {
+        match *self {
+            Work::ImportImage { .. } => "deleteImage",
+            _ => self.start_action(),
         }
     }
 
@@ -198,6 +236,12 @@ impl Work {
                 }
                 ("readDisk", e, es)
             }
+            // Images aren't a project's: reading one is `readImage` on it.
+            Work::ImportImage { image, .. } => {
+                let mut es = EntitySet::new();
+                es.image(image);
+                ("readImage", Ent::Image(image.clone()), es)
+            }
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => ("readCluster", Ent::Cluster, EntitySet::new()),
         }
@@ -213,22 +257,36 @@ impl Work {
     /// migration has none of its own: its record's time limits end it
     /// (O7). Nor has a move: the mover's copy ends it, and its mover fails
     /// a move that waits for its image (`MovePending`) more than an hour
-    /// (O10).
+    /// (O10). Nor has a pull: the download's own tries end it.
     pub fn default_deadline(&self) -> Option<Duration> {
         match *self {
-            Work::None | Work::Migrate { .. } | Work::MoveDisk { .. } => None,
+            Work::None
+            | Work::Migrate { .. }
+            | Work::MoveDisk { .. }
+            | Work::ImportImage { .. } => None,
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => Some(Duration::from_secs(600)),
         }
     }
 
     /// How it takes a cancel (D5): a migration's and a disk move's are asked
-    /// once of the work they follow (D21, D26).
+    /// once of the work they follow (D21, D26). A pull's cancel is its
+    /// image's delete, which the cancel's request makes itself (D29); the
+    /// runner follows the image to its end.
     pub fn on_cancel(&self) -> OnCancel {
         match *self {
-            Work::Migrate { .. } | Work::MoveDisk { .. } => OnCancel::Follow,
+            Work::Migrate { .. } | Work::MoveDisk { .. } | Work::ImportImage { .. } => {
+                OnCancel::Follow
+            }
             _ => OnCancel::Undo,
         }
+    }
+
+    /// Whether its progress may go back. The runner keeps `done` from going
+    /// back, except for a pull, whose download a new leader restarts from
+    /// zero: it shows that rather than pretending (O12).
+    pub fn progress_may_go_back(&self) -> bool {
+        matches!(self, Work::ImportImage { .. })
     }
 }
 
@@ -246,6 +304,8 @@ impl glidex_ops::Work for Work {
             // One move runs per disk; the start says whether another
             // answers it (the same destination) or `409` (D25).
             (Work::MoveDisk { disk: a, .. }, Work::MoveDisk { disk: b, .. }) => a == b,
+            // One pull runs per image (D6).
+            (Work::ImportImage { image: a, .. }, Work::ImportImage { image: b, .. }) => a == b,
             _ => self == other,
         }
     }
@@ -302,6 +362,8 @@ pub struct Operations {
     runner: glidex_ops::Ops<Glidex, Work, Scope>,
     /// Wakes the runner: a start or a cancel to act on now.
     wake: tokio::sync::Notify,
+    /// See [`Operations::member`].
+    member: std::sync::Mutex<String>,
 }
 
 impl Operations {
@@ -311,6 +373,7 @@ impl Operations {
             api: glidex_ops::Ops::replicated(db.clone(), TableId::Operations, Origin::Api),
             runner: glidex_ops::Ops::replicated(db, TableId::Operations, Origin::Operations),
             wake: tokio::sync::Notify::new(),
+            member: std::sync::Mutex::new(String::new()),
         }
     }
 
@@ -337,6 +400,32 @@ impl Operations {
         Ok(crate::store::stored_disk_and_failure(
             &self.db, id, since_ms,
         )?)
+    }
+
+    /// Image `id` and, if it has one, the kernel image `kernel`, as the store
+    /// has them now (`None`: deleted), in one read after the operation's
+    /// record: what an `import-image` step follows (D29).
+    pub fn images(
+        &self,
+        id: &str,
+        kernel: Option<&str>,
+    ) -> Result<(Option<crate::images::Image>, Option<crate::images::Image>), Error> {
+        Ok(crate::store::stored_images(&self.db, id, kernel)?)
+    }
+
+    /// The member this runner runs on (a node id), which a pull's step
+    /// records with its progress, so that a new leader's restart of the
+    /// download says so (O12). Set by the runner.
+    pub fn member(&self) -> String {
+        self.member
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Sets [`member`](Self::member).
+    pub fn set_member(&self, id: &str) {
+        *self.member.lock().unwrap_or_else(|e| e.into_inner()) = id.to_string();
     }
 
     /// Datastore `id`'s name, for an operation's messages; `None` if it
@@ -425,3 +514,6 @@ mod migrate_tests;
 
 #[cfg(test)]
 mod move_disk_tests;
+
+#[cfg(test)]
+mod import_image_tests;

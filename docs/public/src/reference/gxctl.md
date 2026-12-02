@@ -139,14 +139,14 @@ Private key files are refused before anything is sent. See
 |---|---|
 | `image catalog` | Built-in cloud images and UEFI firmware |
 | `image list`, `images` | Images and their state. Kernel images show as `kernel <release>`, in state `extracting` until ready; the source of an extracted one is `extracted: <partition>:<path>` |
-| `image pull <catalog-key\|https-url> [--name N] [--sha256 H]` | Download and verify an image, showing progress. A catalog pull also extracts the image's kernel as `<name>-kernel` where the host can |
+| `image pull <catalog-key\|https-url> [--name N] [--sha256 H] [--no-wait]` | Download and verify an image, showing progress. A catalog pull also extracts the image's kernel as `<name>-kernel` where the host can. With a [long operation](#long-operations) (its id printed), it follows that: a line per change of the phase and the bytes received (`downloading noble (1.2 GiB of 4.0 GiB)`), then `Ready: <image>` (and how its kernel ended, for a catalog pull), exiting non-zero when the pull fails or is cancelled; `--no-wait` returns at once. Without one (a server before feature level 5, or a pull that downloads nothing), it follows the image as before. Ctrl-C stops following, not the download |
 | `image pull --firmware <key> [--name N]` | Download UEFI firmware from the catalog (`cloudhv-edk2`, `ovmf`) |
 | `image pull <url> --firmware-for <cloudhypervisor\|qemu\|pylon> [--vars-url U] [--vars-sha256 H]` | Download firmware from a URL (QEMU: with its variable store) |
 | `image pull <key> --no-kernel` | Pull a catalog image without taking its kernel out |
 | `image pull <url> --kernel [--sha256 H] [--initrd-url U] [--initrd-sha256 H] [--cmdline C]` | Download a kernel image |
 | `image pull --kernel-path P [--initrd-path P] [--cmdline C]` | Copy a kernel image from host files (administrators) |
 | `image extract-kernel <image> [--name N]`, `image pull --kernel-from <image>` | Take the kernel out of a disk image |
-| `image retry <image>` | Download a failed image again, or run a failed kernel extraction again |
+| `image retry <image> [--no-wait]` | Download a failed image again, or run a failed kernel extraction again: a new [long operation](#long-operations), followed as `image pull` follows one |
 | `image rm <image>` | Delete an image; refused (`409`) while a disk uses it, or a VM boots or keeps a kernel image |
 | `disk list`, `disks` | List disks |
 | `disk show <disk>` | Details, datastore and partitions |
@@ -392,7 +392,14 @@ disk's size), waits for its image or is cancelling. `op cancel` (or
 `disk move --cancel <disk>`) stops the copy and leaves the disk where it
 was (the operation ends cancelled), unless the copy is already in place
 on the destination: then the move finishes, and the operation ends
-done.
+done. An image's pull is one too, of kind `import-image` on target
+`image:<id>`: its id is the image's `operation` while it downloads (and,
+for a catalog pull, until its kernel has been extracted), and `op watch`
+shows the bytes received. `op cancel` deletes the image, as `image rm`
+does (it takes the right to delete it), and the operation ends
+cancelled; `image rm` during a pull cancels it the same way. When a
+change of leader restarts a download from zero, its progress goes back,
+and the message says `restarted on a new leader`.
 
 | Command | Effect |
 |---|---|

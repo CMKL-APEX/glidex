@@ -230,8 +230,23 @@ impl VmManager {
         }
     }
 
-    /// `POST /images/{id}/retry`: download a failed image again (D19).
-    pub fn retry_image(&self, key: &str) -> Result<crate::images::ImageResponse, VmManagerError> {
+    /// `POST /images/{id}/retry`: download a failed image again (D19). With
+    /// import operations on, the retry is a new `import-image` operation,
+    /// started as `actor`'s in the image's write that asks it
+    /// (spec/34-operations.md D28, D29); a retry of an image whose pull is
+    /// in flight answers that pull's operation (D6). Refused while the
+    /// operation of the pull that failed hasn't ended yet (one per image).
+    pub fn retry_image(
+        &self,
+        key: &str,
+        actor: &str,
+    ) -> Result<
+        (
+            crate::images::ImageResponse,
+            Option<(crate::operations::Op, bool)>,
+        ),
+        VmManagerError,
+    > {
         let mut img = self.images.get_image(key)?;
         if img.deletion_requested_at.is_some() {
             return Err(crate::images::ImageError::InvalidImage(format!(
@@ -240,24 +255,66 @@ impl VmManager {
             ))
             .into());
         }
+        let ops_on = self.import_operations_supported();
+        let ops_err = |e: crate::operations::Error| VmManagerError::PersistenceError(e.to_string());
+        let mut operation = None;
         if matches!(img.status, ImageStatus::Failed { .. }) {
-            img.retry_seq = img.retry_seq.max(img.applied_retry_seq) + 1;
-            self.images.put_image(&img)?;
+            if img.retry_pending() {
+                // Asked already: the same retry (D6).
+                operation = self.running_pull(&img)?.map(|o| (o, false));
+            } else {
+                let target = crate::operations::image_target(&img.id);
+                if ops_on
+                    && let Some(op) = self.operations().running_on(&target).map_err(ops_err)?
+                {
+                    return Err(VmManagerError::ImagePulling {
+                        message: format!(
+                            "image {}'s last pull hasn't ended yet; retry in a moment",
+                            img.name
+                        ),
+                        operation: Some(op.meta.id),
+                    });
+                }
+                img.retry_seq = img.retry_seq.max(img.applied_retry_seq) + 1;
+                let op = ops_on.then(|| {
+                    crate::operations::new_op(
+                        crate::operations::Work::ImportImage {
+                            image: img.id.clone(),
+                            kernel: None,
+                        },
+                        target,
+                        actor.to_string(),
+                        crate::operations::Scope::default(),
+                        None,
+                        glidex_ops::now_ms(),
+                    )
+                });
+                img.operation = op.as_ref().map(|o| o.meta.id.clone());
+                self.images.put_image_with(&img, op.as_ref())?;
+                if op.is_some() {
+                    self.operations().wake();
+                }
+                operation = op.map(|o| (o, true));
+            }
             let _ = self.store.push_event(
                 &event_key("image", &img.id),
                 Event::new("api", EventKind::Normal, "RetryRequested", ""),
             );
             self.queue.add(Key::Image(img.id.clone()));
-        } else if !matches!(
+        } else if matches!(
             img.status,
             ImageStatus::Downloading { .. } | ImageStatus::Verifying
         ) {
+            if ops_on {
+                operation = self.running_pull(&img)?.map(|o| (o, false));
+            }
+        } else {
             return Err(crate::images::ImageError::InvalidImage(format!(
                 "image {} has not failed ({:?})",
                 img.name, img.status
             ))
             .into());
         }
-        Ok(self.images.image_response(&img, false))
+        Ok((self.images.image_response(&img, false), operation))
     }
 }

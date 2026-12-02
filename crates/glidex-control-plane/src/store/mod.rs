@@ -710,6 +710,30 @@ pub fn stored_disk_and_failure(
     Ok((disk, failed))
 }
 
+/// Image `id` and, if asked, image `kernel`, as the store has them (`None`:
+/// no such record), in one read: what a pull's operation follows
+/// (spec/34-operations.md D29, O11).
+pub fn stored_images(
+    db: &Db,
+    id: &str,
+    kernel: Option<&str>,
+) -> Result<(Option<images::Image>, Option<images::Image>), StoreError> {
+    let txn = db.begin_read()?;
+    let Ok(t) = txn.open_table(images::IMAGES_TABLE) else {
+        return Ok((None, None));
+    };
+    let read = |k: &str| -> Result<Option<images::Image>, StoreError> {
+        Ok(t.get(k)?
+            .and_then(|v| serde_json::from_slice(v.value()).ok()))
+    };
+    let image = read(id)?;
+    let kernel = match kernel {
+        Some(k) => read(k)?,
+        None => None,
+    };
+    Ok((image, kernel))
+}
+
 fn read_vm(tx: &Tx<'_>, id: &str) -> Result<Option<Vm>, PersistenceError> {
     let table = tx.open_table(VMS_TABLE)?;
     let vm = table

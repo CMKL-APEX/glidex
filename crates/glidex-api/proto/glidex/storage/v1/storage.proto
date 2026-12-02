@@ -329,6 +329,10 @@ message Image {
   optional string for_image = 22 [json_name = "for_image"];
   // The VM a kernel extracted from its own disk belongs to.
   optional string owner = 23;
+  // The running long operation of its pull (spec/34-operations.md D7, D29):
+  // set while a pull (a download, a retry, or a catalog pull's kernel
+  // extraction) that an `import-image` operation follows runs.
+  optional string operation = 24;
 }
 
 message KernelInfo {
@@ -444,6 +448,12 @@ message PullImageResponse {
   Image image = 1;
   // A new download (REST: `202`); else the one already in flight (`200`).
   optional bool created = 2;
+  // The `import-image` operation that follows the download
+  // (spec/34-operations.md D28, D29): a new one, or the running one of the
+  // download in flight, which a repeated pull answers. Unset below feature
+  // level 5, and for a pull that downloads nothing (a host file's import, a
+  // kernel extraction).
+  glidex.operation.v1.Operation operation = 3;
 }
 
 message DeleteImageRequest {
@@ -461,6 +471,10 @@ message RetryImageRequest {
 }
 message RetryImageResponse {
   Image image = 1;
+  // The `import-image` operation that follows the download again
+  // (spec/34-operations.md D28, D29): a new one, or the running one when the
+  // download is in flight already. Unset below feature level 5.
+  glidex.operation.v1.Operation operation = 2;
 }
 
 message AddImageCopyRequest {

@@ -250,7 +250,7 @@ pub struct FileMeta {
     pub size_bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Image {
     pub id: String,
     pub name: String,
@@ -320,6 +320,38 @@ pub struct Image {
     /// copy of the disk image. It reports the result in its cache row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extract_node: Option<String>,
+    /// The running `import-image` operation of its pull, while the pull runs
+    /// (spec/34-operations.md D7, D29): set in the write that starts it (a
+    /// pull, a retry, and the kernel a catalog pull extracts, O11), and
+    /// cleared by the write that ends it ([`Image::end_operation`]). Written
+    /// only once every server has feature level 5 (D30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+}
+
+impl Image {
+    /// Whether its pull (a download, or an extraction) is under way.
+    pub fn in_progress(&self) -> bool {
+        matches!(
+            self.status,
+            ImageStatus::Downloading { .. } | ImageStatus::Verifying | ImageStatus::Extracting
+        )
+    }
+
+    /// Whether a retry has been asked that hasn't started yet (D19).
+    pub fn retry_pending(&self) -> bool {
+        matches!(self.status, ImageStatus::Failed { .. }) && self.retry_seq > self.applied_retry_seq
+    }
+
+    /// Clears `operation` once its pull has ended (ready, failed with no
+    /// retry asked, missing): every write of the image goes through this,
+    /// so the write that ends a pull clears it (D7), as the mover's ending
+    /// write clears a disk's.
+    pub fn end_operation(&mut self) {
+        if !self.in_progress() && !self.retry_pending() {
+            self.operation = None;
+        }
+    }
 }
 
 fn keep_copies() -> bool {
@@ -859,6 +891,10 @@ pub struct ImageResponse {
     /// Deletion requested and not finished yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deleting: bool,
+    /// The running `import-image` operation of its pull
+    /// (spec/34-operations.md D29).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1564,8 +1600,19 @@ impl ImageManager {
 
     /// Record a new image.
     fn insert_image(&self, img: &Image) -> Result<(), ImageError> {
+        self.insert_image_with(img, None)
+    }
+
+    /// Records new image `img` and, with `op`, its pull's operation in the
+    /// same write, the API's (spec/34-operations.md D29: neither is ever
+    /// stored without the other).
+    pub(crate) fn insert_image_with(
+        &self,
+        img: &Image,
+        op: Option<&crate::operations::Op>,
+    ) -> Result<(), ImageError> {
         let mut cache = glidex_raftstore::wait::write(&self.images).unwrap();
-        self.write_image(img)?;
+        self.write_image(img, op)?;
         cache.insert(img.id.clone(), img.clone());
         drop(cache);
         Ok(())
@@ -1575,29 +1622,58 @@ impl ImageManager {
     /// minutes), so two rules keep a deletion from being undone: an image
     /// no longer recorded stays gone (the write is dropped), and a
     /// requested deletion is kept.
+    ///
+    /// An image's `operation` goes with the write that ends its pull
+    /// ([`Image::end_operation`]).
     pub fn put_image(&self, img: &Image) -> Result<(), ImageError> {
+        self.put_image_with(img, None)
+    }
+
+    /// [`put_image`](Self::put_image), with `op`, a new operation of its
+    /// pull (a retry's), in the same write, the API's.
+    pub(crate) fn put_image_with(
+        &self,
+        img: &Image,
+        op: Option<&crate::operations::Op>,
+    ) -> Result<(), ImageError> {
         let mut cache = glidex_raftstore::wait::write(&self.images).unwrap();
         let Some(current) = cache.get(&img.id) else {
             return Ok(());
         };
         let mut img = img.clone();
         img.deletion_requested_at = img.deletion_requested_at.or(current.deletion_requested_at);
-        self.write_image(&img)?;
+        img.end_operation();
+        self.write_image(&img, op)?;
         cache.insert(img.id.clone(), img);
         drop(cache);
         Ok(())
     }
 
-    fn write_image(&self, img: &Image) -> Result<(), ImageError> {
+    /// Writes `img`, and with `op` that operation's new row, in one write:
+    /// the API's when it starts an operation (spec/34-operations.md D15),
+    /// else the images' own.
+    fn write_image(
+        &self,
+        img: &Image,
+        op: Option<&crate::operations::Op>,
+    ) -> Result<(), ImageError> {
         let bytes = serde_json::to_vec(img).map_err(storage)?;
-        let txn = self
-            .db
-            .begin(crate::store::Origin::Images)
-            .map_err(storage)?;
+        let origin = match op {
+            Some(_) => crate::store::Origin::Api,
+            None => crate::store::Origin::Images,
+        };
+        let txn = self.db.begin(origin).map_err(storage)?;
         txn.open_table(IMAGES_TABLE)
             .map_err(storage)?
             .insert(img.id.as_str(), bytes.as_slice())
             .map_err(storage)?;
+        if let Some(op) = op {
+            let row = crate::operations::row(op).map_err(storage)?;
+            txn.open_table(crate::store::TableId::Operations.definition())
+                .map_err(storage)?
+                .insert(op.meta.id.as_str(), row.as_slice())
+                .map_err(storage)?;
+        }
         txn.commit().map_err(storage)
     }
 
@@ -1608,6 +1684,7 @@ impl ImageManager {
         if let Some(current) = cache.get(&img.id) {
             let mut img = img.clone();
             img.deletion_requested_at = img.deletion_requested_at.or(current.deletion_requested_at);
+            img.end_operation();
             cache.insert(img.id.clone(), img);
             drop(cache);
         }
@@ -1823,6 +1900,7 @@ impl ImageManager {
             owner: img.owner.clone(),
             info,
             deleting: img.deletion_requested_at.is_some(),
+            operation: img.operation.clone(),
         }
     }
 
@@ -2031,8 +2109,22 @@ impl ImageManager {
     /// disk depends on it: a linked disk (its backing file), a disk waiting
     /// for it, or a clone in progress.
     pub fn request_image_delete(&self, key: &str) -> Result<Image, ImageError> {
+        self.request_image_delete_then(key, |_| Ok(()))
+    }
+
+    /// [`request_image_delete`](Self::request_image_delete), calling `before`
+    /// once the delete is allowed, before it is written: a pull's operation
+    /// is cancelled there (spec/34-operations.md D29), so a refused delete
+    /// cancels nothing, and the image is never gone before its operation
+    /// knows it was asked to stop.
+    pub fn request_image_delete_then(
+        &self,
+        key: &str,
+        before: impl FnOnce(&Image) -> Result<(), ImageError>,
+    ) -> Result<Image, ImageError> {
         let img = self.get_image(key)?;
         if img.deletion_requested_at.is_some() {
+            before(&img)?;
             return Ok(img);
         }
         // Held across the check and the write, so a clone that starts now
@@ -2074,6 +2166,7 @@ impl ImageManager {
                 waiting.join(", ")
             )));
         }
+        before(&img)?;
         let mut img = img;
         img.deletion_requested_at = Some(now());
         self.put_image(&img)?;
@@ -2284,6 +2377,7 @@ mod tests {
             for_image: None,
             owner: None,
             extract_node: None,
+            operation: None,
         };
         mgr.insert_image(&img).unwrap();
         let hold = mgr.hold_image("img-1");
