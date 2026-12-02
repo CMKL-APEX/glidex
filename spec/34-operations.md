@@ -195,7 +195,7 @@ Run on 2026-12-01 on the test cluster, at glidex `6a2dd4f` (feature level 4 on e
 
 ### OP3's tasks
 
-The design is D24–D30 (settled 2026-12-01, with O9–O12 answered). Task 6 adds D31 and 24-storage.md S41, proposed 2026-12-03 with O13 and O14 open.
+The design is D24–D30 (settled 2026-12-01, with O9–O12 answered). Task 6 adds D31 and 24-storage.md S41, proposed 2026-12-03, with O13 answered from hyperstor's code and O14 open.
 
 | # | Task | State |
 |---|---|---|
@@ -242,7 +242,7 @@ Open:
 | # | Question | Recommendation |
 |---|---|---|
 | O6 | Export operations, and glidex's other health (the reconcile queue, Raft stalls), to a monitoring system such as Prometheus? | Not in this spec: glidex has no export of any kind yet (§0 #8), and one for operations alone would be the odd one out. Decide it for all of glidex's health at once. |
-| O13 | May glidex's hyperstor identity call `MoveVolume`? It has the `mgmt` role (hyperstor D122), and `MoveVolume` is in hyperstor's `Store` group. | Check it on the test cluster before building. If the `mgmt` role isn't allowed, the fix is hyperstor's: let `mgmt` move a volume within the realms it already serves. Glidex shouldn't get a broader token for this. |
+| O13 | May glidex's hyperstor identity call `MoveVolume`? It has the `mgmt` role (hyperstor D122), and `MoveVolume` is in hyperstor's `Store` group. | Yes, from hyperstor's code (main, 2026-12-03). The cluster API lets an `admin` or `mgmt` certificate make changes (`Api::authorize`). `MoveVolume` takes a caller bound to realms (`authorize_in`), and checks that the volume and the destination pool are in reach (`volume_in`, `pool_for`). The `Store` group is the management UI's policy for people, and doesn't apply to glidex's certificate. Task 6 confirms it on the test cluster with a first move. A refusal there would be a hyperstor fix, not a broader token for glidex. |
 | O14 | Which glidex server is the mover of a hyperstor move: the leader when it starts, or the server that is the disk's `worker`? | The leader when it starts. Hyperstor runs the copy on its own leader, so the glidex mover only asks and follows. If that server goes away, the move waits for it, as any mover's does today. A restarted mover finds hyperstor's operation by the volume (D31), and so would a later takeover by another server. |
 
 ## 10. Status
