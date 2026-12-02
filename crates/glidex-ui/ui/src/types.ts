@@ -737,6 +737,9 @@ export interface DiskInfo {
   worker_name?: string;
   /** A move asked for and not done yet: the datastore it goes to (spec/24-storage.md §8.3). */
   moving_to?: string;
+  /** The long operation running on the disk, its move's (spec/34-operations.md D24); follow it
+   * with `getOperation`. */
+  operation?: string;
 }
 
 /** A disk's phase without its prefix: `ready`, `creating`, … (`""` when unset). */

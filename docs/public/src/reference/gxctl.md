@@ -153,7 +153,8 @@ Private key files are refused before anything is sent. See
 | `disk create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D]` | Create a blank disk or one from an image. `--full`: a full copy instead of a linked clone; `--raw`: raw format (on an LVM-thin datastore disks are always raw, linked ones too); `--no-extend`: don't grow the root partition; `--datastore`: where it lives (default: the default datastore) |
 | `disk resize <disk> <GiB> [--no-extend]` | Grow or shrink |
 | `disk extend-root <disk> [--on-boot]` | Grow the root partition now (offline) or at next boot |
-| `disk move <disk> --datastore D [--node N] [--flatten]` | Copy a disk no running VM uses to another datastore, waiting up to 5 minutes. `--node`: for a node-local destination, the node that has the disk; `--flatten`: a linked disk becomes a full copy. Still moving after that: prints its [operation](#long-operations), to follow with `op watch <id>` |
+| `disk move <disk> --datastore D [--node N] [--flatten] [--no-wait]` | Copy a disk no running VM uses to another datastore. `--node`: for a node-local destination, the node that has the disk; `--flatten`: a linked disk becomes a full copy. With a [long operation](#long-operations) (its id printed), it follows that: a line per change of the phase and the bytes copied (`copying to datastore nfs on node node-a (1.2 GiB of 4.0 GiB)`), then `Moved: <disk> is on datastore <name>`, exiting non-zero when the move fails or is cancelled; `--no-wait` returns at once. Without one (a server without long operations, or a node of the release before that copies), it waits up to 5 minutes for the disk as before. Ctrl-C stops following, not the move |
+| `disk move --cancel <disk>` | Cancel a disk's move through its [operation](#long-operations), whose id it prints: the copy stops and the disk stays where it was, unless the copy is in place already. Refused when the disk isn't moving, or its move has no operation |
 | `disk rm <disk>` | Delete after confirmation |
 | `datastore list`, `datastores`, `datastore ls` | Datastores, how many nodes reach each, and free space: `NAME`, `DEFAULT` (`*`), `NODES OK` (such as `2/3`), `FREE` (the most on one node), `DISKS`, `PATH` (empty for LVM-thin) |
 | `datastore show <datastore>`, `get` | Id, paths (for LVM-thin, the volume group and thin pool, and each node's own volume group), nodes, overcommit, disks, and each node's view: free space, why it can't reach it, mount or thin pool warnings and, for LVM-thin, the image volumes it keeps (`image volumes:`, by image id) |
@@ -386,8 +387,9 @@ it runs, `op watch` shows its phase and the memory sent, and `op cancel`
 cancels it as `migrate <vm> --cancel` does (after the guest has moved it
 finishes, and the operation ends done). A disk move is one too, of kind
 `move-disk` on target `disk:<id>`: its id is the disk's `operation` while
-it moves, and `op watch` shows whether it copies, waits for its image or
-is cancelling. `op cancel` stops the copy and leaves the disk where it
+it moves, and `op watch` shows whether it copies (and how much, of the
+disk's size), waits for its image or is cancelling. `op cancel` (or
+`disk move --cancel <disk>`) stops the copy and leaves the disk where it
 was (the operation ends cancelled), unless the copy is already in place
 on the destination: then the move finishes, and the operation ends
 done.

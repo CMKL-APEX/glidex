@@ -161,6 +161,15 @@ pub trait StorageDriver: Send + Sync + std::fmt::Debug {
         Ok(())
     }
 
+    /// How far a [`StorageDriver::copy_in`] of `disk` in progress has come:
+    /// the bytes its temporary copy takes so far (a move's progress,
+    /// spec/34-operations.md D27). `None` when it can't be told: no copy
+    /// there (yet), or a driver whose copy has no size of its own to read
+    /// (a block volume's is its full size from the start).
+    fn copy_written(&self, _disk: &Disk) -> Option<u64> {
+        None
+    }
+
     /// Remove `disk`'s volume; one already gone is not an error.
     fn delete_volume(&self, disk: &Disk) -> Result<(), ImageError>;
 

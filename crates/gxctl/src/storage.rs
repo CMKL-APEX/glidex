@@ -666,9 +666,177 @@ fn print_written(d: Option<&Disk>, name: &str) {
     }
 }
 
+/// Follows a disk's move through its `move-disk` operation
+/// (`WatchOperation`, spec/34-operations.md D27), printing each change of
+/// its phase and progress, to its end: done prints where the disk is;
+/// failed or cancelled fail the command, as `op watch` does.
+async fn follow_move(client: &ApiClient, id: &str, name: &str, op: &str) {
+    let Some(o) = crate::op::follow(client, op, move_operation_line).await else {
+        return;
+    };
+    match crate::op::state(&o).as_str() {
+        "done" => {
+            let ds = disk_datastore_name(client, id).await;
+            println!("{} {} is on datastore {}", "Moved:".green(), name, ds);
+        }
+        "cancelled" => {
+            println!(
+                "{} the move of {}: {}",
+                "Cancelled:".yellow(),
+                name,
+                o.message
+            );
+            crate::tenancy::set_failed();
+        }
+        _ => err(format!("the move of {} failed: {}", name, o.message)),
+    }
+}
+
+/// The name of the datastore disk `id` is on now; its id when that can't
+/// be read.
+async fn disk_datastore_name(client: &ApiClient, id: &str) -> String {
+    let Ok(t) = rpc(client).await else {
+        return "?".into();
+    };
+    let ds = match DiskServiceClient::new(t.clone(), t.config())
+        .get_disk(GetDiskRequest {
+            id: id.into(),
+            ..Default::default()
+        })
+        .await
+    {
+        Ok(r) => r.into_owned().disk.as_option().map(|d| d.datastore.clone()),
+        Err(_) => None,
+    };
+    let Some(ds) = ds.filter(|d| !d.is_empty()) else {
+        return "?".into();
+    };
+    DatastoreServiceClient::new(t.clone(), t.config())
+        .list_datastores(ListDatastoresRequest::default())
+        .await
+        .ok()
+        .and_then(|r| {
+            r.into_owned()
+                .datastores
+                .into_iter()
+                .find(|d| d.id == ds)
+                .map(|d| d.name)
+        })
+        .unwrap_or(ds)
+}
+
+/// A `move-disk` operation's line while it runs: its message (the phase,
+/// the destination and the mover), and the bytes copied of the disk's size
+/// (spec/34-operations.md D27) once there are any.
+fn move_operation_line(o: &glidex_api::proto::glidex::operation::v1::Operation) -> String {
+    let mut l = if o.message.is_empty() {
+        o.phase.clone()
+    } else {
+        o.message.clone()
+    };
+    if o.unit == "bytes" && o.done > 0 && o.total > 0 {
+        l.push_str(&format!(
+            " ({} of {})",
+            format_bytes(o.done),
+            format_bytes(o.total)
+        ));
+    }
+    format!("  {l}")
+}
+
+/// A move without an operation (spec/34-operations.md D30, or an older
+/// server): waits up to 300 s for the disk to settle, as the server's wait
+/// did before, and prints it.
+async fn wait_for_move(svc: &DiskServiceClient<RpcTransport>, name: &str) {
+    let t = std::time::Instant::now();
+    loop {
+        let d = match svc
+            .get_disk(GetDiskRequest {
+                id: name.to_string(),
+                ..Default::default()
+            })
+            .await
+            .map(|r| r.into_owned())
+        {
+            Ok(r) => r.disk.as_option().cloned(),
+            Err(e) => return err(rpc_err(e)),
+        };
+        let Some(d) = d else {
+            return println!("  {} is gone", name);
+        };
+        if d.moving_to.is_none() {
+            println!("{}", "Disk moved:".green());
+            return print_disk_result(&d);
+        }
+        if t.elapsed() >= std::time::Duration::from_secs(300) {
+            return println!(
+                "{} {} is still moving (watch it with 'disk show {}')",
+                "Moving:".yellow(),
+                name,
+                name
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+/// `disk move --cancel <disk>`: cancels the disk's move through its
+/// operation (spec/34-operations.md D26), as `op cancel` does.
+async fn cancel_move(client: &ApiClient, svc: &DiskServiceClient<RpcTransport>, name: &str) {
+    let d = match svc
+        .get_disk(GetDiskRequest {
+            id: name.to_string(),
+            ..Default::default()
+        })
+        .await
+        .map(|r| r.into_owned())
+    {
+        Ok(r) => r.disk.as_option().cloned().unwrap_or_default(),
+        Err(e) => return err(rpc_err(e)),
+    };
+    let op = match cancel_target(&d, name) {
+        Ok(op) => op,
+        Err(e) => return err(e),
+    };
+    match crate::op::cancel(client, &op).await {
+        Ok(o) => println!("{}", cancel_move_line(name, &o)),
+        Err(e) => err(e),
+    }
+}
+
+/// The operation a `disk move --cancel` cancels: the disk's move's.
+fn cancel_target(d: &Disk, name: &str) -> Result<String, String> {
+    match (&d.operation, &d.moving_to) {
+        (Some(op), _) => Ok(op.clone()),
+        (None, Some(_)) => Err(format!(
+            "disk {name}'s move has no operation (started before the upgrade, or its node runs the release before), so it can't be cancelled"
+        )),
+        (None, None) => Err(format!("disk {name} isn't moving")),
+    }
+}
+
+/// What a move's cancel did: asked, or too late, the move ended.
+fn cancel_move_line(name: &str, o: &glidex_api::proto::glidex::operation::v1::Operation) -> String {
+    match crate::op::state(o).as_str() {
+        "running" => format!(
+            "{} {}: its copy stops, unless it is in place already (operation {}; watch it with 'op watch {}')",
+            "Cancelling:".yellow(),
+            name,
+            o.id,
+            o.id
+        ),
+        s => format!(
+            "{} {}: its move has ended, {s} (operation {})",
+            "Not cancelled:".yellow(),
+            name,
+            o.id
+        ),
+    }
+}
+
 /// `disk …`
 pub async fn disk(client: &ApiClient, args: &[&str]) {
-    let u = "Usage: disk list | show <disk> | create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D] | resize <disk> <GiB> [--no-extend] | move <disk> --datastore D [--node N] [--flatten] | extend-root <disk> [--on-boot] | rm <disk>";
+    let u = "Usage: disk list | show <disk> | create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D] | resize <disk> <GiB> [--no-extend] | move <disk> --datastore D [--node N] [--flatten] [--no-wait] | move --cancel <disk> | extend-root <disk> [--on-boot] | rm <disk>";
     let gib = |s: &str| {
         s.parse::<u64>()
             .map_err(|_| format!("{} is not a whole number of GiB", s))
@@ -796,6 +964,12 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
                 Err(e) => err(rpc_err(e)),
             }
         }
+        "move" if has_flag(args, "--cancel") => {
+            match args[1..].iter().find(|a| !a.starts_with("--")) {
+                Some(name) => cancel_move(client, &svc, name).await,
+                None => usage(u),
+            }
+        }
         "move" => {
             let (Some(name), Some(ds)) = (
                 args.get(1).filter(|a| !a.starts_with("--")),
@@ -803,37 +977,44 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
             ) else {
                 return usage(u);
             };
+            let wait = crate::vm::wait_secs(args).is_some();
             let req = MoveDiskRequest {
                 id: name.to_string(),
                 datastore: ds.to_string(),
                 node: flag_value(args, "--node").map(String::from),
                 flatten: has_flag(args, "--flatten").then_some(true),
-                // A copy of the whole disk: allow it time.
-                wait_secs: Some(300),
+                // Answered at once: the move is followed through its
+                // operation (spec/34-operations.md D27), or below.
+                wait_secs: None,
                 ..Default::default()
             };
-            match svc.move_disk(req).await.map(|r| r.into_owned()) {
-                Ok(r) if r.settled == Some(false) => match r.operation.as_option() {
-                    // The move's operation (spec/34-operations.md D25).
-                    Some(op) => println!(
-                        "{} {} is still moving, operation {} (watch it with 'op watch {}')",
-                        "Moving:".yellow(),
+            let r = match svc.move_disk(req).await.map(|r| r.into_owned()) {
+                Ok(r) => r,
+                Err(e) => return err(rpc_err(e)),
+            };
+            let disk = r.disk.as_option().cloned().unwrap_or_default();
+            match r.operation.as_option().map(|o| o.id.clone()) {
+                Some(op) => {
+                    println!(
+                        "{} {} to datastore {} (operation {op})",
+                        "Moving:".green(),
                         name,
-                        op.id,
-                        op.id
-                    ),
-                    None => println!(
-                        "{} {} is still moving (watch it with 'disk show {}')",
-                        "Moving:".yellow(),
-                        name,
-                        name
-                    ),
-                },
-                Ok(r) => {
-                    println!("{}", "Disk moved:".green());
-                    print_written(r.disk.as_option(), name);
+                        ds
+                    );
+                    if wait {
+                        follow_move(client, &disk.id, name, &op).await;
+                    }
                 }
-                Err(e) => err(rpc_err(e)),
+                // Without one (an older server, or a mover of the release
+                // before, D30): its record, as before.
+                None if wait => wait_for_move(&svc, name).await,
+                None => println!(
+                    "{} {} to datastore {} (watch it with 'disk show {}')",
+                    "Moving:".green(),
+                    name,
+                    ds,
+                    name
+                ),
             }
         }
         "resize" => match (args.get(1), args.get(2)) {
@@ -1352,5 +1533,79 @@ mod datastore_tests {
         );
         assert!(node_paths(&["--node-path", "n1"]).is_err());
         assert_eq!(node_list(" a, b,,c "), ["a", "b", "c"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glidex_api::proto::glidex::operation::v1::Operation;
+
+    /// `disk move` through the operation (spec/34-operations.md D27): the
+    /// message, and the bytes copied of the disk's size once there are any.
+    #[test]
+    fn a_move_operations_line_shows_the_bytes_copied() {
+        let mut o = Operation {
+            kind: "move-disk".into(),
+            phase: "pending".into(),
+            unit: "bytes".into(),
+            total: 4 << 30,
+            message: "waiting on node node-a to copy to datastore nfs: the image isn't there yet"
+                .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            move_operation_line(&o),
+            "  waiting on node node-a to copy to datastore nfs: the image isn't there yet"
+        );
+        o.phase = "copying".into();
+        o.done = 1_288_490_189;
+        o.message = "copying to datastore nfs on node node-a".into();
+        assert_eq!(
+            move_operation_line(&o),
+            "  copying to datastore nfs on node node-a (1.2 GiB of 4.0 GiB)"
+        );
+        o.message.clear();
+        o.total = 0;
+        assert_eq!(move_operation_line(&o), "  copying");
+    }
+
+    /// `disk move --cancel`: the disk's move's operation, or why there is
+    /// none to cancel; then whether the cancel was asked or came too late.
+    #[test]
+    fn a_moves_cancel_goes_through_its_operation() {
+        colored::control::set_override(false);
+        let mut d = Disk {
+            name: "data".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            cancel_target(&d, "data"),
+            Err("disk data isn't moving".into())
+        );
+        d.moving_to = Some("nfs".into());
+        assert!(
+            cancel_target(&d, "data")
+                .unwrap_err()
+                .contains("has no operation"),
+        );
+        d.operation = Some("op-1".into());
+        assert_eq!(cancel_target(&d, "data"), Ok("op-1".into()));
+
+        use glidex_api::proto::glidex::operation::v1::OperationState;
+        let mut o = Operation {
+            id: "op-1".into(),
+            state: OperationState::OPERATION_STATE_RUNNING.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            cancel_move_line("data", &o),
+            "Cancelling: data: its copy stops, unless it is in place already (operation op-1; watch it with 'op watch op-1')"
+        );
+        o.state = OperationState::OPERATION_STATE_DONE.into();
+        assert_eq!(
+            cancel_move_line("data", &o),
+            "Not cancelled: data: its move has ended, done (operation op-1)"
+        );
     }
 }

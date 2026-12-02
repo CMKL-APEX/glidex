@@ -810,11 +810,35 @@ over the cluster port.
   into place (the point of no return), the cancel is ignored: the move
   is recorded, and the operation ends done. A move without an operation
   can't be cancelled.
+- **Progress and a wait's end** (34-operations.md D27, O10, OP3 task 3):
+  while it copies, on the same 0.5 s look as the cancel's, the mover
+  reads its temporary copy's allocated size
+  (`StorageDriver::copy_written`: a file datastore's `st_blocks`; none
+  for a block volume, which is its full size from the start) and, at
+  most every 2 s and only forwards, writes it in `moving.bytes`
+  (additive, only on a move with an operation), dropping `MovePending`.
+  It writes under the lock the leader's cancel takes on the same member;
+  elsewhere `check_move_write` accepts a change of `moving.bytes` alone,
+  forwards, on a move with an operation, so a write made before the
+  leader's cancel (which would drop it) is refused. The operation's
+  `total` is the disk's size (`size_bytes`, its estimated size once
+  made) and `done` the bytes, capped and never going back: a sparse
+  disk's copy writes only its data and can end short. A move that waits
+  (`MovePending`) more than an hour, counted from the condition's
+  `last_transition_at` (set when it began to wait and kept while it
+  waits on), is ended by its mover as a failed one, `MoveFailed` naming
+  the destination by name (`it waited more than 1 hour to copy to
+  datastore <name>: <why>`).
 - **API:** `POST /disks/{id}/move {datastore, node?, flatten?,
   wait_secs?}` (`moveDisk`, in `disk.write`; the caller also needs
   `useDatastore` on the destination). gxctl `disk move NAME
-  --datastore D [--node N] [--flatten]` waits up to 300 s. The Disks
-  page has a Move form when there is more than one datastore.
+  --datastore D [--node N] [--flatten] [--no-wait]` follows the move's
+  operation (`WatchOperation`) to `Moved: <disk> is on datastore
+  <name>`, with the bytes copied; without one, it waits up to 300 s as
+  before. `disk move --cancel NAME` cancels it through the operation. The
+  Disks page has a Move form when there is more than one datastore, and
+  shows a move with an operation: its phase, a bar of the bytes copied,
+  its message and **Cancel move**.
 - **Tests:** API `disks_move_between_datastores` (blank disk to shared
   and back, a linked disk rebased then flattened, refusals); cluster
   `a_node_local_disk_moves_to_a_shared_datastore_and_its_vm_can_go_anywhere`.

@@ -1,10 +1,11 @@
 //! The `move-disk` kind against a model of a disk's `moving`
-//! (spec/34-operations.md D24, D25, D26, O9), on a manager of its own:
+//! (spec/34-operations.md D24–D27, O9, O10), on a manager of its own:
 //! starts as the API writes them (repeated ones, other datastores), the
-//! mover's writes (waiting for its image, its rounds again after a restart,
-//! the move done, failed or cancelled), cancels, deletes (refused while it
-//! moves) and a disk gone with its VM, and leader changes (the runner
-//! opened again over the store).
+//! mover's writes (its progress, waiting for its image and failing after
+//! the limit, its rounds again after a restart, the move done, failed or
+//! cancelled), cancels, deletes (refused while it moves) and a disk gone
+//! with its VM, and leader changes (the runner opened again over the
+//! store).
 
 use super::runner::{Act, Next, acted, advance};
 use super::{Operations, State, Work};
@@ -70,6 +71,7 @@ fn spec(datastore: &str) -> MoveSpec {
         raw: false,
         operation: None,
         cancel_asked: false,
+        bytes: 0,
     }
 }
 
@@ -127,7 +129,10 @@ async fn a_start_records_both_and_the_operation_follows_the_mover() {
     assert_eq!(op.spec.work.unit(), "bytes");
     assert_eq!(op.spec.work.start_action(), "moveDisk");
     assert_eq!(op.meta.scope.project.as_deref(), Some("p"));
-    assert_eq!(op.spec.deadline_ms, None, "no deadline yet (O10, task 3)");
+    assert_eq!(
+        op.spec.deadline_ms, None,
+        "no deadline: O10's limit is the mover's"
+    );
     assert_eq!(r.disk.operation.as_deref(), Some(op.meta.id.as_str()));
     let d = stored(&m, "d1").unwrap();
     assert_eq!(d.operation.as_deref(), Some(op.meta.id.as_str()));
@@ -421,6 +426,125 @@ async fn a_cancel_after_the_rename_is_ignored_and_ends_done() {
     }
 }
 
+/// Progress (D27): the mover's writes of `moving.bytes` reach the
+/// operation as `done` of the disk's size, in bytes; one that wouldn't go
+/// forwards, or comes after a cancel, isn't written; the operation's `done`
+/// never goes back, and stays at its end.
+#[tokio::test]
+async fn the_movers_progress_reaches_the_operation() {
+    let (_d, m) = manager().await;
+    let op = started(&m, "d1").await;
+    let ops = m.operations();
+    let began = m.images.get_disk("d1").unwrap().moving.unwrap();
+    let shown = |ops: &Operations| {
+        let o = ops.get(&op).unwrap().unwrap();
+        (o.status.done, o.status.total, o.status.phase)
+    };
+    assert_eq!(
+        shown(ops),
+        (0, 1 << 30, "copying".into()),
+        "the total from the start"
+    );
+    assert!(
+        m.record_move_progress("d1", &began, 256 << 20)
+            .await
+            .unwrap()
+    );
+    assert_eq!(stored(&m, "d1").unwrap().moving.unwrap().bytes, 256 << 20);
+    assert_eq!(advance(ops, &op, 2).unwrap(), Next::Now);
+    assert_eq!(shown(ops), (256 << 20, 1 << 30, "copying".into()));
+    assert_eq!(ops.get(&op).unwrap().unwrap().spec.work.unit(), "bytes");
+    // Not forwards: nothing written, nothing changes.
+    assert!(
+        !m.record_move_progress("d1", &began, 100 << 20)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !m.record_move_progress("d1", &began, 256 << 20)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(advance(ops, &op, 3).unwrap(), Next::After(_)));
+    // More than the disk (a copy's metadata): capped.
+    assert!(m.record_move_progress("d1", &began, 2 << 30).await.unwrap());
+    assert_eq!(advance(ops, &op, 4).unwrap(), Next::Now);
+    assert_eq!(shown(ops).0, 1 << 30);
+
+    // After a cancel: no more progress; the cancel is kept.
+    let op2 = started(&m, "d2").await;
+    let began2 = m.images.get_disk("d2").unwrap().moving.unwrap();
+    assert!(
+        m.record_move_progress("d2", &began2, 1 << 20)
+            .await
+            .unwrap()
+    );
+    cancel(&m, &op2, 5).await;
+    assert!(
+        !m.record_move_progress("d2", &began2, 2 << 20)
+            .await
+            .unwrap()
+    );
+    let s = stored(&m, "d2").unwrap().moving.unwrap();
+    assert!(s.cancel_asked && s.bytes == 1 << 20, "{s:?}");
+
+    // The end keeps the last `done`.
+    mover_ends(&m, "d1", true);
+    let Next::Ended(o) = advance(ops, &op, 6).unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.status.state, State::Done);
+    assert_eq!((o.status.done, o.status.total), (1 << 30, 1 << 30));
+}
+
+/// A move that waits for its image on the destination (`MovePending`) for
+/// more than the limit (O10, an hour) is ended failed by its mover, with
+/// the event `MoveFailed` naming the datastore, and the operation ends
+/// failed with that reason; up to the limit it waits on.
+#[tokio::test]
+async fn a_pending_move_fails_after_the_limit() {
+    const T: u64 = 1_800_000_000;
+    const LIMIT: u64 = crate::controller::disk::MOVE_PENDING_LIMIT_SECS;
+    let (_d, m) = manager().await;
+    let op = started(&m, "d1").await;
+    let ops = m.operations();
+    let why = "the image isn't on datastore ds-b yet";
+    let wait = |now: u64| m.move_waits(m.images.get_disk("d1").unwrap(), why.into(), now, LIMIT);
+    assert!(!wait(T).unwrap());
+    assert_eq!(advance(ops, &op, 2).unwrap(), Next::Now);
+    assert_eq!(ops.get(&op).unwrap().unwrap().status.phase, "pending");
+    assert!(!wait(T + LIMIT).unwrap(), "at the limit, not past it");
+    assert!(matches!(advance(ops, &op, 3).unwrap(), Next::After(_)));
+    assert!(wait(T + LIMIT + 1).unwrap());
+
+    let d = stored(&m, "d1").unwrap();
+    assert!(d.moving.is_none() && d.operation.is_none(), "{d:?}");
+    assert!(d.conditions.iter().all(|c| c.reason != "MovePending"));
+    assert_eq!(d.datastore, "local");
+    let ev = m
+        .store
+        .events(&crate::store::event_key("disk", "d1"))
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(ev.reason, "MoveFailed");
+    assert_eq!(
+        ev.message,
+        format!(
+            "it stays on datastore local: it waited more than 1 hour to copy to datastore ds-b: {why}"
+        )
+    );
+    let Next::Ended(o) = advance(ops, &op, 4).unwrap() else {
+        panic!()
+    };
+    assert_eq!(o.status.state, State::Failed);
+    assert_eq!(o.status.phase, "failed");
+    assert_eq!(
+        o.status.message,
+        format!("the move to datastore ds-b failed: {}", ev.message)
+    );
+}
+
 /// What the model knows of an operation.
 #[derive(Debug, Default)]
 struct Known {
@@ -431,6 +555,8 @@ struct Known {
     expect: Option<State>,
     ends: u32,
     end: Option<super::Op>,
+    /// The highest `done` it has shown (D27: never going back).
+    done: u64,
 }
 
 /// The mover's copy of a disk on its destination, as the model has it.
@@ -519,7 +645,25 @@ impl Run {
             return false;
         };
         let copy = self.copies.get(id).copied();
-        match rng.below(7) {
+        match rng.below(8) {
+            // While it copies, its progress (D27): forwards, or a count
+            // that isn't (refused before it is written).
+            7 => {
+                if copy == Some(Made::Temp) {
+                    let written = rng.below(s.bytes + (512 << 20));
+                    match crate::controller::disk::with_progress(&d, &s, written) {
+                        Some(w) => {
+                            assert!(written > s.bytes, "seed {}", self.seed);
+                            self.m.images.put_disk(&w).unwrap();
+                        }
+                        None => assert!(
+                            written <= s.bytes || s.cancel_asked || s.operation.is_none(),
+                            "seed {}",
+                            self.seed
+                        ),
+                    }
+                }
+            }
             // A round begins: a cancel asked ends it before it copies,
             // unless the copy is in place; otherwise it copies.
             0 | 1 => {
@@ -573,6 +717,17 @@ impl Run {
             self.seed
         );
         let k = self.known.get_mut(id).unwrap();
+        // Progress never goes back, and never past the total (D27).
+        if let Some(o) = self.ops.get(id).unwrap() {
+            assert!(
+                o.status.done >= k.done && o.status.done <= o.status.total.max(k.done),
+                "seed {}: done went back or past the total: {} after {}: {o:?}",
+                self.seed,
+                o.status.done,
+                k.done
+            );
+            k.done = o.status.done;
+        }
         match next {
             Next::Ended(o) => {
                 k.ends += 1;
@@ -663,8 +818,8 @@ impl Run {
 }
 
 /// Random starts (repeated ones, other datastores), the mover's rounds
-/// (copies made and renamed into place, waiting, restarts, done, failed,
-/// cancelled), cancels (asked through the runner, the ask lost to a leader
+/// (copies made and renamed into place, their progress, waiting, restarts,
+/// done, failed, cancelled), cancels (asked through the runner, the ask lost to a leader
 /// change before or after the leader's write), deletes (refused while it
 /// moves), disks gone with their VM while they move, and leader changes,
 /// against a model: one running operation per disk; a repeated start
@@ -675,7 +830,8 @@ impl Run {
 /// disk went, or cancelled then if a cancel was asked); only the leader
 /// asks a move's cancel, and only of a cancelled operation; a move that
 /// ended leaves no copy behind; the disk names the running one; the step
-/// never writes the disk.
+/// never writes the disk; an operation's `done` never goes back, nor past
+/// its total (D27).
 #[tokio::test]
 async fn random_moves_against_a_model() {
     const DATASTORES: [&str; 3] = ["local", "ds-b", "ds-c"];
@@ -879,6 +1035,9 @@ async fn random_moves_against_a_model() {
             };
             *ends.entry(how).or_insert(0) += 1;
             *seen.entry(how).or_insert(0) += 1;
+            if k.done > 0 {
+                *seen.entry("with progress").or_insert(0) += 1;
+            }
         }
         eprintln!("seed {seed}: {} operations, ends {ends:?}", run.known.len());
         assert!(ends.len() >= 2, "seed {seed}: two ends seen: {ends:?}");
@@ -888,6 +1047,7 @@ async fn random_moves_against_a_model() {
         "failed",
         "cancelled by its mover",
         "done after a cancel",
+        "with progress",
     ] {
         assert!(seen.contains_key(how), "{how} never seen: {seen:?}");
     }

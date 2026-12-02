@@ -831,7 +831,8 @@ mover:
     destination already there? done (resume after a crash)
     copy to a temp: qemu-img convert when flattening, else a sparse copy
     linked, not flattened: rebase (-u) onto the destination's image copy
-        (not there yet -> MovePending, retry every 5 s)
+        (not there yet -> MovePending, retry every 5 s; waiting more than
+        an hour since MovePending began -> failed, as below)
     qemu-img check (qcow2), rename into place
 one write: datastore, node, worker, origin mode; clear moving (and the
     disk's operation); event Moved
@@ -842,6 +843,9 @@ cancel asked while it copies (looked for every 0.5 s): kill the tool it
     runs (qemu-img, cp), remove the temporary copy; unless the copy came
     back in place: clear moving (and the disk's operation), event
     MoveCancelled; the source is untouched
+progress while it copies (with an operation; at most every 2 s, on the
+    same 0.5 s look): the temporary copy's allocated bytes into
+    moving.bytes, only forwards, MovePending dropped
 ```
 
 A cancel (`CancelOperation` on the move's operation) is asked once by
@@ -851,11 +855,23 @@ mover's tools run under a stop (`images/qemu_img.rs` `Stop`,
 `stoppable()`) that kills the child process once asked; its round's
 decisions are `before_copy()` and `after_copy()`.
 
+Progress: the mover samples its temporary copy's allocated size
+(`StorageDriver::copy_written()`; a file datastore's `st_blocks`, none for
+a block volume) and writes it with `with_progress()`, under the lock the
+leader's cancel takes on the same member. The operation shows it as
+`done` of the disk's size (`operations/move_disk.rs` `progress()`), capped
+and never going back, since the leader's cancel may write an older count.
+A wait (`MovePending`) is counted from the condition's
+`last_transition_at`; past an hour (`MOVE_PENDING_LIMIT_SECS`), `waiting()`
+says so and the mover ends the move as a failed one.
+
 In a cluster, the mover's final write is accepted only if it ends exactly
 the move that was asked for (`cluster/sync.rs` `check_move_write()`), and
 the disk's `operation` only goes with `moving`. While it moves, the mover
-keeps `moving` exactly as it is, so it can neither ask a cancel nor drop
-one; its ending after a cancel is a failed move's ending. The `move-disk`
+keeps `moving` as it is but for `bytes`, which only goes forwards, so it
+can neither ask a cancel nor drop one (a progress write made before it
+saw the cancel is refused); its ending after a cancel is a failed move's
+ending. The `move-disk`
 operation's step (`operations/move_disk.rs`) only reads the disk: `moving`
 cleared with the disk on the destination is done, elsewhere failed (the
 `MoveFailed` event's message) or cancelled after a cancel, the disk gone
@@ -865,10 +881,16 @@ Moving a node-local disk to another node goes through a shared datastore.
 
 **Tests.**
 - `datastore/file.rs`: `a_shared_volume_is_locked_once`,
-  `a_stopped_copy_is_killed_and_leaves_nothing_behind`.
-- `controller/disk.rs`: `a_round_after_a_cancel`.
+  `a_stopped_copy_is_killed_and_leaves_nothing_behind`,
+  `a_copy_in_progress_shows_what_it_has_written`.
+- `controller/disk.rs`: `a_round_after_a_cancel`,
+  `a_progress_write_goes_forwards_on_the_same_move`,
+  `a_pending_move_fails_after_the_limit`.
+- `operations/move_disk.rs`: `a_moves_progress_is_capped_and_never_goes_back`.
 - `operations/move_disk_tests.rs`: a cancel while pending, while copying
-  and after the rename; `random_moves_against_a_model`.
+  and after the rename; progress reaching the operation; a pending move
+  failing after the limit; `random_moves_against_a_model`.
+- `cluster/sync.rs`: `a_movers_progress_goes_forwards_and_keeps_the_leaders_cancel`.
 - `glidex-vm-shim`: `a_file_lock_is_held_once`, `a_locked_disk_stops_the_launch`.
 - `tests/datastore_tests.rs`: `disks_move_between_datastores`.
 - `tests/cluster_tests.rs`:

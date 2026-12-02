@@ -753,9 +753,9 @@ async fn the_old_cancel_route_goes_through_a_migrations_operation_as_the_one_who
 /// spec/34-operations.md D25, O9, through the router: while a disk moves
 /// with an operation, the disk names it; deleting the disk, resizing it and
 /// a move elsewhere answer `409 conflict` with `details.operation`, over
-/// REST and Connect. The runner follows the move to its end (the test
-/// plays the mover), and the end is audited once under `moveDisk` as
-/// `system:disk-move`.
+/// REST and Connect. The runner follows the move, its progress (D27)
+/// seen through `GetOperation`, to its end (the test plays the mover), and
+/// the end is audited once under `moveDisk` as `system:disk-move`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disk_moves_operation_is_named_by_its_refusals() {
     use glidex_control_plane::images::{Disk, DiskOrigin, MoveSpec, qemu_img::DiskFormat};
@@ -786,6 +786,7 @@ async fn a_disk_moves_operation_is_named_by_its_refusals() {
         raw: false,
         operation: None,
         cancel_asked: false,
+        bytes: 0,
     };
     let (op, _) = m
         .__start_move_for_tests("dm1", spec, "api:starter")
@@ -826,6 +827,25 @@ async fn a_disk_moves_operation_is_named_by_its_refusals() {
         assert_eq!(reason.as_deref(), Some("conflict"), "{method}: {v}");
         assert_eq!(details, json!({ "operation": op }), "{method}: {v}");
     }
+    // Its progress (D27), as the mover records it: seen through
+    // GetOperation, in bytes of the disk's size.
+    let mut cur = m.images().get_disk("dm1").unwrap();
+    cur.moving.as_mut().unwrap().bytes = 300 << 20;
+    m.images().put_disk(&cur).unwrap();
+    let mut seen = Value::Null;
+    for _ in 0..100 {
+        let (st, v) = h.rpc("GetOperation", json!({ "id": op }), &at).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        seen = v["operation"].clone();
+        if num(&seen["done"]) == 300 << 20 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(num(&seen["done"]), 300 << 20, "{seen}");
+    assert_eq!(num(&seen["total"]), 1 << 30, "{seen}");
+    assert_eq!(seen["unit"], "bytes", "{seen}");
+    assert_eq!(seen["phase"], "copying", "{seen}");
     // The mover moves it: the operation ends done, the disk names none.
     let cur = m.images().get_disk("dm1").unwrap();
     let mut moved = m.images().moved_record(&cur, cur.moving.as_ref().unwrap());
@@ -904,6 +924,7 @@ async fn a_disk_moves_cancel_goes_through_its_operation() {
         raw: false,
         operation: None,
         cancel_asked: false,
+        bytes: 0,
     };
     let (op, _) = m
         .__start_move_for_tests("dm2", spec, "api:starter")

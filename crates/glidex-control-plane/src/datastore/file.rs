@@ -50,8 +50,9 @@ impl FileDriver {
         )
     }
 
-    fn temp(&self, disk: &Disk, what: &str) -> TempFile {
-        let p = crate::paths::file_in(
+    /// Where `disk`'s temporary file for `what` is.
+    fn temp_path(&self, disk: &Disk, what: &str) -> PathBuf {
+        crate::paths::file_in(
             &self.dir,
             &format!(
                 ".{}.{}.{}",
@@ -59,7 +60,11 @@ impl FileDriver {
                 what,
                 disk.format.extension()
             ),
-        );
+        )
+    }
+
+    fn temp(&self, disk: &Disk, what: &str) -> TempFile {
+        let p = self.temp_path(disk, what);
         let _ = std::fs::remove_file(&p);
         TempFile(Some(p))
     }
@@ -150,6 +155,15 @@ impl StorageDriver for FileDriver {
         // Making the temporary file's guard removes what is there.
         drop(self.temp(disk, "move"));
         Ok(())
+    }
+
+    fn copy_written(&self, disk: &Disk) -> Option<u64> {
+        // What the copy has allocated, not its length: `qemu-img convert`
+        // to a raw file sets the full length first, and a sparse copy skips
+        // the holes.
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(self.temp_path(disk, "move")).ok()?;
+        Some(m.blocks().saturating_mul(512))
     }
 
     fn delete_volume(&self, disk: &Disk) -> Result<(), ImageError> {
@@ -375,6 +389,74 @@ mod tests {
         drv.discard_copy(&d).unwrap();
         drv.discard_copy(&d).unwrap();
         assert_eq!(names(tmp.path()), vec!["d1.raw".to_string()]);
+    }
+
+    /// A move's progress (spec/34-operations.md D27): while a copy runs,
+    /// what its temporary copy has written is read, and it advances; with
+    /// no copy there (not begun, or renamed into place), nothing is. The
+    /// slow copy is a real `cp` reading a FIFO that a writer feeds bit by
+    /// bit.
+    #[test]
+    fn a_copy_in_progress_shows_what_it_has_written() {
+        use std::io::Write as _;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        if qemu_img::CP.require().is_err() {
+            return;
+        }
+        let src = tempfile::TempDir::new().unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fifo = src.path().join("src.raw");
+        if !std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            eprintln!("skipping: no mkfifo");
+            return;
+        }
+        let drv = Arc::new(FileDriver::new(tmp.path().to_path_buf()));
+        let d = disk("d1", DiskFormat::Raw);
+        assert_eq!(drv.copy_written(&d), None, "no copy yet");
+        // 1 MiB at a time, until it is told to finish.
+        let (f, (tx, rx)) = (fifo.clone(), std::sync::mpsc::channel::<()>());
+        let writer = std::thread::spawn(move || {
+            let mut w = std::fs::OpenOptions::new().write(true).open(&f).unwrap();
+            for _ in 0..600 {
+                w.write_all(&[7u8; 1 << 20]).unwrap();
+                w.flush().unwrap();
+                if rx.recv_timeout(Duration::from_millis(50)).is_ok() {
+                    return;
+                }
+            }
+        });
+        let copy = {
+            let (drv, d, fifo) = (drv.clone(), d.clone(), fifo.clone());
+            std::thread::spawn(move || {
+                drv.copy_in(&d, &fifo, DiskFormat::Raw, false, &mut |_| Ok(()))
+            })
+        };
+        // Sampled as the mover does: each one at least the last, and more
+        // after a while.
+        let (mut seen, mut last) = (Vec::new(), 0);
+        let t = Instant::now();
+        while seen.len() < 3 {
+            assert!(
+                t.elapsed() < Duration::from_secs(20),
+                "never advanced: {seen:?}"
+            );
+            if let Some(n) = drv.copy_written(&d).filter(|n| *n > last) {
+                seen.push(n);
+                last = n;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+        tx.send(()).unwrap();
+        writer.join().unwrap();
+        copy.join().unwrap().unwrap();
+        assert_eq!(drv.copy_written(&d), None, "renamed into place");
+        assert!(tmp.path().join("d1.raw").exists());
     }
 
     /// A shared volume's lock is taken once; a node-local one has none (S16).

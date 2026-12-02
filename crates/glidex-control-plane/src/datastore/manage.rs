@@ -971,6 +971,7 @@ impl VmManager {
             raw,
             operation: None,
             cancel_asked: false,
+            bytes: 0,
         };
         // Under the lock, so a second start sees this one's write.
         let r = self.record_move_start(disk, spec, work, actor);

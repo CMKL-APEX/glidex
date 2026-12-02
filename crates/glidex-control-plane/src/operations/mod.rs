@@ -211,8 +211,9 @@ impl Work {
 
     /// How long it may run when its start names no deadline (D4). A
     /// migration has none of its own: its record's time limits end it
-    /// (O7). Nor has a move: the mover's copy ends it, and a move waiting
-    /// for its image (`MovePending`) gets its own limit (O10).
+    /// (O7). Nor has a move: the mover's copy ends it, and its mover fails
+    /// a move that waits for its image (`MovePending`) more than an hour
+    /// (O10).
     pub fn default_deadline(&self) -> Option<Duration> {
         match *self {
             Work::None | Work::Migrate { .. } | Work::MoveDisk { .. } => None,

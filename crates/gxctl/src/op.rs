@@ -169,37 +169,21 @@ pub(crate) async fn op(client: &ApiClient, args: &[&str]) {
             }
         }
         ("watch", Some(id)) => watch(client, id).await,
-        ("cancel", Some(id)) => {
-            let c = match rpc(client).await {
-                Ok(c) => c,
-                Err(e) => return err(e),
-            };
-            let req = CancelOperationRequest {
-                id: id.into(),
-                ..Default::default()
-            };
-            match c.cancel_operation(req).await {
-                Ok(r) => {
-                    let o = r
-                        .into_owned()
-                        .operation
-                        .as_option()
-                        .cloned()
-                        .unwrap_or_default();
-                    if state(&o) == "running" {
-                        println!(
-                            "{} cancel asked; operation {} ends when its runner stops it (op watch {})",
-                            "OK:".green(),
-                            o.id,
-                            o.id
-                        );
-                    } else {
-                        println!("Operation {} has already ended: {}", o.id, state(&o));
-                    }
+        ("cancel", Some(id)) => match cancel(client, id).await {
+            Ok(o) => {
+                if state(&o) == "running" {
+                    println!(
+                        "{} cancel asked; operation {} ends when its runner stops it (op watch {})",
+                        "OK:".green(),
+                        o.id,
+                        o.id
+                    );
+                } else {
+                    println!("Operation {} has already ended: {}", o.id, state(&o));
                 }
-                Err(e) => err(rpc_err(e)),
             }
-        }
+            Err(e) => err(e),
+        },
         _ => usage(USAGE),
     }
 }
@@ -235,6 +219,26 @@ async fn list(client: &ApiClient, args: &[&str]) {
         }
         Err(e) => err(rpc_err(e)),
     }
+}
+
+/// Asks operation `id` to stop (`CancelOperation`): answers it as it is
+/// then, running with its cancel asked, or ended already.
+pub(crate) async fn cancel(client: &ApiClient, id: &str) -> Result<Operation, String> {
+    let c = rpc(client).await?;
+    let req = CancelOperationRequest {
+        id: id.into(),
+        ..Default::default()
+    };
+    c.cancel_operation(req)
+        .await
+        .map(|r| {
+            r.into_owned()
+                .operation
+                .as_option()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map_err(rpc_err)
 }
 
 /// Follows one operation until it ends (Ctrl-C stops following, not the

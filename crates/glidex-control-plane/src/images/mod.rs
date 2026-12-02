@@ -553,13 +553,26 @@ pub struct MoveSpec {
     /// with an operation, whose mover has feature level 5 (D30).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancel_asked: bool,
+    /// The bytes the mover has written to the destination so far
+    /// (spec/34-operations.md D27): the allocated size of its temporary
+    /// copy, recorded by the mover at most every 2 s, only forwards. The
+    /// operation shows it against the disk's size. Only on a move with an
+    /// operation, whose mover has feature level 5 (D30).
+    #[serde(default, skip_serializing_if = "is_zero_bytes")]
+    pub bytes: u64,
+}
+
+fn is_zero_bytes(n: &u64) -> bool {
+    *n == 0
 }
 
 impl MoveSpec {
-    /// Whether `other` is the same move, cancelled or not.
+    /// Whether `other` is the same move, cancelled or not, however far its
+    /// copy has come.
     pub fn same_move(&self, other: &MoveSpec) -> bool {
         MoveSpec {
             cancel_asked: other.cancel_asked,
+            bytes: other.bytes,
             ..self.clone()
         } == *other
     }

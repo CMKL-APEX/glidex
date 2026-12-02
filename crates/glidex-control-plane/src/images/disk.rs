@@ -681,6 +681,13 @@ impl ImageManager {
         self.driver(dst)?.discard_copy(dst)
     }
 
+    /// The bytes a copy of a move to `dst` (the disk's moved record) has
+    /// written so far, while it copies (spec/34-operations.md D27); `None`
+    /// when that can't be told.
+    pub fn move_copy_written(&self, dst: &Disk) -> Option<u64> {
+        self.driver(dst).ok()?.copy_written(dst)
+    }
+
     /// Copy `src`'s volume to where `dst` (its moved record) says, holding
     /// both volumes' locks: a linked disk rebased onto the destination's
     /// copy of its image, or flattened. A copy already in place (a crash

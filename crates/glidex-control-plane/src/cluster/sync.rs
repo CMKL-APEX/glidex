@@ -753,10 +753,15 @@ fn check_vm_status_only(cur: &Value, new: &Value) -> Result<(), String> {
 /// apart, since both leave the disk as it was, and the operation tells them
 /// by the cancel it records. Past the point of no return, the move done is
 /// allowed as ever.
+///
+/// While it copies, a mover records its progress (spec/34-operations.md
+/// D27): `moving.bytes`, only forwards, and only on a move with an
+/// operation (D30); nothing else of `moving` changes, so a progress write
+/// made before the leader's cancel, which would drop it, is refused.
 fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> {
     let m = &cur["moving"];
     if !new["moving"].is_null() && new["moving"] != *m {
-        return Err("a node may only end a move".into());
+        return check_move_progress(m, &new["moving"]);
     }
     // The operation that follows the move (spec/34-operations.md D24) is
     // the disk's until the move ends; the mover clears it with `moving`.
@@ -803,6 +808,33 @@ fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> 
         return Err("only a move onto block volumes makes a disk raw".into());
     }
     Ok(())
+}
+
+/// Whether `new` is the mover's record of its progress on move `cur`
+/// (spec/34-operations.md D27): only `bytes` changed, forwards, on a move
+/// with an operation.
+fn check_move_progress(cur: &Value, new: &Value) -> Result<(), String> {
+    let without = |v: &Value| {
+        let mut v = v.clone();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("bytes");
+        }
+        v
+    };
+    if without(cur) != without(new) {
+        return Err("a node may only end a move, or record its progress".into());
+    }
+    let bytes = |v: &Value| match &v["bytes"] {
+        Value::Null => Some(0),
+        b => b.as_u64(),
+    };
+    match (bytes(cur), bytes(new)) {
+        _ if cur["operation"].is_null() => {
+            Err("only a move with an operation records its progress".into())
+        }
+        (Some(c), Some(n)) if n > c => Ok(()),
+        _ => Err("a move's progress only goes forwards".into()),
+    }
 }
 
 /// Whether `new` is a write to disk `cur` that `node` may make without
@@ -1071,6 +1103,65 @@ mod tests {
         let mut rebound = ended.clone();
         rebound["node"] = "n2".into();
         assert!(check_disk_status_only(&asked, &rebound, "n1").is_err());
+    }
+
+    /// A move's progress (spec/34-operations.md D27): its mover records
+    /// `moving.bytes`, only forwards, on a move with an operation, and
+    /// nothing else of `moving`; a write made before the leader's cancel,
+    /// which would drop it, is refused, and one made after it keeps it.
+    #[test]
+    fn a_movers_progress_goes_forwards_and_keeps_the_leaders_cancel() {
+        let cur = serde_json::json!({
+            "name": "d", "format": "qcow2", "datastore": "local", "node": "n1",
+            "origin": {"kind": "blank"}, "operation": "op1",
+            "moving": {"datastore": "nfs", "mover": "n1", "operation": "op1", "bytes": 1000},
+        });
+        let with = |v: &Value, bytes: Value| {
+            let mut n = v.clone();
+            n["moving"]["bytes"] = bytes;
+            n
+        };
+        // Forwards, with the waiting condition dropped: allowed.
+        let mut ahead = with(&cur, 5000.into());
+        ahead["conditions"] = serde_json::json!([]);
+        assert_eq!(check_disk_status_only(&cur, &ahead, "n1"), Ok(()));
+        // The first, on a move without any yet.
+        let mut fresh = cur.clone();
+        fresh["moving"].as_object_mut().unwrap().remove("bytes");
+        assert_eq!(check_disk_status_only(&fresh, &cur, "n1"), Ok(()));
+        // Backwards, the same, or not a number: refused.
+        assert!(check_disk_status_only(&cur, &with(&cur, 999.into()), "n1").is_err());
+        assert!(check_disk_status_only(&ahead, &cur, "n1").is_err());
+        assert!(check_disk_status_only(&cur, &fresh, "n1").is_err());
+        assert!(check_disk_status_only(&cur, &with(&cur, "5000".into()), "n1").is_err());
+        assert!(check_disk_status_only(&cur, &with(&cur, (-1).into()), "n1").is_err());
+        // Anything else of `moving` with it: refused.
+        let mut elsewhere = ahead.clone();
+        elsewhere["moving"]["datastore"] = "other".into();
+        assert!(check_disk_status_only(&cur, &elsewhere, "n1").is_err());
+        let mut flattened = ahead.clone();
+        flattened["moving"]["flatten"] = true.into();
+        assert!(check_disk_status_only(&cur, &flattened, "n1").is_err());
+        // Nor by another node, nor on a move without an operation (D30).
+        assert!(check_disk_status_only(&cur, &ahead, "n2").is_err());
+        let mut no_op = cur.clone();
+        no_op["operation"] = Value::Null;
+        no_op["moving"]["operation"] = Value::Null;
+        assert!(check_disk_status_only(&no_op, &with(&no_op, 5000.into()), "n1").is_err());
+
+        // The leader's cancel, then the mover's progress made before it saw
+        // it: refused, the cancel kept; made after, allowed with it.
+        let mut asked = cur.clone();
+        asked["moving"]["cancel_asked"] = true.into();
+        assert!(check_disk_status_only(&asked, &ahead, "n1").is_err());
+        let after = with(&asked, 5000.into());
+        assert_eq!(check_disk_status_only(&asked, &after, "n1"), Ok(()));
+        // And the mover's ending after a cancel, from a record with
+        // progress, as before.
+        let mut ended = after.clone();
+        ended["moving"] = Value::Null;
+        ended["operation"] = Value::Null;
+        assert_eq!(check_disk_status_only(&after, &ended, "n1"), Ok(()));
     }
 
     #[test]
