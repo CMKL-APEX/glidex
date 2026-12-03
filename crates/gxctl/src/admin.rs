@@ -50,10 +50,14 @@ pub async fn login(client: &ApiClient, args: &[&str]) {
     let Some(path) = client::token_path() else {
         return err("no configuration directory (HOME unset?)");
     };
+    let mut minted: Option<String> = None;
     let token = if has_flag(args, "--oidc") {
         match device_login_named(client, "gxctl", None, None, flag_value(args, "--connector")).await
         {
-            Some(t) => t,
+            Some((t, id)) => {
+                minted = Some(id);
+                t
+            }
             None => return,
         }
     } else if has_flag(args, "--token") {
@@ -90,6 +94,9 @@ pub async fn login(client: &ApiClient, args: &[&str]) {
             }
         }
         Err(e) => {
+            if let Some(id) = &minted {
+                revoke_minted(client, id).await;
+            }
             client.set_token(previous);
             err(format!("the token was not accepted: {}", e));
         }
@@ -109,7 +116,7 @@ async fn device_login_named(
     device: Option<&str>,
     client_id: Option<&str>,
     connector: Option<&str>,
-) -> Option<Zeroizing<String>> {
+) -> Option<(Zeroizing<String>, String)> {
     let base = match connector {
         Some(c) => format!("/auth/c/{}", client::enc(c)),
         None => "/auth/oidc".to_string(),
@@ -194,7 +201,7 @@ async fn device_login_named(
             st if st.is_success() => {
                 let v: Option<login_pb::PollDeviceResponse> = serde_json::from_slice(&r.body).ok();
                 return match v.as_ref().and_then(|v| v.issued.as_option()) {
-                    Some(i) => Some(Zeroizing::new(i.token.clone())),
+                    Some(i) => Some((Zeroizing::new(i.token.clone()), i.token_id.clone())),
                     None => {
                         err("the control plane returned no token");
                         None
@@ -209,6 +216,31 @@ async fn device_login_named(
     }
     err("the login code expired; run 'login --oidc' again");
     None
+}
+
+/// A login minted a token and then its check failed (17-gxctl-auth.md
+/// A11): revoke it with itself, so a failed login leaves no live token.
+/// REST, not an RPC: the RPC may be what failed (a relay refusing the
+/// protocol). The client must hold the minted token.
+async fn revoke_minted(cl: &ApiClient, id: &str) {
+    let path = format!("/tokens/{}", client::enc(id));
+    match cl.send(Method::DELETE, &path, None).await {
+        Ok(r) if r.status.is_success() || r.status == StatusCode::NOT_FOUND => {
+            println!(
+                "{} the token this login made ({id}) is revoked",
+                "Note:".dimmed()
+            );
+        }
+        Ok(r) => eprintln!(
+            "{} the token this login made ({id}) could not be revoked: {}\n  revoke it from a working login: gxctl token revoke {id}",
+            "Warning:".yellow(),
+            client::render_error(r.status, &r.body, true)
+        ),
+        Err(e) => eprintln!(
+            "{} the token this login made ({id}) could not be revoked: {e}\n  revoke it from a working login: gxctl token revoke {id}",
+            "Warning:".yellow()
+        ),
+    }
 }
 
 // ---- auth: login profiles (spec/17-gxctl-auth.md §6) ---------------------------
@@ -594,6 +626,8 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
         .or_else(|| claimed.clone())
         .unwrap_or_else(|| "local".into());
     let resource = format!("urn:glidex:cluster:{audience}");
+    // The id of a token this login mints, revoked if a check fails (A11).
+    let mut minted: Option<String> = None;
     let (credential, method_hint) = if has_flag(args, "--directory") {
         let dir = flag_value(args, "--directory")
             .filter(|v| !v.starts_with("--"))
@@ -621,7 +655,10 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
         )
         .await
         {
-            Some(t) => (t, "oidc"),
+            Some((t, id)) => {
+                minted = Some(id);
+                (t, "oidc")
+            }
             None => return,
         }
     } else if let Some(user) = &pam_user {
@@ -649,7 +686,10 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
                 let v: Option<login_pb::PasswordTokenResponse> =
                     serde_json::from_slice(&r.body).ok();
                 match v.as_ref().and_then(|v| v.issued.as_option()) {
-                    Some(i) => (Zeroizing::new(i.token.clone()), "pam"),
+                    Some(i) => {
+                        minted = Some(i.token_id.clone());
+                        (Zeroizing::new(i.token.clone()), "pam")
+                    }
                     None => {
                         err("the control plane returned no token");
                         return;
@@ -738,7 +778,12 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
     cl.set_token(Some(credential.clone()));
     let w = match access::who_am_i(&cl).await {
         Ok(w) => w,
-        Err(e) => return err(format!("the credential was not accepted: {e}")),
+        Err(e) => {
+            if let Some(id) = &minted {
+                revoke_minted(&cl, id).await;
+            }
+            return err(format!("the credential was not accepted: {e}"));
+        }
     };
     if !tls.proxied
         && let (Some(claim), Some(seen)) = (info["fingerprint"].as_str(), cl.accepted_fingerprint())
@@ -746,6 +791,9 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
         let agrees = glidex_tls::Trust::normalize_pin(claim)
             .is_some_and(|c| glidex_tls::Trust::normalize_pin(&seen).is_some_and(|s| s == c));
         if !agrees {
+            if let Some(id) = &minted {
+                revoke_minted(&cl, id).await;
+            }
             return err(format!(
                 "the answer came over a connection presenting a different certificate than the server claims as its own (we saw {seen}, the server says {claim}) — something is terminating TLS in front of {}",
                 cl.describe()
@@ -802,6 +850,9 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
         }
         c.profiles.insert(name_w.clone(), p);
     }) {
+        if let Some(id) = &minted {
+            revoke_minted(&cl, id).await;
+        }
         return err(e);
     }
     let path = config::file().unwrap_or_else(|| PathBuf::from("(nowhere)"));
@@ -1319,6 +1370,39 @@ pub fn ui() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_token_whose_login_failed_is_revoked_with_itself_over_rest() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            sock.write_all(b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        let cl = ApiClient::tcp_multi(
+            &[format!("http://127.0.0.1:{port}")],
+            Some(Zeroizing::new("gxt_minted".into())),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        revoke_minted(&cl, "tok-1").await;
+        let req = seen.await.unwrap();
+        // REST, not an RPC: the RPC may be what the relay refused.
+        assert!(req.starts_with("DELETE /tokens/tok-1 "), "{req}");
+        assert!(
+            req.to_ascii_lowercase()
+                .contains("authorization: bearer gxt_minted"),
+            "the minted token revokes itself"
+        );
+    }
 
     #[test]
     fn a_device_start_keeps_the_idps_expiry_from_the_protos_json() {
