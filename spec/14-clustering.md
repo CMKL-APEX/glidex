@@ -815,6 +815,13 @@ entries as it catches up, so it isn't stalled either.
   The leader accepts these headers **only** from a server certificate,
   and runs authorization itself. A request never crosses nodes without
   being authenticated first.
+
+  The follower waits 10 s for the leader's answer, plus however long the
+  request asks to wait (`wait_secs`, `?wait=N`) or the client's own
+  deadline (`grpc-timeout`, `connect-timeout-ms`), up to 300 s. Past
+  that it answers `503 leader_changed`: the write may or may not have
+  been applied. With a flat 10 s, a stop that took 15 s got that answer
+  though the leader had done it.
 - **Reads** use `Consistency::Linearizable` by default: a ReadIndex
   round trip to the leader (openraft `ensure_linearizable`), then a read
   of the local replica. With quorum lost, reads fail with

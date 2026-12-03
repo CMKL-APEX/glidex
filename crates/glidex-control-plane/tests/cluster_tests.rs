@@ -462,6 +462,46 @@ async fn three_control_planes_survive_losing_the_leader() {
     }
 }
 
+/// A write that waits for its change takes as long as it asks through a
+/// follower too: a 15 s stop forwarded to the leader is answered, not cut
+/// off at the follower's usual 10 s as if the leader had gone (a 503
+/// `leader_changed` that made a client stop the VM again).
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_forwarded_wait_outlasts_the_usual_forward_timeout() {
+    let _one = serial().await;
+    let cps = form(2).await;
+    let lead = leader_index(&cps, &[0, 1]).await;
+    let (leader, follower) = (&cps[lead], &cps[1 - lead]);
+    // No controllers run here, so the VM never reaches what is asked and a
+    // wait runs its whole length.
+    let node = follower.manager.local_node_id();
+    let (s, vm) = call(
+        leader,
+        "POST",
+        "/vms",
+        Some(vm_body("slow-stop", &node)),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{vm}");
+    let id = vm_of(&vm)["id"].as_str().unwrap().to_string();
+    let (s, v) = call(leader, "POST", &format!("/vms/{id}/start"), None, &[]).await;
+    assert!(s.is_success(), "{s} {v}");
+
+    let began = std::time::Instant::now();
+    let (s, v) = call(
+        follower,
+        "POST",
+        &format!("/vms/{id}/stop?wait=15"),
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    let took = began.elapsed();
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    assert!(took >= Duration::from_secs(14), "answered after {took:?}");
+}
+
 /// Leadership moves to another voter on request (spec/14-clustering.md
 /// D38): to the one named, with writes running that all land; then, asked
 /// through a follower with none named, to another. Afterwards the old leader

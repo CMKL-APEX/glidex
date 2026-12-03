@@ -19,11 +19,18 @@ use base64::Engine;
 use bytes::Bytes;
 use http_body_util::StreamBody;
 use hyper::body::Frame;
+use std::time::Duration;
 
 pub const PRINCIPAL_HEADER: &str = "x-glidex-principal";
 pub const CONSISTENCY_HEADER: &str = "x-glidex-consistency";
 pub const REVISION_HEADER: &str = "x-glidex-revision";
 const MAX_FORWARDED_BODY: usize = 32 << 20;
+/// How long a forwarded request may take beyond any wait it asks for:
+/// the leader's own work and the round trip.
+const FORWARD_MARGIN: Duration = Duration::from_secs(10);
+/// The longest wait a forwarded request is given; the services cap
+/// `wait_secs` at this too.
+const MAX_FORWARD_WAIT: Duration = Duration::from_secs(300);
 
 /// What an RPC needs to arrive at the leader as it was sent: the
 /// protocol's own headers (deadlines, compression, gRPC-Web marker).
@@ -295,7 +302,9 @@ async fn forward(
         .unwrap_or_else(|| parts.uri.path().to_string());
     let path = format!("/fwd{pq}");
     let mut headers: Vec<(&str, String)> = Vec::new();
-    let rpc = glidex_api::rpc(parts.uri.path()).is_some();
+    let op = glidex_api::rpc(parts.uri.path());
+    let deadline = forward_deadline(&parts.headers, parts.uri.query(), &body, op);
+    let rpc = op.is_some();
     let rpc_headers: &[&str] = if rpc { RPC_REQUEST_HEADERS } else { &[] };
     for name in [
         "content-type",
@@ -390,12 +399,13 @@ async fn forward(
         };
         match cluster
             .client
-            .request(
+            .request_timeout(
                 crate::cluster::net::Target::server(&addr),
                 parts.method.clone(),
                 &path,
                 &headers,
                 body.clone(),
+                deadline,
             )
             .await
         {
@@ -448,6 +458,138 @@ async fn forward(
     unavailable("cluster_unavailable", "the cluster has no leader right now")
 }
 
+/// How long to wait for the leader's answer to a forwarded request. A
+/// request that waits for its change to take effect (`wait_secs`,
+/// `?wait=N`) or carries a client deadline gets that long, up to
+/// [`MAX_FORWARD_WAIT`], plus [`FORWARD_MARGIN`]: a stop that takes 15 s
+/// is answered, not cut off as if the leader had gone.
+fn forward_deadline(
+    headers: &HeaderMap,
+    query: Option<&str>,
+    body: &[u8],
+    rpc: Option<&glidex_api::Rpc>,
+) -> Duration {
+    let client = client_deadline(headers);
+    let asked = match rpc {
+        Some(r) => r.wait_field.and_then(|n| rpc_wait(headers, body, n)),
+        None => rest_wait(query, headers, body),
+    }
+    .map(|s| Duration::from_secs(s.into()));
+    let wait = client.max(asked).unwrap_or_default();
+    wait.min(MAX_FORWARD_WAIT) + FORWARD_MARGIN
+}
+
+/// The client's own deadline: gRPC's `grpc-timeout` or Connect's
+/// `connect-timeout-ms`.
+fn client_deadline(headers: &HeaderMap) -> Option<Duration> {
+    let get = |n: &str| headers.get(n).and_then(|v| v.to_str().ok());
+    if let Some(ms) = get("connect-timeout-ms") {
+        return ms.parse().ok().map(Duration::from_millis);
+    }
+    let t = get("grpc-timeout")?;
+    let (n, unit) = t.split_at(t.len().checked_sub(1)?);
+    let n: u64 = n.parse().ok()?;
+    Some(match unit {
+        "H" => Duration::from_secs(n.saturating_mul(3600)),
+        "M" => Duration::from_secs(n.saturating_mul(60)),
+        "S" => Duration::from_secs(n),
+        "m" => Duration::from_millis(n),
+        "u" => Duration::from_micros(n),
+        "n" => Duration::from_nanos(n),
+        _ => return None,
+    })
+}
+
+/// `?wait=N`, or `wait_secs` in a JSON body.
+fn rest_wait(query: Option<&str>, headers: &HeaderMap, body: &[u8]) -> Option<u32> {
+    let q = query.and_then(|q| {
+        q.split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "wait")
+            .and_then(|(_, v)| v.parse::<u64>().ok())
+            .map(|v| v.min(u32::MAX.into()) as u32)
+    });
+    q.or_else(|| json_wait(headers, body))
+}
+
+fn json_wait(headers: &HeaderMap, body: &[u8]) -> Option<u32> {
+    if headers.contains_key(header::CONTENT_ENCODING) {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    v["wait_secs"]
+        .as_u64()
+        .map(|v| v.min(u32::MAX.into()) as u32)
+}
+
+/// `wait_secs` (field `field`) of an RPC's request, in whichever of its
+/// encodings it came: Connect (proto or JSON), gRPC or gRPC-Web (one
+/// length-prefixed message). A compressed message isn't read.
+fn rpc_wait(headers: &HeaderMap, body: &[u8], field: u32) -> Option<u32> {
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let framed = ct.starts_with("application/grpc");
+    let msg = if framed {
+        let (&[flag, a, b, c, d], rest) = body.split_first_chunk::<5>()?;
+        let len = u32::from_be_bytes([a, b, c, d]) as usize;
+        if flag != 0 || rest.len() < len {
+            return None;
+        }
+        &rest[..len]
+    } else {
+        body
+    };
+    if ct.ends_with("json") {
+        return if framed {
+            json_wait(&HeaderMap::new(), msg)
+        } else {
+            json_wait(headers, msg)
+        };
+    }
+    if !framed && headers.contains_key(header::CONTENT_ENCODING) {
+        return None;
+    }
+    proto_varint_field(msg, field).map(|v| v.min(u32::MAX.into()) as u32)
+}
+
+/// The varint field `field` at the top level of the protobuf message `buf`.
+fn proto_varint_field(mut buf: &[u8], field: u32) -> Option<u64> {
+    fn varint(buf: &mut &[u8]) -> Option<u64> {
+        let mut v = 0u64;
+        for shift in (0..64).step_by(7) {
+            let (&b, rest) = buf.split_first()?;
+            *buf = rest;
+            v |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Some(v);
+            }
+        }
+        None
+    }
+    let mut found = None;
+    while !buf.is_empty() {
+        let tag = varint(&mut buf)?;
+        let skip = match tag & 7 {
+            0 => {
+                let v = varint(&mut buf)?;
+                if tag >> 3 == u64::from(field) {
+                    // The last occurrence wins, as in a decoder.
+                    found = Some(v);
+                }
+                0
+            }
+            1 => 8,
+            2 => usize::try_from(varint(&mut buf)?).ok()?,
+            5 => 4,
+            _ => return None,
+        };
+        buf = buf.get(skip..)?;
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,5 +628,109 @@ mod tests {
         assert!(!is_console_ticket("/vms//console/ticket"));
         assert!(!is_console_ticket("/vms/a/b/console/ticket"));
         assert!(!is_console_ticket("/glidex.vm.v1.VmService/GetConsoleLog"));
+    }
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(*k, HeaderValue::from_str(v).unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn a_forwarded_wait_gets_its_own_deadline() {
+        let stop = glidex_api::rpc("/glidex.vm.v1.VmService/StopVm").unwrap();
+        let margin = FORWARD_MARGIN;
+        let secs = |s| Duration::from_secs(s) + margin;
+        // Nothing asked: the margin alone, as before.
+        assert_eq!(forward_deadline(&HeaderMap::new(), None, b"", None), margin);
+        // REST: ?wait=N, or wait_secs in the body.
+        let json = headers(&[("content-type", "application/json")]);
+        assert_eq!(
+            forward_deadline(&json, Some("x=1&wait=60"), b"{}", None),
+            secs(60)
+        );
+        assert_eq!(
+            forward_deadline(&json, None, br#"{"wait_secs":15}"#, None),
+            secs(15)
+        );
+        // Capped.
+        assert_eq!(
+            forward_deadline(&json, Some("wait=9999"), b"", None),
+            secs(300)
+        );
+        // Connect JSON and proto: StopVmRequest { id = 1: "a", wait_secs = 4: 60 }.
+        assert_eq!(
+            forward_deadline(&json, None, br#"{"id":"a","wait_secs":60}"#, Some(stop)),
+            secs(60)
+        );
+        let pb = [0x0a, 0x01, b'a', 0x20, 60];
+        let proto = headers(&[("content-type", "application/proto")]);
+        assert_eq!(forward_deadline(&proto, None, &pb, Some(stop)), secs(60));
+        // gRPC: one length-prefixed message.
+        let mut framed = vec![0, 0, 0, 0, pb.len() as u8];
+        framed.extend_from_slice(&pb);
+        let grpc = headers(&[("content-type", "application/grpc")]);
+        assert_eq!(forward_deadline(&grpc, None, &framed, Some(stop)), secs(60));
+        // Compressed: not read; a client deadline still counts.
+        framed[0] = 1;
+        assert_eq!(forward_deadline(&grpc, None, &framed, Some(stop)), margin);
+        let timed = headers(&[
+            ("content-type", "application/grpc"),
+            ("grpc-timeout", "90S"),
+        ]);
+        assert_eq!(
+            forward_deadline(&timed, None, &framed, Some(stop)),
+            secs(90)
+        );
+        let connect = headers(&[
+            ("content-type", "application/proto"),
+            ("connect-timeout-ms", "20000"),
+        ]);
+        assert_eq!(forward_deadline(&connect, None, b"", Some(stop)), secs(20));
+        // A call with no wait_secs field ignores one in the body.
+        let who = glidex_api::rpc("/glidex.system.v1.SystemService/WhoAmI").unwrap();
+        assert_eq!(forward_deadline(&proto, None, &pb, Some(who)), margin);
+    }
+
+    #[test]
+    fn grpc_timeouts_are_read_in_every_unit() {
+        for (t, d) in [
+            ("2H", Duration::from_secs(7200)),
+            ("3M", Duration::from_secs(180)),
+            ("15S", Duration::from_secs(15)),
+            ("1500m", Duration::from_millis(1500)),
+            ("7u", Duration::from_micros(7)),
+            ("9n", Duration::from_nanos(9)),
+        ] {
+            assert_eq!(
+                client_deadline(&headers(&[("grpc-timeout", t)])),
+                Some(d),
+                "{t}"
+            );
+        }
+        for t in ["", "S", "15", "15x", "-1S"] {
+            assert_eq!(
+                client_deadline(&headers(&[("grpc-timeout", t)])),
+                None,
+                "{t}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_proto_field_is_found_past_others_of_every_wire_type() {
+        // 1: len "ab", 2: fixed64, 3: fixed32, 4: varint 300, 5: varint 1.
+        let mut m = vec![0x0a, 2, b'a', b'b', 0x11];
+        m.extend_from_slice(&[0; 8]);
+        m.push(0x1d);
+        m.extend_from_slice(&[0; 4]);
+        m.extend_from_slice(&[0x20, 0xac, 0x02, 0x28, 1]);
+        assert_eq!(proto_varint_field(&m, 4), Some(300));
+        assert_eq!(proto_varint_field(&m, 5), Some(1));
+        assert_eq!(proto_varint_field(&m, 6), None);
+        // Truncated: nothing.
+        assert_eq!(proto_varint_field(&m[..m.len() - 1], 4), None);
     }
 }

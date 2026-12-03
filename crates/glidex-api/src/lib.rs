@@ -33,6 +33,9 @@ pub struct Rpc {
     /// The REST twin: (`GET`, `/auth/server-info`).
     pub rest: Option<(&'static str, &'static str)>,
     pub streaming: bool,
+    /// The number of the request's `wait_secs` field, if it has one: a
+    /// follower that forwards the call waits that much longer for it.
+    pub wait_field: Option<u32>,
 }
 
 include!(concat!(env!("OUT_DIR"), "/rpcs.rs"));
@@ -122,6 +125,9 @@ mod tests {
         assert_eq!(o.action, "public");
         assert_eq!(o.kind, Kind::Read);
         assert_eq!(o.rest, Some(("GET", "/auth/server-info")));
+        assert_eq!(o.wait_field, None);
+        let stop = rpc("/glidex.vm.v1.VmService/StopVm").unwrap();
+        assert_eq!(stop.wait_field, Some(4));
         let w = rpc("/glidex.system.v1.SystemService/WhoAmI").unwrap();
         assert_eq!(w.rest, Some(("GET", "/auth/whoami")));
         assert_eq!(
