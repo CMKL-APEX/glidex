@@ -44,6 +44,10 @@ from an interactive or scripted login against a chosen target.
 | A9 | Back compatibility | With no config file, behaviour is byte-for-byte today's. The legacy token file keeps working as the credential of an implicit `localhost` profile and is folded in on first `auth login`. |
 | A10 | Behind a TLS-terminating proxy | A profile may reach the cluster through a reverse proxy or tunnel that ends TLS with its own certificate (a deployment's public name). gxctl infers it: when the certificate passed the system store or the profile's CA file with its name checked (§5.1 rungs 1–2) and differs from server-info's `fingerprint`, the profile records `tls.proxied: true` and the §5.2 cross-check is skipped for it. A certificate accepted only by a pin, or by `insecure`, gets no such pass: a mismatch there stays a hard error. Cluster binding (A6) still holds. Decided by the person steering (G6 Q1). |
 | A11 | A credential that fails its check is revoked | When `auth login` minted a token (device grant, `--pam-user`) and the `whoami` check (§6.1.5) or the TLS cross-check then fails, gxctl revokes that token (`DELETE /tokens/{id}` with the token itself) before reporting the error, so a failed login leaves no live token behind. Decided by the person steering (G6 Q3). |
+| A12 | The login method is inferred | `auth login` with no credential flag (`--oidc`, `--directory`, `--token`, `--pam-user`) reuses the profile's saved credential when it has one; otherwise it logs in with OIDC when server-info says OIDC is on; otherwise it refuses and names the methods the server offers. A flag given always wins. So `gxctl auth login --url https://<server>` is a whole login. Decided by the person steering (G7). |
+| A13 | A new target is saved and made current | `--url` for a host no profile dials, without `--profile`, creates a profile named for the host (as `--save` did) and makes it `current`, so the next command uses it. Other profiles stay in the file; `auth use` picks one back. `--save` is still accepted and changes nothing. Decided by the person steering (G7). |
+| A14 | Which OIDC connector | With no `--connector`, gxctl lists the server's enabled OIDC connectors (`POST /auth/discover`, public). One: it is used. Several: at a terminal gxctl asks, showing each one's display name and id; with no terminal it refuses and names `--connector`. Decided by the person steering (G7). |
+| A15 | A saved credential that no longer works | When `auth login` reused the profile's credential (A12) and `whoami` refuses it (expired, revoked), and the server has OIDC on, gxctl says so and starts an OIDC login, at a terminal only: a script gets the error. Decided by the person steering (G7). |
 
 ## 2. The configuration file
 
@@ -334,7 +338,7 @@ muscle memory survive.
 
 | Command | Effect |
 |---|---|
-| `auth login [--profile P] (--url U… \| --server U…) [--oidc \| --token \| --pam-user U] [--pin sha256/…] [--insecure] [--rebind] [--use] [--save] [--name N] [--days N] [--non-interactive]` | The **generator of the config file** (§6.1). `--use` makes the profile `current`; `--name N` overrides the token name `gxctl@<profile>`; `--days N` is passed to the mint (`--save`, with an ad-hoc `--url`, records the target as a new profile instead of using it once). |
+| `auth login [--profile P] (--url U… \| --server U…) [--oidc \| --token \| --pam-user U] [--pin sha256/…] [--insecure] [--rebind] [--use] [--save] [--name N] [--days N] [--non-interactive]` | The **generator of the config file** (§6.1). `--use` makes the profile `current`; `--name N` overrides the token name `gxctl@<profile>`; `--days N` is passed to the mint (a `--url` no profile dials becomes a new profile named for its host and `current`, A13; `--save` is kept and changes nothing). With no credential flag the method is inferred (A12): `gxctl auth login --url https://<server>` is a whole login. |
 | `auth logout [--profile P] [--revoke] [--keep-token]` | Removes the credential from the profile (`--revoke`: `DELETE /tokens/{id}` of *this profile's* token first — via `identity.token_id`; then the file edit). Profile, pins and CA stay: `login` again later needs only the credential step. |
 | `auth status [--profile P]` / `auth` with no argument | REPL banner and this: target URLs, cluster id/name, trust mode (`system+ca+pinned(<n>)` / `pinned+no-name-check` / **`UNVERIFIED`**), profile token name/expiry, server methods, and the `current` marker. |
 | `auth use P` / `auth use -` | Set / clear `current`. |
@@ -347,7 +351,9 @@ muscle memory survive.
 1. **Resolve the target.** `--url`/`--server` (repeatable — several
    endpoints of one cluster, §4.2), or an existing profile's urls.
    Without either and without a usable `current`: refuse, "which
-   server?" (there is no defaulting to a guess).
+   server?" (there is no defaulting to a guess). A `--url` whose host
+   no profile dials, without `--profile`, becomes a new profile named
+   for the host, made `current` in step 6 (A13).
 2. **Connect** through the ladder (§5). Untrusted cert → TOFU prompt /
    `--pin` / refuse non-interactively (§5.2).
 3. **`GET /auth/server-info`** → bind `cluster_id`: existing profile →
@@ -372,12 +378,18 @@ muscle memory survive.
    - Ad-hoc `--url` with an existing profile whose host matches: reuse
      the profile credential without re-prompting (a no-op convenience,
      like `docker login`'s silent token reuse).
+   - No credential flag (A12): the profile's saved credential if it has
+     one; else `--oidc` when step 3 found OIDC on, with the connector
+     chosen as A14 says; else refuse, naming what the server offers.
+     A reused credential that step 5 refuses falls back to `--oidc` at
+     a terminal (A15).
 5. **Check it**: `GET /auth/whoami` must answer; the reply's
    `{user, method, token.id, token.name}` becomes `identity.*`. Wrong
    credentials are reported and nothing is written.
 6. **Write the file.** Merge into the existing config (never clobber
    other profiles; `0700`/`0600`, temp+rename), set `current` when it
-   is the first profile or `--use`. Print the path and one redaction-
+   is the first profile, a profile made from a new `--url` (A13), or
+   `--use`. Print the path and one redaction-
    awareness line: `token saved to ~/.config/glidex/config.json
    (mode 0600) — profile 'lab', anyone who can read that file can act
    as alice`.
@@ -600,6 +612,7 @@ glidex-tls` green — including the route-coverage pin
 | G4 | `POST /auth/token`, `--pam-user` | G3 (token mint + naming exist) |
 | G5 | `insecure` hatch, CI story, hardening pass | G3 |
 | G6 | through a published name: a proxy inferred, revoke on a failed check; the server half is 18-grpc.md G-D13 | G3 |
+| G7 | a one-line login: method, connector and profile inferred (A12–A15); client only | G6 |
 
 **Status: G1–G5 landed.** Client side: `bin/gxctl/config.rs` (profile
 file, validation, merge-write), `glidex_tls::Trust` +
@@ -744,6 +757,35 @@ Built:
   `a_token_whose_login_failed_is_revoked_with_itself_over_rest`.
 - Task 4: the user guide's "Through the web UI's public name"
   (`user-guide/logging-in.md`).
+
+### G7 — a one-line login (A12–A15)
+
+Asked by the person steering (2026-12-03): `gxctl auth login --url
+https://<server>` alone should log in, with OIDC and the server's
+connector. Settled the same day:
+
+- **Q1.** The method comes from server-info, not the URL's scheme
+  (every `--url` is https): A12.
+- **Q2.** A new target is saved and made current: A13.
+- **Q3.** Several OIDC connectors: ask at a terminal, refuse without
+  one: A14.
+- **Q4.** A saved credential that fails falls back to OIDC at a
+  terminal: A15.
+
+No server change: server-info already says whether OIDC is on, and
+`POST /auth/discover` lists the connectors.
+
+Tasks:
+
+1. gxctl: A13, a new `--url` saved as a profile named for its host and
+   made current.
+2. gxctl: A12 and A14, the method and the connector inferred; A15, the
+   fallback from a refused saved credential. The user guide's logging-in
+   page leads with the one-line form.
+3. Real check: `gxctl auth login --url https://<public name>/api` with
+   nothing else, on the test cluster (with G6 task 5).
+
+Built: nothing yet.
 
 ### Sequencing note
 
