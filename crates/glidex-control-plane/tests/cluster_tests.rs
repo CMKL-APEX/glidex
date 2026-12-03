@@ -6432,7 +6432,18 @@ async fn provider_networks_and_vpc_routers() {
 }
 
 async fn node_json(cp: &Cp, key: &str) -> Value {
-    let (s, v) = call(cp, "GET", "/nodes", None, &[]).await;
+    // While members come and go a read through `cp` can find no quorum for
+    // a moment (503 `cluster_unavailable`): asked again, as `project_names`
+    // does (#766).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let (s, v) = loop {
+        let (s, v) = call(cp, "GET", "/nodes", None, &[]).await;
+        if s == StatusCode::SERVICE_UNAVAILABLE && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        }
+        break (s, v);
+    };
     assert_eq!(s, StatusCode::OK, "{v}");
     let all = nodes_of(&v);
     // The live node a name means, before a tombstone of the same name.
