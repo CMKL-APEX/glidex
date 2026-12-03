@@ -269,6 +269,28 @@ impl fmt::Display for Failure {
     }
 }
 
+/// Whether a body is an HTML page: a web server's, not the API's JSON.
+fn looks_like_a_page(body: &[u8]) -> bool {
+    body.iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| *b == b'<')
+}
+
+/// What to say when the URL answered with a web page (#736): most often
+/// the web UI's address, given without its `/api` path.
+fn not_the_api(ep: &TcpEp) -> String {
+    let url = ep.url.trim_end_matches('/');
+    let port = format!("the control plane's own port, https://{}:8841", ep.host);
+    if ep.base.is_empty() {
+        format!(
+            "{url} answered with a web page, not the glidex API: it looks like the web UI. \
+             Use its API path, {url}/api, or {port}"
+        )
+    } else {
+        format!("{url} answered with a web page, not the glidex API. Use {port}")
+    }
+}
+
 impl Failure {
     fn transport(message: String) -> Self {
         Failure { message }
@@ -897,8 +919,12 @@ impl ApiClient {
         if !resp.status.is_success() {
             return Err(render_error(resp.status, &resp.body, !self.is_unix()));
         }
-        serde_json::from_slice(&resp.body)
-            .map_err(|e| Failure::transport(format!("server-info: {e}")))
+        serde_json::from_slice(&resp.body).map_err(|e| {
+            Failure::transport(match self.ep() {
+                Some(ep) if looks_like_a_page(&resp.body) => not_the_api(ep),
+                _ => format!("server-info: {e}"),
+            })
+        })
     }
 
     /// Before the first command of a profile run: the cluster binding
@@ -1152,6 +1178,26 @@ impl ApiClient {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_web_page_for_server_info_points_at_the_api() {
+        assert!(super::looks_like_a_page(b"\n  <!doctype html><html>"));
+        assert!(!super::looks_like_a_page(b"{\"version\":1}"));
+        assert!(!super::looks_like_a_page(b""));
+        let ep = |u: &str| super::parse_tcp_ep(u, None).unwrap();
+        let ui = super::not_the_api(&ep("https://ui.example.com/"));
+        assert!(
+            ui.contains("looks like the web UI")
+                && ui.contains("https://ui.example.com/api")
+                && ui.contains("https://ui.example.com:8841"),
+            "{ui}"
+        );
+        let api = super::not_the_api(&ep("https://ui.example.com/api"));
+        assert!(
+            !api.contains("/api/api") && api.contains("https://ui.example.com:8841"),
+            "{api}"
+        );
+    }
+
     use super::*;
 
     #[test]

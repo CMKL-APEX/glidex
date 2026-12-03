@@ -64,7 +64,13 @@ pub(crate) fn rpc_err(e: connectrpc::ConnectError) -> String {
         .message
         .clone()
         .unwrap_or_else(|| e.code.as_str().to_string());
-    match rpc_reason(&e) {
+    match rpc_reason(&e).as_deref() {
+        // An older control plane's web UI proxy takes only browsers'
+        // gRPC-Web (#736); a current one takes gxctl's Connect too.
+        Some(r @ "protocol_not_allowed") => format!(
+            "{msg} ({r}): this address looks like the web UI's proxy of a control plane \
+             older than gxctl; use the control plane's own port (:8841), or upgrade it"
+        ),
         Some(r) => format!("{msg} ({r})"),
         None => msg,
     }
@@ -1255,6 +1261,28 @@ fn print_trusted_directory(d: &TrustedDirectory) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_ui_proxys_refusal_says_to_use_the_api_port() {
+        use base64::Engine;
+        let reason = b"protocol_not_allowed";
+        let mut info = vec![0x0a, reason.len() as u8];
+        info.extend_from_slice(reason);
+        let e: connectrpc::ConnectError = serde_json::from_value(serde_json::json!({
+            "code": "failed_precondition",
+            "message": "this listener doesn't take this RPC protocol",
+            "details": [{
+                "type": "google.rpc.ErrorInfo",
+                "value": base64::engine::general_purpose::STANDARD_NO_PAD.encode(&info),
+            }],
+        }))
+        .unwrap();
+        let m = super::rpc_err(e);
+        assert!(
+            m.contains("(protocol_not_allowed)") && m.contains(":8841"),
+            "{m}"
+        );
+    }
 
     #[test]
     fn device_pool_edits_replace_one_and_keep_the_rest() {
