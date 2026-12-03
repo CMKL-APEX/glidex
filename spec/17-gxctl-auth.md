@@ -730,6 +730,15 @@ Built:
   listener; a cookie there is still refused (`cookie_ok`). Tests
   `listener_protocols`,
   `connect_through_the_ui_carries_a_bearer_token_not_a_cookie`.
+- Task 2: `tls.proxied` (`config.rs`: validation, `trust_mode`'s
+  `via proxy`); `client::proxy_verdict`, called by `auth login` right
+  after server-info, before any credential is sent; `preflight` skips
+  the cross-check for a proxied profile. Tests
+  `a_ca_vouched_certificate_that_is_not_the_clusters_is_a_proxy`,
+  `a_proxied_profile_trusts_a_ca_and_dials_one_url`, and a proxied
+  binding in `preflight_refuses_a_machine_that_answers_for_another_cluster`.
+- Task 4: the user guide's "Through the web UI's public name"
+  (`user-guide/logging-in.md`).
 
 ### Sequencing note
 

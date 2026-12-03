@@ -153,6 +153,21 @@ impl Config {
                     )));
                 }
             }
+            if p.tls.proxied {
+                // §5.5: a proxy's certificate is the system store's or a
+                // CA's to vouch for; a pin would break at its renewal, and
+                // a profile's urls share one trust.
+                if !p.tls.pins.is_empty() || p.tls.insecure || !p.tls.verify_host {
+                    return Err(e(
+                        "tls.proxied goes with the system store or a CA only: drop tls.pins, tls.insecure and tls.verify_host=false, or log in again directly",
+                    ));
+                }
+                if p.url.len() > 1 {
+                    return Err(e(
+                        "tls.proxied takes one url: the proxy's; reach the nodes directly with a second profile",
+                    ));
+                }
+            }
             if let Some(id) = &p.cluster_id
                 && (id.is_empty() || id.chars().any(char::is_control))
             {
@@ -266,6 +281,9 @@ impl Profile {
                 s.push_str("+no-name-check");
             }
         }
+        if t.proxied {
+            s.push_str(" via proxy");
+        }
         s
     }
 
@@ -300,6 +318,11 @@ pub struct Tls {
     pub insecure: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub i_understand: Option<String>,
+    /// TLS ends at a proxy in front of the cluster (17-gxctl-auth.md A10,
+    /// §5.5): `auth login` infers it, and the server-info fingerprint
+    /// cross-check is skipped for this profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proxied: bool,
 }
 
 // Not derived: a profile with no `tls` object at all still means *verify
@@ -314,6 +337,7 @@ impl Default for Tls {
             verify_host: yes(),
             insecure: false,
             i_understand: None,
+            proxied: false,
         }
     }
 }
@@ -803,6 +827,37 @@ mod tests {
             r#"{"version":1,"profiles":{"lab":{"url":["http://localhost:8841"]}}}"#,
         );
         assert!(load_from(&p).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_proxied_profile_trusts_a_ca_and_dials_one_url() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = write_raw(
+            &dir,
+            r#"{"version":1,"profiles":{"pub":{"url":["https://glidex.example.com/api"],"tls":{"proxied":true}}}}"#,
+        );
+        let c = load_from(&p).unwrap().unwrap();
+        let pr = &c.profiles["pub"];
+        assert!(pr.tls.proxied);
+        assert_eq!(pr.trust_mode(), "system via proxy");
+        // A pin would break at the proxy's next renewal (§5.5).
+        let pin = format!("sha256/{}", "ab".repeat(32));
+        let p = write_raw(
+            &dir,
+            &format!(
+                r#"{{"version":1,"profiles":{{"pub":{{"url":["https://glidex.example.com/api"],"tls":{{"proxied":true,"pins":["{pin}"]}}}}}}}}"#
+            ),
+        );
+        assert!(load_from(&p).unwrap_err().contains("tls.proxied"));
+        // One url: the proxy's.
+        let p = write_raw(
+            &dir,
+            r#"{"version":1,"profiles":{"pub":{"url":["https://glidex.example.com/api","https://node-a:8841"],"tls":{"proxied":true}}}}"#,
+        );
+        assert!(load_from(&p).unwrap_err().contains("one url"));
+        // Not written when false: files of a direct profile don't change.
+        let direct = serde_json::to_string(&Tls::default()).unwrap();
+        assert!(!direct.contains("proxied"), "{direct}");
     }
 
     #[test]

@@ -214,6 +214,7 @@ fn profile_client(cli: &Cli, sel: &config::Selected) -> Result<ApiClient, String
         Some(client::Binding {
             profile: sel.name.clone(),
             cluster_id: p.cluster_id.clone(),
+            proxied: p.tls.proxied,
         }),
     )?;
     c.set_project(cli.project.clone().or_else(|| p.project.clone()));

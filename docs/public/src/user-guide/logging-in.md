@@ -349,6 +349,31 @@ Instead of a profile, a one-off `--url` connection trusts a self-signed
 certificate through `GLIDEX_CA_CERT`, the path of a PEM copy of the
 host's certificate that your operator provides.
 
+### Through the web UI's public name
+
+Many sites publish only the web UI, under one name, through a reverse
+proxy or a tunnel (a Cloudflare Tunnel, for example). `gxctl` works
+through it: give the UI's address with `/api` on the end.
+
+```bash
+gxctl auth login --url https://glidex.example.com/api --profile pub --oidc
+```
+
+TLS then ends at the proxy, not at the control plane, so the certificate
+`gxctl` sees is the proxy's. When your machine trusts it (a public CA)
+and it is not the control plane's own, `auth login` takes that as a
+proxy, says so, and records it in the profile; `auth status` shows
+`via proxy`. Whoever runs the proxy can see your token in each request,
+as with the web UI.
+
+- Such a profile has one URL, the proxy's, and trusts the system store
+  (or a CA file) only: no pins. To reach the nodes directly as well, make
+  a second profile with their `:8841` addresses.
+- `gxctl` still checks that the name answers for the same cluster each
+  time.
+- A profile that pins a certificate gets no such pass: if what it meets
+  is not the control plane's own certificate, it refuses, as above.
+
 ### A cluster of another organization
 
 If your tenant uses a cluster run by another organization, log in to it
