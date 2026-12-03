@@ -504,8 +504,14 @@ fn qemu_vcpus_are_pinned_once_qmp_answers() {
             lists.len() - 2
         );
     }
-    let log = std::fs::read_to_string(dir.path().join("console.log")).unwrap();
-    assert!(log.contains("pinned 2 vCPUs to CPUs"), "{log}");
+    // The shim hands the line to its console proxy, whose thread writes it
+    // to the log, so it can land a moment after the shim says Running (#620).
+    let log = || std::fs::read_to_string(dir.path().join("console.log")).unwrap();
+    wait_for(
+        "the pinned line in console.log",
+        Duration::from_secs(5),
+        || log().contains("pinned 2 vCPUs to CPUs"),
+    );
 
     let mut c = shim_client(dir.path());
     // Dedicated VMs are not rebound wholesale.
