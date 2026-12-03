@@ -283,6 +283,23 @@ impl From<PersistenceError> for VmManagerError {
     }
 }
 
+/// Which projects may use a host network (spec/19-tenancy.md D25), set
+/// on its record before the record is first written.
+#[derive(Debug, Clone, Default)]
+pub struct NetworkAccess {
+    pub grants: Vec<String>,
+    pub tenant_grants: Vec<String>,
+    pub all_projects: bool,
+}
+
+impl NetworkAccess {
+    fn apply(self, net: &mut Network) {
+        net.grants = self.grants;
+        net.tenant_grants = self.tenant_grants;
+        net.all_projects = self.all_projects;
+    }
+}
+
 /// An orphan found at startup (§9.4, D17): reported, never touched.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Orphan {
@@ -5810,6 +5827,7 @@ impl VmManager {
         &self,
         req: CreateNetworkRequest,
         project: Option<&str>,
+        access: NetworkAccess,
     ) -> Result<Network, VmManagerError> {
         if !self.ovn_enabled() {
             return Err(NetError::Invalid(
@@ -5888,6 +5906,7 @@ impl VmManager {
             )
         };
         net.project = project.map(str::to_string);
+        access.apply(&mut net);
         if let Some(why) = self.network_name_taken(&net.name, project)? {
             return Err(NetError::Conflict(why).into());
         }
@@ -5966,12 +5985,13 @@ impl VmManager {
         &self,
         req: CreateNetworkRequest,
         project: Option<&str>,
+        access: NetworkAccess,
     ) -> Result<Network, VmManagerError> {
         if req.node.is_none()
             && (req.scope == Some(crate::network::NetworkScope::Cluster)
                 || (req.scope.is_none() && self.ovn_enabled()))
         {
-            return self.create_cluster_network(req, project).await;
+            return self.create_cluster_network(req, project, access).await;
         }
         if req.node.is_some() && req.scope == Some(crate::network::NetworkScope::Cluster) {
             return Err(NetError::Invalid(
@@ -5990,6 +6010,7 @@ impl VmManager {
         }
         let mut net = req.to_network()?;
         net.project = project.map(str::to_string);
+        access.apply(&mut net);
         // Another node's network: that node's network controller makes its
         // bridge and NAT, as it re-creates them after netd loses them. Only
         // this node's netd is in reach here.
@@ -6131,12 +6152,15 @@ impl VmManager {
             )
             .into());
         }
-        let mut net = self.create_network(req, None).await?;
-        net.grants = grants;
-        net.tenant_grants = tenant_grants;
-        net.all_projects = all_projects;
-        self.networks.put(&net)?;
-        Ok(net)
+        // On the record from its first write: written after it, they could
+        // be lost to the network controller's first round, which writes
+        // back the record it read (#742).
+        let access = NetworkAccess {
+            grants,
+            tenant_grants,
+            all_projects,
+        };
+        self.create_network(req, None, access).await
     }
 
     /// Create a network private to `project` (spec/11-security.md §6.2):
@@ -6194,7 +6218,9 @@ impl VmManager {
         {
             req.bridge = Some(format!("gxp-{}", &id[..8]));
         }
-        let net = self.create_network(req, Some(project)).await?;
+        let net = self
+            .create_network(req, Some(project), NetworkAccess::default())
+            .await?;
         drop(vms);
         Ok((net, bypassed))
     }
