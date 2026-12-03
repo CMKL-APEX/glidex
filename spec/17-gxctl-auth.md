@@ -42,8 +42,8 @@ from an interactive or scripted login against a chosen target.
 | A7 | HA targets | A profile may list several server URLs of the **same** cluster (any node with the server role serves the API, [14-clustering.md §8](14-clustering.md)); gxctl tries them in order and reorders by recent success. |
 | A8 | Command surface | New `auth` command group (`auth login`, `auth logout`, `auth status`, `auth use`, `auth token …`, `auth trust …`). The existing `login` / `logout` / `whoami` / `token …` names stay as aliases; `auth` is free today (main.rs:1441). |
 | A9 | Back compatibility | With no config file, behaviour is byte-for-byte today's. The legacy token file keeps working as the credential of an implicit `localhost` profile and is folded in on first `auth login`. |
-| A10 | Behind a TLS-terminating proxy *(proposed, open: Q1)* | A profile may reach the cluster through a reverse proxy or tunnel that ends TLS with its own certificate (a deployment's public name). The operator declares it at login with `--behind-proxy`; the profile records `tls.proxied: true`. Such a profile is trusted by the system store or its `ca_file` only (§5.1 rungs 1–2), never by pins; the server-info fingerprint cross-check (§5.2) is skipped for it and only for it. Cluster binding (A6) still holds. |
-| A11 | A credential that fails its check is revoked *(proposed, open: Q3)* | When `auth login` minted a token (device grant, `--pam-user`) and the `whoami` check (§6.1.5) or the TLS cross-check then fails, gxctl revokes that token (`DELETE /tokens/{id}` with the token itself) before reporting the error, so a failed login leaves no live token behind. |
+| A10 | Behind a TLS-terminating proxy | A profile may reach the cluster through a reverse proxy or tunnel that ends TLS with its own certificate (a deployment's public name). gxctl infers it: when the certificate passed the system store or the profile's CA file with its name checked (§5.1 rungs 1–2) and differs from server-info's `fingerprint`, the profile records `tls.proxied: true` and the §5.2 cross-check is skipped for it. A certificate accepted only by a pin, or by `insecure`, gets no such pass: a mismatch there stays a hard error. Cluster binding (A6) still holds. Decided by the person steering (G6 Q1). |
+| A11 | A credential that fails its check is revoked | When `auth login` minted a token (device grant, `--pam-user`) and the `whoami` check (§6.1.5) or the TLS cross-check then fails, gxctl revokes that token (`DELETE /tokens/{id}` with the token itself) before reporting the error, so a failed login leaves no live token behind. Decided by the person steering (G6 Q3). |
 
 ## 2. The configuration file
 
@@ -121,7 +121,7 @@ Field rules:
 | `tls.ca_file` / `ca_pem` | Extra roots merged with the system store. |
 | `tls.pins` | Lowercase `sha256/<64 hex>` leaf-certificate fingerprints, §5.3. |
 | `tls.verify_host` | Default `true`. `false` is accepted **only** together with a matching `pins` entry, for dial-by-IP edge nodes whose certificate lacks the SAN (11-security.md §5.1.1: regenerate the cert is the better fix). |
-| `tls.proxied` | *(proposed, A10)* `true` when TLS ends at a declared proxy in front of the cluster (§5.5); set only by `auth login --behind-proxy`. Excludes `pins`, `verify_host: false` and `insecure`. |
+| `tls.proxied` | `true` when TLS ends at a proxy in front of the cluster (A10, §5.5); written by `auth login` when it infers one. Excludes `pins`, `verify_host: false` and `insecure`. |
 | `tls.insecure` + `i_understand` | §5.4. `i_understand` must equal the profile's host, typed by the user at `auth login --insecure`. |
 | `token` | The `gxt_…` secret (11-security.md §5.5). Mutually exclusive with `token_command`; `token_command` wins when both exist (with a warning), so a site-wide helper beats a stale copy. |
 | `identity.*` | Written from the `GET /auth/whoami` answer after the token is checked, and shown by `auth status`; never used for authorization, purely to show what the credential is. |
@@ -294,30 +294,34 @@ recorded in the config file, attributed to the host, and visible on
 every run beats a hidden one; it also gives `auth status --all` the job
 of showing which profiles are unsafe, which is auditable.
 
-### 5.5 Behind a TLS-terminating proxy (A10) *(proposed)*
+### 5.5 Behind a TLS-terminating proxy (A10)
 
 A deployment often publishes the web UI under one public name through a
 reverse proxy or a tunnel (a Cloudflare Tunnel, say), and the UI passes
 `/api` on to the control plane ([18-grpc.md §6](18-grpc.md)). TLS then
 ends at the proxy: gxctl sees the proxy's certificate, never the
-cluster's, and §5.2's cross-check (server-info's `fingerprint` against
-the certificate seen) fails by design, which is what it is for.
+cluster's, so §5.2's cross-check (server-info's `fingerprint` against
+the certificate seen) can never match.
 
-- **Declared, not inferred.** `auth login --url https://glidex.example.com/api
-  --behind-proxy …` writes `tls.proxied: true`. Without the flag, a
-  mismatch stays a hard error, so a proxy nobody declared (a corporate
-  interception box with a CA the laptop trusts) is still caught.
-- **Trust.** A proxied profile verifies the proxy's certificate by the
-  system store or its `ca_file` with the name checked (§5.1 rungs 1–2).
-  Pins, `verify_host: false` and `insecure` are refused with it: a
-  proxy's certificate rotates on the proxy's schedule, and pinning it
-  would break the profile at the next renewal.
+- **Inferred.** The URL is the proxy's (`auth login --url
+  https://glidex.example.com/api …`). When the certificate passed the
+  system store or the profile's CA file, with the name checked (§5.1
+  rungs 1–2), and its fingerprint is not server-info's, `auth login`
+  writes `tls.proxied: true` and prints one note: TLS ends at a proxy in
+  front of the cluster, and whoever runs it sees the token in each
+  request. Later connections of that profile skip the cross-check.
+- **Only on a CA-verified certificate.** A certificate accepted only by
+  a pin (rung 3) or by `insecure` gets no such pass: a mismatch there
+  stays the hard error of §5.2. Pins, `verify_host: false` and
+  `insecure` are refused together with `tls.proxied`: a proxy's
+  certificate rotates on the proxy's schedule, and a pin would break the
+  profile at its next renewal.
+- **What it gives up.** An interception proxy whose CA the machine
+  already trusts (a corporate one) is no longer caught by gxctl; the
+  operator chose that for a login without a flag.
 - **What is still checked.** The cluster binding (§4.3): server-info's
   `cluster_id` through the proxy must match the profile's. The banner
   and `auth status` say `via proxy` beside the trust mode.
-- **What the operator accepts.** Whoever runs the proxy sees the bearer
-  token in each request. `auth login --behind-proxy` prints one line
-  saying so.
 - **Failover.** A proxied profile has one URL; mixing a proxied URL
   with direct `:8841` URLs in one profile is refused (their trust
   differs). Two profiles are the answer.
@@ -330,7 +334,7 @@ muscle memory survive.
 
 | Command | Effect |
 |---|---|
-| `auth login [--profile P] (--url U… \| --server U…) [--oidc \| --token \| --pam-user U] [--pin sha256/…] [--insecure] [--behind-proxy] [--rebind] [--use] [--save] [--name N] [--days N] [--non-interactive]` | The **generator of the config file** (§6.1). `--use` makes the profile `current`; `--name N` overrides the token name `gxctl@<profile>`; `--days N` is passed to the mint (`--save`, with an ad-hoc `--url`, records the target as a new profile instead of using it once). |
+| `auth login [--profile P] (--url U… \| --server U…) [--oidc \| --token \| --pam-user U] [--pin sha256/…] [--insecure] [--rebind] [--use] [--save] [--name N] [--days N] [--non-interactive]` | The **generator of the config file** (§6.1). `--use` makes the profile `current`; `--name N` overrides the token name `gxctl@<profile>`; `--days N` is passed to the mint (`--save`, with an ad-hoc `--url`, records the target as a new profile instead of using it once). |
 | `auth logout [--profile P] [--revoke] [--keep-token]` | Removes the credential from the profile (`--revoke`: `DELETE /tokens/{id}` of *this profile's* token first — via `identity.token_id`; then the file edit). Profile, pins and CA stay: `login` again later needs only the credential step. |
 | `auth status [--profile P]` / `auth` with no argument | REPL banner and this: target URLs, cluster id/name, trust mode (`system+ca+pinned(<n>)` / `pinned+no-name-check` / **`UNVERIFIED`**), profile token name/expiry, server methods, and the `current` marker. |
 | `auth use P` / `auth use -` | Set / clear `current`. |
@@ -595,7 +599,7 @@ glidex-tls` green — including the route-coverage pin
 | G3 | `auth` command group, login flows, banner, token metadata | G1+G2 |
 | G4 | `POST /auth/token`, `--pam-user` | G3 (token mint + naming exist) |
 | G5 | `insecure` hatch, CI story, hardening pass | G3 |
-| G6 | *(proposed)* through a published name: `--behind-proxy`, revoke on a failed check; the server half is 18-grpc.md G-D13 | G3 |
+| G6 | through a published name: a proxy inferred, revoke on a failed check; the server half is 18-grpc.md G-D13 | G3 |
 
 **Status: G1–G5 landed.** Client side: `bin/gxctl/config.rs` (profile
 file, validation, merge-write), `glidex_tls::Trust` +
@@ -698,32 +702,27 @@ Acceptance: §11 PAM rows.
 - Tests: §11 TLS refusal rows; docs: flip every *(draft)* tag, update
   the 11-security.md §17 row from **draft** to the landed modules.
 
-### G6 — through a published name *(proposed, A10, A11; with 18-grpc.md G-D13)*
+### G6 — through a published name (A10, A11; with 18-grpc.md G-D13)
 
-Open questions, to settle before code:
+Settled by the person steering (2026-12-03):
 
-- **Q1.** Is `--behind-proxy` declared at login (proposed), or inferred
-  when the certificate passes the system store and its fingerprint
-  differs from server-info's? Inferring needs no flag but no longer
-  catches an interception proxy with a CA the machine trusts.
-- **Q2.** In 18-grpc.md G-D13: Connect only through the UI relay
-  (proposed), or native gRPC too? gxctl speaks Connect; native gRPC
-  needs HTTP/2 end to end, which a tunnel may not give.
-- **Q3.** Is A11's revoke-on-failure wanted, or is the one-day expiry
-  of a device token (`DEVICE_TOKEN_DAYS`) enough?
+- **Q1.** A proxy is inferred, not declared: A10, §5.5.
+- **Q2.** Connect only through the UI relay, not native gRPC: 18-grpc.md
+  G-D13.
+- **Q3.** A token whose login check failed is revoked: A11.
 
-Tasks, once settled:
+Tasks:
 
 1. Server: the UI listener takes Connect with a bearer token
    (G-D13); `protocol_allowed` and its tests.
-2. gxctl: `--behind-proxy`, `tls.proxied` (schema, validation, the
-   refusals above), the cross-check skipped for it, `via proxy` in the
-   banner and `auth status`.
+2. gxctl: `tls.proxied` (schema, validation, the refusals of §5.5),
+   inferred at login, the cross-check skipped for it, `via proxy` in
+   the banner and `auth status`.
 3. gxctl: A11, the revoke of a token whose check failed.
 4. Docs: the operator guide's gxctl login page gains "Through the
-   public name" (the `/api` URL and the flag).
-5. Real check: `auth login --oidc --behind-proxy` through the test
-   cluster's public name, and a few commands with the profile.
+   public name" (the `/api` URL, what the proxy sees).
+5. Real check: `auth login --oidc` through the test cluster's public
+   name, and a few commands with the profile.
 
 ### Sequencing note
 
