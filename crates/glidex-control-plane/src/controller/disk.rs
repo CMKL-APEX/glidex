@@ -119,6 +119,48 @@ pub(crate) fn with_progress(
     Some(w)
 }
 
+/// How often the mover of a move between two hyperstor pools looks at
+/// hyperstor's operation (spec/24-storage.md S41).
+const HYPERSTOR_LOOK: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(2)
+};
+
+/// What the mover of a move between two pools of one hyperstor cluster
+/// does next (spec/24-storage.md S41, spec/34-operations.md D31), from the
+/// move as the disk has it, hyperstor's operation (`None`: hyperstor runs
+/// none for it), and whether the volume is in the destination pool now:
+/// - running: follow it (`Copy`);
+/// - done, or the volume in the destination however hyperstor's operation
+///   ended (a cancel or a failure after the switch): `Moved`;
+/// - cancelled, as asked: `Cancelled`; cancelled in hyperstor without a
+///   cancel asked here, or failed: `Failed`, with hyperstor's message;
+/// - none: `Cancelled` once a cancel is asked (nothing runs), else `Copy`,
+///   which starts it. A mover that restarted after hyperstor's operation
+///   ended this way starts it again: hyperstor refuses it again, or moves
+///   it (the round keeps no id, D31).
+pub(crate) fn hyperstor_next(
+    spec: &crate::images::MoveSpec,
+    op: Option<&crate::datastore::hyperstor::HsOperation>,
+    in_dest: bool,
+) -> MoveNext {
+    use crate::datastore::hyperstor::HsState;
+    match op {
+        Some(o) if o.state == HsState::Running => MoveNext::Copy,
+        Some(o) if o.state == HsState::Done => MoveNext::Moved,
+        _ if in_dest => MoveNext::Moved,
+        Some(o) if o.state == HsState::Cancelled && spec.cancel_asked => MoveNext::Cancelled,
+        Some(o) if o.state == HsState::Cancelled => MoveNext::Failed(format!(
+            "hyperstor's operation {} was cancelled there: {}",
+            o.id, o.message
+        )),
+        Some(o) => MoveNext::Failed(format!("hyperstor: {}", o.message)),
+        None if spec.cancel_asked => MoveNext::Cancelled,
+        None => MoveNext::Copy,
+    }
+}
+
 /// A move that waits, `why`, at Unix second `now` (spec/34-operations.md
 /// O10): the disk with its `MovePending` condition, whose
 /// `last_transition_at` is when it began to wait (kept while it waits on),
@@ -349,6 +391,9 @@ impl VmManager {
         if self.cluster().is_some() && spec.mover != self.local_node_id() {
             return Ok(None);
         }
+        if let Some((from, to)) = self.hyperstor_pools(&disk, &spec) {
+            return self.hyperstor_move_round(disk, spec, from, to).await;
+        }
         let (d, guard) = match self.begin_disk_op(&disk.id, "move").await {
             Ok(x) => x,
             Err(_) => return Ok(Some(Duration::from_secs(5))),
@@ -472,6 +517,216 @@ impl VmManager {
                 Ok(None)
             }
         }
+    }
+
+    /// The drivers of a move between two pools of one hyperstor cluster
+    /// (spec/24-storage.md S41), the source's and the destination's, with
+    /// this server's identity; `None` for any other move.
+    fn hyperstor_pools(
+        &self,
+        disk: &Disk,
+        spec: &crate::images::MoveSpec,
+    ) -> Option<(
+        crate::datastore::hyperstor::HyperstorDriver,
+        crate::datastore::hyperstor::HyperstorDriver,
+    )> {
+        use crate::datastore::{hyperstor::HyperstorDriver, record};
+        let db = self.store.database();
+        let src = record::find(&db, &disk.datastore).ok().flatten()?;
+        let dst = record::find(&db, &spec.datastore).ok().flatten()?;
+        if !matches!(
+            crate::datastore::manage::hyperstor_move(&disk.name, &src, &dst),
+            Ok(true)
+        ) {
+            return None;
+        }
+        Some((
+            HyperstorDriver::of(&src, self.images.hyperstor_identity(&src))?,
+            HyperstorDriver::of(&dst, self.images.hyperstor_identity(&dst))?,
+        ))
+    }
+
+    /// A move between two pools of one hyperstor cluster, by its mover, a
+    /// server (spec/24-storage.md S41, spec/34-operations.md D31): hyperstor
+    /// moves the volume, keeping its id (`MoveVolume`), and the round
+    /// follows hyperstor's operation (a restarted mover finds the running
+    /// one by the volume), records its progress, and asks its cancel once.
+    /// Its end is hyperstor's: one write records the disk on the
+    /// destination, or ends the move cancelled or failed. Nothing is
+    /// copied, and nothing is deleted: the volume is the disk's, wherever
+    /// it is, and hyperstor removes the old pool's data itself.
+    async fn hyperstor_move_round(
+        &self,
+        disk: Disk,
+        spec: crate::images::MoveSpec,
+        from: crate::datastore::hyperstor::HyperstorDriver,
+        to: crate::datastore::hyperstor::HyperstorDriver,
+    ) -> Next {
+        use crate::datastore::hyperstor::{HsState, volume_id};
+        use std::sync::Arc;
+        let (d, _guard) = match self.begin_disk_op(&disk.id, "move").await {
+            Ok(x) => x,
+            Err(_) => return Ok(Some(Duration::from_secs(5))),
+        };
+        let volume = volume_id(&d);
+        let pool = to.pool();
+        let (from, to) = (Arc::new(from), Arc::new(to));
+        // The API's calls block: off the runtime's workers.
+        async fn off<T: Send + 'static>(
+            f: impl FnOnce() -> Result<T, ImageError> + Send + 'static,
+        ) -> Result<T, ImageError> {
+            tokio::task::spawn_blocking(f)
+                .await
+                .map_err(|e| ImageError::Io(e.to_string()))?
+        }
+        let in_dest = || {
+            let (to, volume) = (to.clone(), volume.clone());
+            off(move || to.holds_volume(&volume))
+        };
+        // Hyperstor's running move of the volume, or none.
+        let running = {
+            let (from, volume) = (from.clone(), volume.clone());
+            off(move || from.running_move(&volume, pool)).await
+        };
+        let mut op = match running {
+            Ok(Some(o)) => o,
+            Ok(None) => {
+                let there = match in_dest().await {
+                    Ok(t) => t,
+                    Err(e) => return self.hyperstor_move_waits(&d, &spec, e).await,
+                };
+                match hyperstor_next(&spec, None, there) {
+                    MoveNext::Copy => {
+                        let (from, volume) = (from.clone(), volume.clone());
+                        match off(move || from.move_volume_to(&volume, pool)).await {
+                            Ok(o) => {
+                                tracing::info!(disk = %d.name, operation = %o.id, pool, "hyperstor moves the disk's volume");
+                                o
+                            }
+                            Err(e) => return self.hyperstor_move_waits(&d, &spec, e).await,
+                        }
+                    }
+                    next => return self.end_hyperstor_move(&d.id, &spec, next).await,
+                }
+            }
+            Err(e) => return self.hyperstor_move_waits(&d, &spec, e).await,
+        };
+        let mut cancel_sent = false;
+        loop {
+            let Some(now) = self
+                .images
+                .get_disk(&d.id)
+                .ok()
+                .and_then(|x| x.moving)
+                .filter(|m| m.same_move(&spec))
+            else {
+                // Changed meanwhile; the next round sees what is asked now.
+                return Ok(Some(Duration::from_secs(1)));
+            };
+            if op.state != HsState::Running {
+                let there = op.state == HsState::Done || in_dest().await.unwrap_or(false);
+                let next = hyperstor_next(&now, Some(&op), there);
+                return self.end_hyperstor_move(&d.id, &spec, next).await;
+            }
+            if now.cancel_asked && !cancel_sent {
+                tracing::info!(disk = %d.name, operation = %op.id, "the move was cancelled: cancelling hyperstor's operation");
+                let (from, id) = (from.clone(), op.id.clone());
+                match off(move || from.cancel_operation(&id)).await {
+                    Ok(o) => {
+                        cancel_sent = true;
+                        op = o;
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::warn!(disk = %d.name, "cancelling hyperstor's operation {}: {e}", op.id)
+                    }
+                }
+            } else if !now.cancel_asked
+                && let Err(e) = self
+                    .record_move_progress(&d.id, &spec, op.bytes(d.size_bytes))
+                    .await
+            {
+                tracing::debug!(disk = %d.name, "recording the move's progress: {e}");
+            }
+            tokio::time::sleep(HYPERSTOR_LOOK).await;
+            let (from, id) = (from.clone(), op.id.clone());
+            match off(move || from.operation(&id)).await {
+                Ok(o) => op = o,
+                // Hyperstor's leader changing: look again.
+                Err(ImageError::NotReady(_)) => {}
+                // Its operation gone: the next round looks for it anew.
+                Err(e) => {
+                    tracing::warn!(disk = %d.name, "following hyperstor's operation {}: {e}", op.id);
+                    return Ok(Some(Duration::from_secs(5)));
+                }
+            }
+        }
+    }
+
+    /// A hyperstor move that couldn't ask or look (spec/24-storage.md S41):
+    /// hyperstor unreachable, it waits (`MovePending`, and fails past the
+    /// limit, O10); refused, it fails with hyperstor's reason.
+    async fn hyperstor_move_waits(
+        &self,
+        d: &Disk,
+        spec: &crate::images::MoveSpec,
+        e: ImageError,
+    ) -> Next {
+        let _vms = self.vms.read().await;
+        let latest = self.images.get_disk(&d.id)?;
+        if !latest.moving.as_ref().is_some_and(|m| m.same_move(spec)) {
+            return Ok(Some(Duration::from_secs(1)));
+        }
+        if let ImageError::NotReady(why) = e {
+            if self.move_waits(latest, why, crate::tenancy::now(), MOVE_PENDING_LIMIT_SECS)? {
+                return Ok(None);
+            }
+            return Ok(Some(Duration::from_secs(5)));
+        }
+        let why = e.to_string();
+        tracing::warn!(disk = %d.name, "moving the disk: {why}");
+        self.end_failed_move(latest, &why)?;
+        Ok(None)
+    }
+
+    /// The one write that ends a hyperstor move (spec/24-storage.md S41), as
+    /// [`hyperstor_next`] decided: the disk on the destination (the same
+    /// volume; a linked one now full), or where it was, cancelled or
+    /// failed. No volume is deleted or discarded.
+    async fn end_hyperstor_move(
+        &self,
+        id: &str,
+        spec: &crate::images::MoveSpec,
+        next: MoveNext,
+    ) -> Next {
+        let _vms = self.vms.read().await;
+        let latest = self.images.get_disk(id)?;
+        if !latest.moving.as_ref().is_some_and(|m| m.same_move(spec)) {
+            return Ok(Some(Duration::from_secs(1)));
+        }
+        match next {
+            MoveNext::Moved => {
+                let mut moved = self.images.moved_record(&latest, spec);
+                moved
+                    .conditions
+                    .retain(|c| !(c.kind == "Ready" && c.reason == "MovePending"));
+                let msg = format!("now on datastore {}", self.datastore_name(&spec.datastore));
+                self.put_disk_with_event(
+                    &moved,
+                    Some(Event::new("controller", EventKind::Normal, "Moved", msg)),
+                )?;
+                tracing::info!(disk = %latest.name, from = %latest.datastore, to = %spec.datastore, "disk moved by hyperstor");
+            }
+            MoveNext::Cancelled => {
+                self.end_cancelled_move(latest)?;
+            }
+            MoveNext::Failed(e) => {
+                tracing::warn!(disk = %latest.name, "moving the disk: {e}");
+                self.end_failed_move(latest, &e)?;
+            }
+            _ => return Ok(Some(Duration::from_secs(1))),
+        }
+        Ok(None)
     }
 
     /// The mover's record of its copy's progress, `written` bytes

@@ -438,6 +438,70 @@ fn api_err(e: connectrpc::ConnectError) -> ImageError {
     }
 }
 
+/// How a hyperstor operation stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HsState {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// A hyperstor operation (its `OperationService`), as the mover of a move
+/// between two pools follows it (spec/24-storage.md S41).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HsOperation {
+    pub id: String,
+    pub state: HsState,
+    /// How far it has got, of `total`: for a move, MiB of the volume gone
+    /// through, of its size.
+    pub done: u32,
+    pub total: u32,
+    pub message: String,
+}
+
+impl HsOperation {
+    fn of(o: &pb::Operation) -> Self {
+        let state = match o.state.as_known() {
+            Some(pb::OperationState::OPERATION_STATE_DONE) => HsState::Done,
+            Some(pb::OperationState::OPERATION_STATE_FAILED) => HsState::Failed,
+            Some(pb::OperationState::OPERATION_STATE_CANCELLED) => HsState::Cancelled,
+            _ => HsState::Running,
+        };
+        HsOperation {
+            id: o.id.clone(),
+            state,
+            done: o.done,
+            total: o.total,
+            message: o.message.clone(),
+        }
+    }
+
+    /// The bytes a move has gone through, for a disk of `size` bytes:
+    /// hyperstor counts MiB, capped at the disk's size.
+    pub fn bytes(&self, size: u64) -> u64 {
+        (u64::from(self.done) << 20).min(size)
+    }
+}
+
+/// What hyperstor names a move's operation's target (`MoveVolume`).
+pub fn move_target(volume: &str, pool: u32) -> String {
+    format!("volume {volume} to pool {pool}")
+}
+
+/// The hyperstor cluster a hyperstor datastore is a pool of: the cluster
+/// its identity names (`hyperstor://<cluster>/mgmt/<name>`). `None` for
+/// another driver, or a record without an identity.
+pub fn cluster_of(driver: &super::record::DriverSpec) -> Option<String> {
+    let super::record::DriverSpec::Hyperstor {
+        identity: Some(id), ..
+    } = driver
+    else {
+        return None;
+    };
+    hyperstor_pki::Identity::parse(&id.name).map(|i| i.cluster)
+}
+
 impl HyperstorDriver {
     pub fn new(
         api: Vec<String>,
@@ -641,6 +705,100 @@ impl HyperstorDriver {
 
     fn volume(&self, id: &str) -> Result<Option<pb::Volume>, ImageError> {
         Ok(self.volumes()?.into_iter().find(|v| v.id == id))
+    }
+
+    /// This datastore's pool.
+    pub fn pool(&self) -> u32 {
+        self.pool
+    }
+
+    /// Whether volume `id` is in this datastore's pool: where a move to it
+    /// has put it once hyperstor switched it (S41).
+    pub fn holds_volume(&self, id: &str) -> Result<bool, ImageError> {
+        Ok(self.volume(id)?.is_some())
+    }
+
+    /// [`Self::call`] on the operations' service.
+    fn operations<T, F, Fut>(&self, f: F) -> Result<T, ImageError>
+    where
+        T: Send,
+        F: Fn(hyperstor_api::OperationServiceClient<connectrpc::client::HttpClient>) -> Fut + Sync,
+        Fut: std::future::Future<Output = Result<T, connectrpc::ConnectError>> + Send,
+    {
+        self.call_on(hyperstor_api::OperationServiceClient::new, f)
+    }
+
+    /// `MoveVolume(id, pool)` (S41): hyperstor moves the detached volume to
+    /// `pool`, keeping its id, as its operation, which this answers. A
+    /// refusal (attached, snapshots, a pool outside the tenant's realm) is
+    /// hyperstor's, with its message.
+    pub fn move_volume_to(&self, id: &str, pool: u32) -> Result<HsOperation, ImageError> {
+        let id = id.to_string();
+        let r = self.call(|c| {
+            let id = id.clone();
+            async move {
+                c.move_volume(pb::MoveVolumeRequest {
+                    id,
+                    pool,
+                    ..Default::default()
+                })
+                .await
+                .map(|r| r.into_owned().operation.into_option())
+            }
+        })?;
+        r.map(|o| HsOperation::of(&o)).ok_or_else(|| {
+            ImageError::Io("hyperstor: MoveVolume answered without its operation".into())
+        })
+    }
+
+    /// Hyperstor's operation `id`.
+    pub fn operation(&self, id: &str) -> Result<HsOperation, ImageError> {
+        let id = id.to_string();
+        self.operations(|c| {
+            let id = id.clone();
+            async move {
+                c.get_operation(pb::GetOperationRequest {
+                    id,
+                    ..Default::default()
+                })
+                .await
+                .map(|r| HsOperation::of(&r.into_owned()))
+            }
+        })
+    }
+
+    /// The running move of volume `id` to pool `pool`, if hyperstor has one
+    /// (`ListOperations`, which lists every operation the caller sees): a
+    /// mover that restarted follows it rather than starting another (S41).
+    pub fn running_move(&self, id: &str, pool: u32) -> Result<Option<HsOperation>, ImageError> {
+        let ops = self.operations(|c| async move {
+            c.list_operations(pb::ListOperationsRequest::default())
+                .await
+                .map(|r| r.into_owned().operations)
+        })?;
+        let target = move_target(id, pool);
+        Ok(ops
+            .iter()
+            .filter(|o| o.kind == "move" && o.target.eq_ignore_ascii_case(&target))
+            .map(HsOperation::of)
+            .find(|o| o.state == HsState::Running))
+    }
+
+    /// `CancelOperation(id)`: hyperstor stops a move before its switch, and
+    /// finishes one past it. The operation as it is then.
+    pub fn cancel_operation(&self, id: &str) -> Result<HsOperation, ImageError> {
+        let id = id.to_string();
+        self.operations(|c| {
+            let id = id.clone();
+            async move {
+                c.cancel_operation(pb::CancelOperationRequest {
+                    id,
+                    ..Default::default()
+                })
+                .await
+                .map(|r| HsOperation::of(&r.into_owned()))
+            }
+        })
     }
 
     /// Make volume `id`; a disk's names its glidex project (S33), an

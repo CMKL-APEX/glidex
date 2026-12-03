@@ -9,6 +9,8 @@
 
 pub mod file;
 pub mod hyperstor;
+#[cfg(test)]
+pub(crate) mod hyperstor_fake;
 pub mod lvm;
 pub mod manage;
 pub mod probe;

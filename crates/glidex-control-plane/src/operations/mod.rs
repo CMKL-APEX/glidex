@@ -516,4 +516,7 @@ mod migrate_tests;
 mod move_disk_tests;
 
 #[cfg(test)]
+mod move_disk_hyperstor_tests;
+
+#[cfg(test)]
 mod import_image_tests;

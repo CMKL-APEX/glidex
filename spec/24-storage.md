@@ -841,8 +841,9 @@ over the cluster port.
   shows a move with an operation: its phase, a bar of the bytes copied,
   its message and **Cancel move**.
 - **Between two hyperstor datastores** (S41; 34-operations.md D31, OP3
-  task 6; settled, not built yet). Both datastores must be pools of one
-  hyperstor cluster.
+  task 6; built). Both datastores must be pools of one hyperstor
+  cluster: their identities name the same cluster
+  (`datastore::manage::hyperstor_move`).
   - **Mover:** a glidex server, the leader when the move starts.
   - **Copy:** instead of the copy above, the mover asks hyperstor's
     `MoveVolume(volume, pool)`. A mover that restarts first looks for
@@ -864,6 +865,38 @@ over the cluster port.
     driver, or between hyperstor clusters, is refused by
     `POST /disks/{id}/move` with `400 invalid_disk`, without an
     operation. Until now, it was started and then failed on the mover.
+    The driver-level refusals (`copy_in`, `move_volume`) stay, behind it.
+  - **As built:** `VmManager::move_disk` makes the leader (itself, since
+    writes are forwarded to it) the mover, without the reach check (it
+    only calls the API); a destination without overcommit is checked
+    against the pool's free space as any node reports it. The round is
+    `hyperstor_move_round` (`controller/disk.rs`), deciding with
+    `hyperstor_next`: under the disk's busy mark, not the volume locks
+    (S16; hyperstor holds the volume while it moves it, and a VM's start
+    is refused while the disk moves). Hyperstor counts its progress in
+    MiB, so `moving.bytes` is `done` MiB, capped at the disk's size.
+    Hyperstor unreachable: the move waits (`MovePending`, failing after
+    an hour, O10); `MoveVolume` refused, or its operation failed (or
+    cancelled in hyperstor without a cancel asked here): `MoveFailed`
+    with hyperstor's message. A mover that restarts after hyperstor's
+    operation failed asks `MoveVolume` again (it keeps no id, D31).
+    The mover's writes are a copy's, so the leader's
+    `check_move_write` needs nothing new: the move done names the
+    destination, no node, the mover as worker, and `full` for a linked
+    disk (`flatten` is set, the source being block volumes). Nothing
+    removes the old volume: no `remove_disk_file`, no `discard_copy`.
+  - **Tests:** `operations/move_disk_hyperstor_tests.rs`, against a fake
+    hyperstor API (`datastore/hyperstor_fake.rs`: mutual TLS, Connect
+    over protobuf): done, with its progress, the same volume id and no
+    `DeleteVolume`; failed, and refused, with hyperstor's reason;
+    cancelled before the switch; done after a late cancel; a restarted
+    mover following the running operation, and one finding the volume
+    moved; the refusals at the start. `random_moves_against_a_model`
+    with moves between hyperstor pools; operation_tests
+    `moves_onto_off_or_between_hyperstor_clusters_are_refused_at_the_start`
+    (REST and Connect). Only the fake has answered so far: the first
+    move on a real hyperstor cluster is OP3 task 5's host check (and
+    O13's confirmation that glidex's identity may call `MoveVolume`).
 - **Tests:** API `disks_move_between_datastores` (blank disk to shared
   and back, a linked disk rebased then flattened, refusals); cluster
   `a_node_local_disk_moves_to_a_shared_datastore_and_its_vm_can_go_anywhere`.
