@@ -864,6 +864,16 @@ impl ConnectorStore {
             .find(|c| c.kind == kind && c.enabled))
     }
 
+    /// The first enabled connector that signs in with OIDC, whatever its
+    /// kind (`oidc`, `google`, `jumpcloud`): the one a login that names
+    /// none uses (spec/17-gxctl-auth.md A14).
+    pub fn first_oidc(&self) -> Result<Option<Connector>, ConnectorError> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .find(|c| c.kind.is_oidc() && c.enabled))
+    }
+
     pub fn create(&self, c: &Connector) -> Result<(), ConnectorError> {
         if self.get(&c.id)?.is_some() {
             return Err(ConnectorError::AlreadyExists(c.id.clone()));
@@ -1139,6 +1149,26 @@ mod tests {
         let mut c = oidc("acme");
         c.required_groups = vec!["ops".into()];
         assert!(c.validate(true).is_ok());
+    }
+
+    #[test]
+    fn a_login_that_names_no_connector_takes_any_oidc_kind() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Arc::new(Db::create(dir.path().join("c.db")).unwrap());
+        let s = ConnectorStore::new(db, &Config::default()).unwrap();
+        let mut off = oidc("a-off");
+        off.enabled = false;
+        s.create(&off).unwrap();
+        let mut google = oidc("b-google");
+        google.kind = Kind::Google;
+        s.create(&google).unwrap();
+        // Google is OIDC: before, only kind `oidc` counted, and a
+        // cluster whose one IdP is Google had no default.
+        assert_eq!(s.first(Kind::Oidc).unwrap().map(|c| c.id), None);
+        assert_eq!(
+            s.first_oidc().unwrap().map(|c| c.id).as_deref(),
+            Some("b-google")
+        );
     }
 
     #[test]

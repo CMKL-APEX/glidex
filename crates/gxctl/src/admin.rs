@@ -125,7 +125,9 @@ async fn pick_oidc_connector(
     let oidc: Vec<(String, String)> = found
         .connectors
         .iter()
-        .filter(|c| c.kind == "oidc")
+        // The server's `Kind::is_oidc`: Google and JumpCloud sign in
+        // with OIDC too.
+        .filter(|c| matches!(c.kind.as_str(), "oidc" | "google" | "jumpcloud"))
         .map(|c| (c.id.clone(), c.display_name.clone()))
         .collect();
     choose_connector(&oidc, interactive, prompt)

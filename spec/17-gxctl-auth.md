@@ -777,8 +777,13 @@ connector. Settled the same day:
   control plane, else the site's default server, shown and confirmable:
   A16.
 
-No server change: server-info already says whether OIDC is on, and
-`POST /auth/discover` lists the connectors.
+Server-info already says whether OIDC is on, and `POST /auth/discover`
+lists the connectors. One server fix: a login that names no connector
+took the first of kind `oidc` only, so a cluster whose identity
+provider is a `google` or `jumpcloud` connector had no default
+(`/auth/oidc/device` answered `oidc_disabled`). It takes the first
+enabled connector of any OIDC kind (`ConnectorStore::first_oidc`), and
+gxctl counts the same kinds.
 
 Tasks:
 
@@ -824,6 +829,10 @@ Built:
   `a_bare_login_goes_to_the_local_then_the_sites_then_the_builds_server`,
   `the_site_file_gives_only_its_default_url`,
   `gxctl_default_url_is_written_not_saved`.
+- The server fix above: `first_oidc` in `oidc_client`. Test
+  `a_login_that_names_no_connector_takes_any_oidc_kind`. Found by a bare
+  `auth login` on a server node of the test cluster, whose only identity
+  provider is a `google` connector.
 
 ### Sequencing note
 

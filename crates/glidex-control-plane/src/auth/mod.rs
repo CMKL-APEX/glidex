@@ -1831,7 +1831,7 @@ impl AuthService {
                 .get(id)
                 .map_err(connector_err)?
                 .filter(|c| c.kind.is_oidc() && c.enabled),
-            None => self.connectors.first(Kind::Oidc).map_err(connector_err)?,
+            None => self.connectors.first_oidc().map_err(connector_err)?,
         }
         .ok_or_else(|| AuthError::Store(StoreError::NotFound("no such OIDC connector".into())))?;
         // Google's device client is a client of its own.
