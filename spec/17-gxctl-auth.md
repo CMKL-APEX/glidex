@@ -759,6 +759,17 @@ Built:
   `a_token_whose_login_failed_is_revoked_with_itself_over_rest`.
 - Task 4: the user guide's "Through the web UI's public name"
   (`user-guide/logging-in.md`).
+- Task 5, real check, **pass** (2026-12-04, build 73be5dd7, the
+  four-node test cluster). From an empty config, `gxctl auth login
+  --oidc --url https://<public name>/api`, approved through the device
+  page by the person steering. gxctl found the proxy and saved a
+  `tls.proxied` profile. Through it, `auth status` (trust `system via
+  proxy`), `project list`, `list`, `image list` and `network list`
+  answered. `node list` and `cluster status` were refused by
+  authorization (`readNode`, `readCluster`): this login has no host
+  role, so the refusal came from the server and is correct.
+  `auth logout --revoke` then revoked the token on the server, through
+  the proxy.
 
 ### G7 — a one-line login (A12–A16)
 
