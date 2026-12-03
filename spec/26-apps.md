@@ -4,7 +4,9 @@ Status: **draft** (proposal); nothing implemented. Builds on
 [29-workload-identity.md](29-workload-identity.md), which comes first, and
 extends [03-data-model.md](03-data-model.md), [11-security.md](11-security.md),
 [09-networking.md](09-networking.md) and [07-web-ui.md](07-web-ui.md). §13 lists the
-changes other documents need once this is accepted.
+changes other documents need once this is accepted. How applications fit
+among glidex's other extensions (API clients and providers) is in
+[35-extensions.md](35-extensions.md).
 
 Users ask for software installed **inside** glidex VMs and run for them:
 a Kubernetes cluster first, PostgreSQL next, more later. Each of these is
@@ -39,8 +41,10 @@ applications as a **layer above it**:
   applications: single-VM PostgreSQL as the pilot (§8) and Kubernetes
   (§9).
 - **Later, designed for:** highly available PostgreSQL; applications
-  built on the Kubernetes app (operators in its clusters); third-party
-  applications with out-of-process controllers (§6.4).
+  built on the Kubernetes app (operators in its clusters); pods run as
+  their own glidex VMs (peer pods, §9.1); a container app without
+  Kubernetes (§9.2); third-party applications with out-of-process
+  controllers (§6.4).
 - **Out:** object storage (backups go to an S3-compatible store the
   tenant brings, §8); a marketplace or billing per application
   (instances' VMs are metered as VMs, 13-metering.md); load balancers
@@ -62,6 +66,8 @@ applications as a **layer above it**:
 | A9 | Quotas | An instance's VMs, disks and addresses count against its project's quotas like any others. The descriptor's estimate is checked before creating, so a create that can't fit is refused at once instead of failing halfway. | No new quota system. |
 | A10 | First applications | **Single-VM PostgreSQL** first (§8): small, and it exercises every part. Then **Kubernetes** (§9). | Prove the layer on something simple before the hard one. |
 | A11 | Kubernetes approach | A **Cluster API infrastructure provider** for glidex, run in a management cluster the apps service operates, with the kubeadm bootstrap and control-plane providers (§9). | Creation, upgrades, scaling and node repair come from the Kubernetes ecosystem's standard machinery (as OpenStack Magnum's Cluster API driver and Rancher do) instead of being rewritten here. Decided for now (§12); our own kubeadm controller stays the fallback if running a management cluster proves too costly. |
+| A12 | No kinds defined at run time | `AppInstance` is the only generic resource. Nobody, operators included, defines new resource kinds at run time (Kubernetes' CustomResourceDefinitions); an application keeps its state in its instances' `spec` and `status`, and a descriptor's `schema_version` (§5.1) changes it. *Proposed (2026-11-28), not settled.* | A kind defined at run time would need Cedar actions and entity types added at run time, or policies loose enough to hide mistakes; could fill the replicated store that VMs depend on; and with several schema versions would need the core to call conversion code (35-extensions.md E11). Who wants arbitrary kinds has them in a Kubernetes cluster on glidex (§9). |
+| A13 | Pods as VMs | Pods that must not share a kernel run as **their own glidex VMs** through **peer pods**: Kata Containers' remote hypervisor and the Confidential Containers cloud-api-adaptor, with a glidex provider in the adaptor (§9.1). Not virtual kubelet, which would rebuild pod networking, Services and `exec` itself; not Kata nested in the worker VMs, whose VMs glidex wouldn't see. *Direction chosen 2026-11-28; a prototype (A5) measures it before it is settled.* | Kubernetes keeps its own pod semantics (CNI, Services, NetworkPolicy, logs, exec, Secrets) because a worker node still owns the pod; each pod VM is a glidex VM with glidex's quotas, metering, audit and isolation. |
 
 ## 3. How the pieces fit
 
@@ -149,6 +155,14 @@ Each is generic and useful without applications.
 - An `App` is a cluster-wide record. `registerApp` (the apps service)
   creates and updates them; `enableApp` (operators) makes one available,
   per cluster and optionally per tenant.
+- `schema_version` (an integer, default 1) is the version of
+  `spec_schema`, apart from `versions`, which name the software an
+  instance runs. Raising it is the apps service's job: its controller
+  rewrites each instance's `spec` to the new schema (§6.3); the core
+  never converts a spec (A12).
+- **Limits:** an instance's `spec` and `status` are at most 64 KiB each,
+  and a project's instances count against a quota `app_instances`
+  (default 50), so no application can fill the replicated store.
 
 ### 5.2 `AppInstance`
 
@@ -217,6 +231,12 @@ An `App` version names what its instances run (Postgres 17, Kubernetes
 controller. A new `glidex-apps` release may add versions and must keep
 reconciling existing instances' versions until they're upgraded.
 
+A new `schema_version` of an `App` comes with its controller: the
+controller rewrites each instance's `spec` from the old schema to the
+new one (an update as the instance's service account, which bumps
+`generation`), and the core accepts both versions until every instance
+is rewritten. An instance records the `schema_version` its `spec` follows.
+
 ### 6.4 Later: third-party applications
 
 Out-of-process controllers (a container or VM speaking a small gRPC
@@ -282,6 +302,68 @@ interfaces.
   (size, count), network, pod and service CIDRs. Actions: upgrade
   (rolling, by Cluster API), scale.
 
+### 9.1 Pods as glidex VMs (peer pods, A13)
+
+An option of the Kubernetes app: pods of a runtime class run each in a
+glidex VM of their own, for tenants' untrusted workloads, pods that need
+their own kernel, or GPU pods. The parts, as the Confidential
+Containers project builds them for other clouds (to verify against its
+current release in A5):
+
+- **Runtime class `kata-remote`.** A pod that names it is scheduled to an
+  ordinary worker node, and kubelet runs it there through Kata's remote
+  shim.
+- **cloud-api-adaptor** runs on each worker (a DaemonSet). For each such
+  pod it creates a **pod VM** through the cloud's API, and tunnels the
+  pod's network namespace on the worker to the pod VM (VXLAN). A glidex
+  provider in the adaptor makes the pod VM a glidex VM. The adaptor's
+  providers are compiled into it, in Go; the glidex provider uses the Go
+  client (35-extensions.md §4) and goes upstream if the project takes
+  it.
+- **The pod VM** boots an image with Kata's agent, which pulls the pod's
+  container images and runs them. The Kubernetes app keeps this image
+  per Kubernetes version, as a glidex image in its system project.
+
+How glidex serves it:
+
+- **Identity.** The adaptor acts as a service account the instance owns,
+  `peer-pods`, with workload identity from the worker VMs; no token is
+  stored. That account may create and delete VMs only in the instance's
+  pod project (below), only from the pod VM images, only on the
+  cluster's network (`readImage` and `useNetwork` on those alone), and
+  nothing else.
+- **Where pod VMs go.** In a project of their own that the instance
+  owns, with its own quotas, so pods can't spend the capacity of the
+  cluster's nodes or of the tenant's other VMs, and their usage is
+  metered apart. Each pod VM is owned by the instance (A6) and labelled
+  with the pod's namespace and uid; deleting the cluster deletes them,
+  and a sweep in the controller deletes pod VMs whose pod is gone.
+- **Sizes.** A pod's requests choose the VM's vCPUs and memory, rounded
+  up to sizes the instance's spec allows; a pod that fits none is
+  refused.
+- **Networking.** The pod VM has one NIC on the cluster's network; the
+  tunnel runs between it and the worker. Nothing else of the guest
+  cluster's networking changes.
+- **Workload identity in pods.** A pod VM's metadata endpoint answers
+  for the pod VM, not for the cluster: the pod VM gets no service
+  account unless the pod asks for one the instance allows.
+- **Start time.** Pods expect seconds. A cold boot of a small image is
+  the first target; parking (30-pylon.md) and warm forks of a booted
+  template (33-agent-sandboxes.md) are the ways to go faster, measured
+  in A5.
+
+### 9.2 Containers without Kubernetes (later)
+
+A **container app** for users who want to run an image, not a cluster:
+an instance's spec names an OCI image, its command, environment, ports,
+CPU and memory, replicas, network and volumes (glidex disks); its
+controller makes one small VM per replica (a container group, like a
+pod), owned by the instance, booting a small kernel image
+(23-kernel-boot.md) whose init fetches the image and runs it. Logs are
+the VM's console log. Its own design comes after A1; its first question
+is where images are pulled from a registry (§12 question 8). As in §9.1
+the VM is the boundary: glidex runs no container runtime on its hosts.
+
 ## 10. Security considerations
 
 - Instances act only through their own service accounts, inside their
@@ -297,6 +379,15 @@ interfaces.
   project's administrators (A6).
 - The management cluster (§9) holds no tenant credentials: its provider
   impersonates per instance.
+- Peer pods (§9.1): the adaptor's service account reaches only the pod
+  project, the pod VM images and the cluster's network. The adaptor runs
+  in the worker's host network and can fetch that account's tokens, as
+  the cloud controller and CSI driver can theirs, so the cluster must
+  keep users' pods off the host network (Pod Security `baseline` or
+  stricter); the app sets this.
+- Anything a pod VM needs that is secret (a registry's credentials, the
+  adaptor's own configuration if it holds keys) reaches it by workload
+  identity or over the tunnel, never in `user_data` (A7; §12 question 6).
 
 ## 11. Testing
 
@@ -327,6 +418,20 @@ interfaces.
 4. **Object storage**: backups need an S3-compatible store; glidex has
    none. Bring-your-own for now; a managed one could itself be an
    application later.
+5. **Kinds defined at run time (A12):** settle that there are none.
+   Recommended.
+6. **What the cloud-api-adaptor puts in a pod VM's user-data** (its
+   configuration, and in some setups keys or certificates for its
+   tunnel): whatever is secret must move to workload identity or the
+   tunnel for glidex (A7). Found out in A5.
+7. **Pod VM start time and churn:** each pod VM is a VM lifecycle in the
+   replicated store (21 writes, 33-agent-sandboxes.md §0.1), so a
+   cluster that starts and stops many pods loads the leader. A5 measures
+   start time and the rate a cluster sustains, and says whether pod VMs
+   need parking or warm forks first.
+8. **Container images for the container app (§9.2):** pulled inside each
+   VM (simple, slow, every VM pulls), or by the core into glidex images
+   (an OCI source in 10-images.md, cached per datastore).
 
 ## 13. Changes to other specs (on acceptance)
 
@@ -340,6 +445,7 @@ interfaces.
 - **07-web-ui.md:** the Apps routes and *Managed by*.
 - **01-cli.md:** `gxctl app`.
 - **29-workload-identity.md:** `glidex.owner` in tokens (§4.2).
+- **11-security.md §6.3:** the `app_instances` quota (§5.1).
 
 ## 14. Milestones
 
@@ -349,7 +455,9 @@ interfaces.
 | **A1** framework | `App`, `AppInstance`, their Cedar actions and watch kinds; `glidex-apps` with impersonation; the Apps UI and `gxctl app`; a test application | A0, WI1 | §11 apps service tests and UI e2e. |
 | **A2** PostgreSQL | §8 | A1 | §11 PostgreSQL tests. |
 | **A3** Kubernetes | §9: management cluster, provider, cloud controller, CSI driver | A1, WI1, WI2 | §11 Kubernetes tests. |
-| **A4** more | Highly available PostgreSQL; applications on the Kubernetes app; third-party controllers (§6.4) | A3 | Their own designs. |
+| **A4** more | Highly available PostgreSQL; applications on the Kubernetes app; third-party controllers (§6.4, 35-extensions.md §7) | A3 | Their own designs. |
+| **A5** peer pods | §9.1: first a prototype on the test cluster, with the glidex provider in the cloud-api-adaptor, measuring a pod's start time, the rate of pod starts a cluster sustains, and what the adaptor puts in user-data (§12 questions 6, 7); then the option in the Kubernetes app | A3, the Go client (35-extensions.md X0) | A `kata-remote` pod runs in its own VM in the pod project, reaches a Service and is reached from another pod, `kubectl logs` and `exec` work, and deleting the pod deletes its VM; the measurements recorded. |
+| **A6** container app | §9.2, its own design first | A1 | Its own design. |
 
 Workload identity (WI0, WI1) comes before A1: every application uses it.
 
@@ -362,4 +470,6 @@ Workload identity (WI0, WI1) comes before A1: every application uses it.
   driver.
 - JSON Schema; schema-driven forms (react-jsonschema-form).
 - cloud-init MIME multi-part user-data.
+- Kata Containers' remote hypervisor and the Confidential Containers
+  cloud-api-adaptor ("peer pods") (§9.1).
 - pgBackRest; MinIO and Ceph RGW `AssumeRoleWithWebIdentity`.
