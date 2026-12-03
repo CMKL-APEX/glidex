@@ -17,10 +17,6 @@ use zeroize::Zeroizing;
 
 use crate::tenancy::{err, usage};
 
-fn s(v: &Value) -> &str {
-    v.as_str().unwrap_or("")
-}
-
 /// Positional arguments: everything that isn't a `--flag` or the value
 /// of one of `valued` flags.
 pub(crate) fn positional<'a>(args: &[&'a str], valued: &[&str]) -> Vec<&'a str> {
@@ -128,18 +124,38 @@ async fn device_login_named(
             return None;
         }
     };
-    let code = s(&start["device_code"]).to_string();
-    let mut interval = start["interval"].as_u64().unwrap_or(5).max(1);
-    let expires = start["expires_in"].as_u64().unwrap_or(600);
+    // The proto's JSON: `interval` and `expires_in` are 64-bit, so strings
+    // ("1800"); read as plain numbers they fell back to 600 s, and a code
+    // expired here long before the IdP's.
+    let start: login_pb::StartDeviceResponse = match serde_json::from_value(start) {
+        Ok(v) => v,
+        Err(e) => {
+            err(format!("the control plane's device start: {e}"));
+            return None;
+        }
+    };
+    let code = start.device_code.clone();
+    let mut interval = if start.interval == 0 {
+        5
+    } else {
+        start.interval
+    }
+    .max(1);
+    let expires = if start.expires_in == 0 {
+        600
+    } else {
+        start.expires_in
+    };
     println!(
         "To log in, open:\n\n    {}\n",
-        s(&start["verification_uri"]).cyan().bold()
+        start.verification_uri.cyan().bold()
     );
-    println!(
-        "and enter the code:  {}",
-        s(&start["user_code"]).yellow().bold()
-    );
-    if let Some(u) = start["verification_uri_complete"].as_str() {
+    println!("and enter the code:  {}", start.user_code.yellow().bold());
+    if let Some(u) = start
+        .verification_uri_complete
+        .as_deref()
+        .filter(|u| !u.is_empty())
+    {
         println!("(or open {} directly)", u);
     }
     println!("Waiting for you to finish (Ctrl-C to cancel)...");
@@ -1274,6 +1290,19 @@ pub fn ui() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_start_keeps_the_idps_expiry_from_the_protos_json() {
+        // As the control plane answers: 64-bit numbers as strings.
+        let start: login_pb::StartDeviceResponse = serde_json::from_value(json!({
+            "device_code": "d", "user_code": "ABC-DEF-GHI",
+            "verification_uri": "https://idp.example/device",
+            "interval": "5", "expires_in": "1800",
+        }))
+        .unwrap();
+        assert_eq!((start.interval, start.expires_in), (5, 1800));
+        assert_eq!(start.user_code, "ABC-DEF-GHI");
+    }
 
     #[test]
     fn new_profiles_are_named_for_their_host() {
