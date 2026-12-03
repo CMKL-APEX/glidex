@@ -304,7 +304,20 @@ async fn tofu_verdict(urls: &[String]) -> String {
     }
 }
 
-/// The name `auth login --save` gives a new profile: a host name's first
+/// `want`, or `want-2`, `want-3`, … when another profile has that name:
+/// a new target never takes over a profile that dials somewhere else.
+fn free_profile_name(cfg: Option<&config::Config>, want: &str) -> String {
+    let taken = |n: &str| cfg.is_some_and(|c| c.profiles.contains_key(n));
+    if !taken(want) {
+        return want.to_string();
+    }
+    (2..)
+        .map(|i| format!("{want}-{i}"))
+        .find(|n| !taken(n))
+        .unwrap_or_else(|| want.to_string())
+}
+
+/// The name `auth login --url` gives a new profile: a host name's first
 /// label (`gpu-dev2.example.net` → `gpu-dev2`), or the whole of an address,
 /// its dots or colons as dashes (`172.19.36.18` → `172-19-36-18`).
 fn profile_name_for(host: &str) -> String {
@@ -337,6 +350,8 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
     let non_interactive = has_flag(args, "--non-interactive") || !std::io::stdin().is_terminal();
     let pin_arg = flag_value(args, "--pin").map(|s| s.to_string());
     let pam_user = flag_value(args, "--pam-user").map(|s| s.to_string());
+    // A `--url` no profile dials, saved under its host's name (A13).
+    let mut new_target = false;
 
     let cfg = match config::load() {
         Ok(c) => c,
@@ -379,9 +394,8 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
         }
     } else if !urls.is_empty() {
         // `--url` without `--profile`: refresh the profile that already
-        // dials exactly this host; anything else is a new profile and the
-        // operator must say so with --save (no defaults are guessed,
-        // §6.1.1).
+        // dials exactly this host; anything else is a new profile named
+        // for the host and made current (A13).
         match cfg.as_ref().and_then(|c| {
             c.profiles.iter().find(|(_, p)| {
                 urls.iter().all(|u| {
@@ -393,12 +407,11 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
         }) {
             Some(p) => Some(p),
             None => {
-                if !has_flag(args, "--save") {
-                    return usage(
-                        "which profile? this target is new to the file: pass --profile NAME, or --save to record it as a new profile named for its host",
-                    );
-                }
-                name = Some(profile_name_for(&config::url_host(&urls[0])));
+                name = Some(free_profile_name(
+                    cfg.as_ref(),
+                    &profile_name_for(&config::url_host(&urls[0])),
+                ));
+                new_target = true;
                 None
             }
         }
@@ -842,9 +855,9 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
         if is_new {
             p.added_at = Some(client::now_secs());
         }
-        if use_now || c.current.is_none() {
-            // --use, or being the file's first profile: something must be
-            // current for the next bare invocation to find it (§3.2).
+        if use_now || new_target || c.current.is_none() {
+            // --use, a new target (A13), or being the file's first
+            // profile: the next bare invocation finds it (§3.2).
             c.current = Some(name_w.clone());
             made_current = true;
         }
@@ -895,7 +908,7 @@ async fn auth_logout(client: &ApiClient, args: &[&str]) {
                 if want.is_some() {
                     format!("no profile '{}' in the file", want.unwrap_or(""))
                 } else {
-                    "no profile is in effect here (log in first: gxctl auth login --url … --profile P --save)".into()
+                    "no profile is in effect here (log in first: gxctl auth login --url https://<server>)".into()
                 }
             );
             return;
@@ -973,9 +986,7 @@ async fn auth_status(client: &ApiClient, args: &[&str]) {
     let (name, p) = match pair {
         Some(x) => x,
         None => {
-            return println!(
-                "no profiles yet — log in: gxctl auth login --url https://host:8841 --profile P --save"
-            );
+            return println!("no profiles yet — log in: gxctl auth login --url https://<server>");
         }
     };
     let current = cfg
@@ -1051,7 +1062,7 @@ fn auth_use(args: &[&str]) {
     };
     if cfg.as_ref().is_none_or(|c| !c.has_any()) {
         return println!(
-            "there is no config file yet (log in first: gxctl auth login --url … --profile P --save)"
+            "there is no config file yet (log in first: gxctl auth login --url https://<server>)"
         );
     }
     let Some(target) = args.first() else {
@@ -1116,12 +1127,12 @@ fn auth_profiles(args: &[&str]) {
     }
     let Some(c) = cfg.as_ref() else {
         return println!(
-            "no config file yet (log in first: gxctl auth login --url … --profile P --save)"
+            "no config file yet (log in first: gxctl auth login --url https://<server>)"
         );
     };
     if c.profiles.is_empty() {
         return println!(
-            "the file exists but holds no profiles (log in: gxctl auth login --url … --profile P --save)"
+            "the file exists but holds no profiles (log in: gxctl auth login --url https://<server>)"
         );
     }
     let all = has_flag(args, "--all");
@@ -1419,15 +1430,22 @@ mod tests {
 
     #[test]
     fn new_profiles_are_named_for_their_host() {
-        assert_eq!(
-            profile_name_for("gpu-dev2.cloudforest-cloud.ts.net"),
-            "gpu-dev2"
-        );
-        assert_eq!(profile_name_for("prism1"), "prism1");
+        assert_eq!(profile_name_for("node-a.example.net"), "node-a");
+        assert_eq!(profile_name_for("node-b"), "node-b");
         // An address is named whole, not cut at its first dot.
-        assert_eq!(profile_name_for("172.19.36.18"), "172-19-36-18");
+        assert_eq!(profile_name_for("192.0.2.18"), "192-0-2-18");
         assert_eq!(profile_name_for("[fd00::1]"), "fd00-1");
         assert_eq!(profile_name_for("fd00::1"), "fd00-1");
+    }
+
+    #[test]
+    fn a_new_target_never_takes_another_profiles_name() {
+        assert_eq!(free_profile_name(None, "node-a"), "node-a");
+        let mut c = config::Config::default();
+        c.profiles.insert("node-a".into(), Default::default());
+        c.profiles.insert("node-a-2".into(), Default::default());
+        assert_eq!(free_profile_name(Some(&c), "node-a"), "node-a-3");
+        assert_eq!(free_profile_name(Some(&c), "node-b"), "node-b");
     }
 
     #[test]

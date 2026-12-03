@@ -794,7 +794,14 @@ Tasks:
    nothing else, then a bare `gxctl auth login` on a machine whose
    default is that name, on the test cluster (with G6 task 5).
 
-Built: nothing yet.
+Built:
+
+- Task 1: a `--url` no profile dials is saved under `profile_name_for`
+  of its host, made free by `free_profile_name` (`-2`, `-3`, … so it
+  never overwrites a profile of another host), and made current
+  (`admin.rs`). `--save` is no longer needed. Tests
+  `new_profiles_are_named_for_their_host`,
+  `a_new_target_never_takes_another_profiles_name`.
 
 ### Sequencing note
 
