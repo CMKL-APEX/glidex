@@ -48,6 +48,7 @@ from an interactive or scripted login against a chosen target.
 | A13 | A new target is saved and made current | `--url` for a host no profile dials, without `--profile`, creates a profile named for the host (as `--save` did) and makes it `current`, so the next command uses it. Other profiles stay in the file; `auth use` picks one back. `--save` is still accepted and changes nothing. Decided by the person steering (G7). |
 | A14 | Which OIDC connector | With no `--connector`, gxctl lists the server's enabled OIDC connectors (`POST /auth/discover`, public). One: it is used. Several: at a terminal gxctl asks, showing each one's display name and id; with no terminal it refuses and names `--connector`. Decided by the person steering (G7). |
 | A15 | A saved credential that no longer works | When `auth login` reused the profile's credential (A12) and `whoami` refuses it (expired, revoked), and the server has OIDC on, gxctl says so and starts an OIDC login, at a terminal only: a script gets the error. Decided by the person steering (G7). |
+| A16 | A bare `auth login` on a fresh machine | With no `--url`, no `--profile` and no `current`, the target is a default, not a refusal: on a node whose control plane answers on the local socket, `https://localhost:8841`; elsewhere the site's default server, `default_url` in the system-wide `/etc/glidex/gxctl.json` (written by an installer or a packager), else one built in at compile time (`GXCTL_DEFAULT_URL`, for a site's own release build). gxctl prints the server and where the default came from; at a terminal it asks `Server [<default>]:`, Enter accepts and another URL can be typed. With no default at all, today's "which server?" refusal stays. The public code carries no site's server: a deployment's default lives in its own packaging. Decided by the person steering (G7). |
 
 ## 2. The configuration file
 
@@ -350,8 +351,9 @@ muscle memory survive.
 
 1. **Resolve the target.** `--url`/`--server` (repeatable — several
    endpoints of one cluster, §4.2), or an existing profile's urls.
-   Without either and without a usable `current`: refuse, "which
-   server?" (there is no defaulting to a guess). A `--url` whose host
+   Without either and without a usable `current`: the local control
+   plane, else the site's default server (A16); with neither, refuse,
+   "which server?". A `--url` whose host
    no profile dials, without `--profile`, becomes a new profile named
    for the host, made `current` in step 6 (A13).
 2. **Connect** through the ladder (§5). Untrusted cert → TOFU prompt /
@@ -612,7 +614,7 @@ glidex-tls` green — including the route-coverage pin
 | G4 | `POST /auth/token`, `--pam-user` | G3 (token mint + naming exist) |
 | G5 | `insecure` hatch, CI story, hardening pass | G3 |
 | G6 | through a published name: a proxy inferred, revoke on a failed check; the server half is 18-grpc.md G-D13 | G3 |
-| G7 | a one-line login: method, connector and profile inferred (A12–A15); client only | G6 |
+| G7 | a one-line login: method, connector, profile and target inferred (A12–A16); client only | G6 |
 
 **Status: G1–G5 landed.** Client side: `bin/gxctl/config.rs` (profile
 file, validation, merge-write), `glidex_tls::Trust` +
@@ -771,6 +773,9 @@ connector. Settled the same day:
   one: A14.
 - **Q4.** A saved credential that fails falls back to OIDC at a
   terminal: A15.
+- **Q5.** A bare `gxctl auth login` on a fresh machine uses the local
+  control plane, else the site's default server, shown and confirmable:
+  A16.
 
 No server change: server-info already says whether OIDC is on, and
 `POST /auth/discover` lists the connectors.
@@ -782,8 +787,12 @@ Tasks:
 2. gxctl: A12 and A14, the method and the connector inferred; A15, the
    fallback from a refused saved credential. The user guide's logging-in
    page leads with the one-line form.
-3. Real check: `gxctl auth login --url https://<public name>/api` with
-   nothing else, on the test cluster (with G6 task 5).
+3. gxctl: A16, the default target (local socket, `/etc/glidex/gxctl.json`,
+   `GXCTL_DEFAULT_URL`); the installer writes `default_url` when given
+   one. The user guide says how a site sets its default.
+4. Real check: `gxctl auth login --url https://<public name>/api` with
+   nothing else, then a bare `gxctl auth login` on a machine whose
+   default is that name, on the test cluster (with G6 task 5).
 
 Built: nothing yet.
 

@@ -42,7 +42,7 @@ don't conflict over it:
 | Installer | [05-installer.md](05-installer.md) | Hosts managed by a provisioning tool: `deps --json`, `--no-packages`, no build tools with `--prebuilt`, `--assets DIR`, OVN as a check (D1–D7, glidex #612; unit-tested) | That on a host prepared by the provisioning tool (not run yet) | § Hosts managed by a provisioning tool, Status |
 | Security | [11-security.md](11-security.md) | S0–S6 | On a real host: nftables rules, systemd sandboxing with VFIO, hugepages and taps, a real PAM stack, OIDC against the production IdP | §17 Implementation status |
 | RPC API | [18-grpc.md](18-grpc.md) | G0–G5 | — | §15 Implementation status |
-| gxctl auth | [17-gxctl-auth.md](17-gxctl-auth.md) | G1–G5; G6 tasks 1–4 (#747–#749) | G6's real check through a public name; G7, a one-line `auth login` (A12–A15) | §12 Implementation plan |
+| gxctl auth | [17-gxctl-auth.md](17-gxctl-auth.md) | G1–G5; G6 tasks 1–4 (#747–#749) | G6's real check through a public name; G7, a one-line `auth login` (A12–A16) | §12 Implementation plan |
 | Passkeys | [25-passkeys.md](25-passkeys.md) | All | A real-device check | §7 Implementation status |
 | Host page | [28-host-page.md](28-host-page.md) | W1–W6 (#127–#129); W8, the `/cluster/v1/ui/…` relay route removed from servers (#492) | — | §7 Tasks |
 | Tailscale certificates | [21-tailscale-tls.md](21-tailscale-tls.md) | TS0–TS2; certificates shared by the node (#171) | TS3 waits on tailscale-rs | §10 Milestones |
