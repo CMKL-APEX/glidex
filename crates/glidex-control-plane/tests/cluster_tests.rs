@@ -2815,17 +2815,31 @@ async fn a_migration_check_says_why_not_and_moves_nothing() {
     .await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
     disk_created(&server, d["disk"]["id"].as_str().unwrap()).await;
-    let (s, v) = call(
-        &server,
-        "POST",
-        "/vms",
-        Some(json!({ "name": "migrant", "vcpu_count": 1, "mem_size_mib": 256,
-                     "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR",
-                     "kernel_image_path": "/path/to/vmlinux", "root_disk": "mig", "node": "agent1" })),
-        &[],
-    )
-    .await;
-    assert_eq!(s, StatusCode::CREATED, "{v}");
+    // The disk's create may still be waiting for the new datastore, taking
+    // the disk at each attempt: a VM create that meets one is refused as
+    // busy, and is asked again (#763).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let v = loop {
+        let (s, v) = call(
+            &server,
+            "POST",
+            "/vms",
+            Some(json!({ "name": "migrant", "vcpu_count": 1, "mem_size_mib": 256,
+                         "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR",
+                         "kernel_image_path": "/path/to/vmlinux", "root_disk": "mig", "node": "agent1" })),
+            &[],
+        )
+        .await;
+        if s == StatusCode::CONFLICT
+            && v["message"].as_str().is_some_and(|m| m.contains("is busy"))
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        }
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        break v;
+    };
     let id = vm_of(&v)["id"].as_str().unwrap().to_string();
     // Until agent1 reports the new datastore reachable, the pin is refused
     // and the VM is created unplaced, to be placed by the leader later; a
