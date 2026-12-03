@@ -111,7 +111,7 @@ cargo run -p glidex-install -- --no-qemu --ovs-profile dpdk
 | `--no-ovn` | Skip OVN. Cluster networks need it; by default it is installed with its services off until the host is in a cluster. |
 | `--tailscale-cert` | Serve the web UI with this node's Tailscale certificate, trusted by browsers at `https://<node>.<tailnet>.ts.net:5173`. Grants `glidex-ui` `TS_PERMIT_CERT_UID` in a `tailscaled` drop-in and restarts `tailscaled` once; refused, changing nothing, when another user already holds it or there is no `tailscaled`. Off unless chosen: an interactive run on a node with HTTPS certificates asks once. See [Tailscale certificates](tls.md#tailscale-certificates). |
 | `--no-tailscale-cert` | Turn it off: removes the drop-ins the installer wrote (a grant you set by hand stays) and restarts `tailscaled` if it removed its grant. |
-| `--with-pylon` (or `--pylon`) | Install the [Pylon](../user-guide/vms.md#elastic-cpu) hypervisor and its `pylond` core arbiter from the Pylon release this Glidex pins, checking each file's SHA-256, and keep them at that release on later runs. x86_64 only. See [Pylon](#pylon). |
+| `--with-pylon` (or `--pylon`) | Install the [Pylon](../user-guide/vms.md#elastic-cpu) hypervisor and its `pylond` core arbiter from the Pylon release this Glidex pins, checking each file's SHA-256, and keep them at that release on later runs. x86_64 only: on another architecture the install (and `deps`) refuses it before changing anything. See [Pylon](#pylon). |
 | `--no-pylon` | Stop installing and updating Pylon, and stop and disable `glidex-pylond`. The binaries stay, so `--with-pylon` turns it back on; `glidex-install uninstall --remove-pylon` deletes them. Pylon VMs already on the host keep running, unmanaged; in a cluster, new ones go to other nodes. |
 | `--pylon-from DIR` | For this run only, install a local Pylon build instead of the release: `DIR/pylon` (or `DIR/cloud-hypervisor`) and `DIR/pylond`, such as a `CMKL-APEX/pylon` checkout's `target/release`. The installer prints the build's version and warns when it has uncommitted changes. The next run without it installs the pinned release again. |
 | `--qemu`, `--networking`, `--services`, `--ovn` | Undo an earlier `--no-…`. |
@@ -196,7 +196,12 @@ say what it needs and leave the installing to the tool:
      particular version).
    - `downloads`: each pinned file (Cloud Hypervisor, its firmware, the
      Pylon release with `--with-pylon`) with its `name`, `url` and
-     `sha256`.
+     `sha256`, for the architecture `deps` runs on (`platform.arch`): on
+     aarch64, `cloud-hypervisor-static-aarch64` and `CLOUDHV_EFI.fd`. To
+     prepare an aarch64 host's files, run the aarch64 build of
+     `glidex-install`. Pylon's release is x86_64 only, so on aarch64
+     `deps` and the install both refuse `--with-pylon` (without
+     `--pylon-from`) before doing anything.
 2. The tool installs the packages and puts the downloads in a directory.
    Installing OVN starts its services on Debian and Ubuntu; hold them off
    for that run (`policy-rc.d`) and start again only those that were

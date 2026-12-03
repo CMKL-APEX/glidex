@@ -191,6 +191,7 @@ fn main() -> Result<()> {
         platform.arch
     );
     print_plan(&opts);
+    check_pylon_arch(&opts, &platform)?;
 
     install_system_packages(&opts, &platform)?;
     // Before any change, like the packages check (D4).
@@ -1600,6 +1601,20 @@ fn pylon_pin(name: &'static str, sha256: &'static str) -> PinnedAsset {
 /// The pinned downloads an install with `opts` needs (D1, D4): Cloud
 /// Hypervisor and its firmware, and the Pylon release with `--with-pylon`
 /// (not with `--pylon-from`, a local build).
+/// `--with-pylon` takes Pylon's release, which is x86_64 only: elsewhere
+/// both `deps` and an install refuse it up front, so a bundle built from
+/// `deps` can't lack files the install then wants.
+fn check_pylon_arch(opts: &Options, platform: &Platform) -> Result<()> {
+    if opts.with_pylon == Some(true) && opts.pylon_from.is_none() && platform.arch != "x86_64" {
+        bail!(
+            "--with-pylon: Pylon {} is released for x86_64 only; on {} leave it out, or build Pylon and use --pylon-from DIR",
+            PYLON_VERSION,
+            platform.arch
+        );
+    }
+    Ok(())
+}
+
 fn pinned_assets(opts: &Options, platform: &Platform) -> Vec<PinnedAsset> {
     let mut pins = vec![cloud_hypervisor_pin(platform), firmware_pin(platform)];
     if opts.with_pylon == Some(true) && opts.pylon_from.is_none() && platform.arch == "x86_64" {
@@ -2211,6 +2226,7 @@ fn deps_main(args: &[String]) -> Result<()> {
     let saved = fs::read_to_string(INSTALL_CONF).ok();
     let opts = Options::parse(saved.as_deref(), &rest)?;
     let platform = detect_platform()?;
+    check_pylon_arch(&opts, &platform)?;
     // A member's identity, when readable without root.
     let role = role
         .or_else(|| opts.join.as_ref().map(|j| j.role.clone()))
@@ -2743,13 +2759,7 @@ fn install_pylon(opts: &Options, platform: &Platform, changed: &mut Changes) -> 
         return Ok(());
     }
     section("Pylon & pylond");
-    if platform.arch != "x86_64" {
-        bail!(
-            "--with-pylon: Pylon {} is released for x86_64 only; on {} build it and use --pylon-from DIR",
-            PYLON_VERSION,
-            platform.arch
-        );
-    }
+    check_pylon_arch(opts, platform)?;
     let tmp = TempDir::new()?;
     for (asset, dst, mode, sha256) in PYLON_ASSETS {
         if file_sha256(Path::new(dst)).ok().as_deref() == Some(sha256) {
@@ -6648,6 +6658,57 @@ mod tests {
             r["downloads"].as_array().unwrap().len(),
             2,
             "a local build isn't downloaded"
+        );
+    }
+
+    /// On aarch64, `deps` lists the aarch64 Cloud Hypervisor and firmware
+    /// (what a bundle built there downloads), and refuses `--with-pylon`
+    /// as the install does, rather than leaving Pylon out unsaid.
+    #[test]
+    fn deps_on_aarch64_lists_its_downloads_and_refuses_pylon() {
+        let arm = Platform {
+            os: "linux",
+            arch: "aarch64",
+        };
+        let prebuilt = Options::parse(None, &args(&["--prebuilt"])).unwrap();
+        let r = deps_report(&prebuilt, &arm, Some("server"), Some("apt-get"));
+        assert_eq!(r["platform"]["arch"], "aarch64");
+        let downloads: Vec<_> = r["downloads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                (
+                    a["name"].as_str().unwrap().to_string(),
+                    a["url"].as_str().unwrap().to_string(),
+                    a["sha256"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            downloads
+                .iter()
+                .map(|(n, _, _)| n.as_str())
+                .collect::<Vec<_>>(),
+            ["cloud-hypervisor-static-aarch64", "CLOUDHV_EFI.fd"]
+        );
+        for (name, url, sha) in &downloads {
+            assert!(url.ends_with(&format!("/{name}")), "{url}");
+            assert_eq!(sha.len(), 64, "{name}");
+        }
+        assert!(downloads[0].1.contains(CLOUD_HYPERVISOR_VERSION));
+        assert!(downloads[1].1.contains(EDK2_FIRMWARE_VERSION));
+
+        let pylon = Options::parse(None, &args(&["--with-pylon", "--prebuilt"])).unwrap();
+        let err = check_pylon_arch(&pylon, &arm).unwrap_err().to_string();
+        assert!(err.contains("x86_64 only"), "{err}");
+        assert!(check_pylon_arch(&pylon, &x86()).is_ok());
+        assert!(check_pylon_arch(&prebuilt, &arm).is_ok());
+        let local =
+            Options::parse(None, &args(&["--with-pylon", "--pylon-from", "/tmp/p"])).unwrap();
+        assert!(
+            check_pylon_arch(&local, &arm).is_ok(),
+            "a local build is fine"
         );
     }
 
