@@ -724,6 +724,13 @@ Tasks:
 5. Real check: `auth login --oidc` through the test cluster's public
    name, and a few commands with the profile.
 
+Built:
+
+- Task 1: `protocol_allowed` (`api/rpc/mod.rs`) takes Connect on the UI
+  listener; a cookie there is still refused (`cookie_ok`). Tests
+  `listener_protocols`,
+  `connect_through_the_ui_carries_a_bearer_token_not_a_cookie`.
+
 ### Sequencing note
 
 G1 + the G2 server half are independent enough to start together; the

@@ -127,10 +127,13 @@ async fn api_socket_only(req: axum::extract::Request, next: axum::middleware::Ne
 }
 
 /// Which protocols a listener takes (spec/18-grpc.md §6): gRPC-Web is the
-/// browser's, so only the UI socket takes it, and it takes nothing else.
+/// browser's, so only the UI socket takes it. The UI socket also takes
+/// Connect, for gxctl through a deployment's public name (G-D13); a
+/// session cookie there is refused by [`cookie_ok`], so Connect on it
+/// carries a bearer token.
 fn protocol_allowed(listener: Listener, protocol: Option<Protocol>) -> bool {
     match listener {
-        Listener::Ui => protocol == Some(Protocol::GrpcWeb),
+        Listener::Ui => matches!(protocol, Some(Protocol::GrpcWeb | Protocol::Connect)),
         Listener::Tcp | Listener::Api => {
             matches!(protocol, Some(Protocol::Grpc | Protocol::Connect))
         }
@@ -357,11 +360,25 @@ mod tests {
         use Listener::*;
         assert!(protocol_allowed(Ui, Some(Protocol::GrpcWeb)));
         assert!(!protocol_allowed(Ui, Some(Protocol::Grpc)));
-        assert!(!protocol_allowed(Ui, Some(Protocol::Connect)));
+        assert!(protocol_allowed(Ui, Some(Protocol::Connect)));
         assert!(!protocol_allowed(Tcp, Some(Protocol::GrpcWeb)));
         assert!(protocol_allowed(Tcp, Some(Protocol::Grpc)));
         assert!(protocol_allowed(Api, Some(Protocol::Connect)));
         assert!(protocol_allowed(Cluster, Some(Protocol::GrpcWeb)));
+    }
+
+    #[test]
+    fn connect_through_the_ui_carries_a_bearer_token_not_a_cookie() {
+        use Listener::*;
+        let token = Principal::system();
+        let cookie = Principal {
+            session_hash: Some("s".into()),
+            ..Principal::system()
+        };
+        assert!(cookie_ok(Ui, Some(Protocol::Connect), &token));
+        assert!(!cookie_ok(Ui, Some(Protocol::Connect), &cookie));
+        assert!(cookie_ok(Ui, Some(Protocol::GrpcWeb), &cookie));
+        assert!(!cookie_ok(Tcp, Some(Protocol::Connect), &cookie));
     }
 
     #[test]
