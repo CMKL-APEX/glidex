@@ -737,6 +737,11 @@ Built:
   `a_ca_vouched_certificate_that_is_not_the_clusters_is_a_proxy`,
   `a_proxied_profile_trusts_a_ca_and_dials_one_url`, and a proxied
   binding in `preflight_refuses_a_machine_that_answers_for_another_cluster`.
+- Task 3: `revoke_minted` (`admin.rs`): after a device or `--pam-user`
+  login mints a token, a failed `whoami`, TLS cross-check or file write
+  revokes it with itself over REST (`DELETE /tokens/{id}`); the old
+  `login --oidc` too. Test
+  `a_token_whose_login_failed_is_revoked_with_itself_over_rest`.
 - Task 4: the user guide's "Through the web UI's public name"
   (`user-guide/logging-in.md`).
 
