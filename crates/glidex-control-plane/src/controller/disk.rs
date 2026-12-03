@@ -1119,6 +1119,8 @@ impl VmManager {
 
         let in_use = Self::disk_in_use(&*self.vms.read().await, &disk.id);
         let mut pending = Vec::new();
+        // The resize this round answers, as it read it.
+        let seen_resize = disk.resize;
 
         // Resize (§10.1).
         if let Some(r) = disk.resize {
@@ -1279,15 +1281,25 @@ impl VmManager {
             ),
         }
         disk.phase = DiskPhase::Ready;
-        let stored = self.images.get_disk(&disk.id)?;
+        // Only what this round decided goes over the stored record: a claim,
+        // a deletion or a new resize written meanwhile (by the API, on
+        // another server) stays, and its write has queued another round.
+        // Writing the round's own copy cleared a resize that came during
+        // the round, and nothing then answered it (#758).
+        let mut stored = self.images.get_disk(&disk.id)?;
+        let resize = if stored.resize == seen_resize {
+            disk.resize
+        } else {
+            stored.resize
+        };
         if stored.conditions != disk.conditions
             || stored.phase != disk.phase
-            || stored.resize != disk.resize
+            || stored.resize != resize
         {
-            // Keep a claim or deletion written meanwhile.
-            disk.attached_to = stored.attached_to;
-            disk.deletion_requested_at = stored.deletion_requested_at;
-            self.images.put_disk(&disk)?;
+            stored.conditions = disk.conditions;
+            stored.phase = disk.phase;
+            stored.resize = resize;
+            self.images.put_disk(&stored)?;
         }
         Ok(if pending.is_empty() {
             None
@@ -1328,6 +1340,54 @@ mod tests {
 
     fn spec(d: &Disk) -> MoveSpec {
         d.moving.clone().unwrap()
+    }
+
+    /// A resize stored while a round runs outlives the round's own write,
+    /// for the next round to answer. The round used to write the disk as
+    /// it read it, clearing the request (#758).
+    #[tokio::test]
+    async fn a_resize_stored_during_a_round_outlives_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = VmManager::with_db_path(dir.path().join("t.db")).unwrap();
+        let size = 4 << 20;
+        let mut d = Disk::new(
+            "dr".into(),
+            "dr".into(),
+            "p".into(),
+            DiskFormat::Raw,
+            size,
+            DiskOrigin::Blank,
+        );
+        d.phase = DiskPhase::Ready;
+        m.images.put_disk(&d).unwrap();
+        let path = m.images.disk_path(&d);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+
+        // The round began before the API stored the resize.
+        let began = m.images.get_disk("dr").unwrap();
+        let mut asked = began.clone();
+        asked.resize = Some(crate::images::ResizeSpec {
+            size_bytes: size / 2,
+            extend_root: None,
+        });
+        m.images.put_disk(&asked).unwrap();
+        m.ready_round(began).await.unwrap();
+
+        let d = m.images.get_disk("dr").unwrap();
+        assert_eq!(d.resize, asked.resize, "{:?}", d.conditions);
+        assert!(
+            d.conditions.iter().any(|c| c.reason == "Converged"),
+            "the round's own verdict is written too: {:?}",
+            d.conditions
+        );
+        // And the next round answers it.
+        m.ready_round(d).await.unwrap();
+        let d = m.images.get_disk("dr").unwrap();
+        assert!(
+            d.resize.is_none() || d.conditions.iter().any(|c| c.reason == "ResizeInvalid"),
+            "{d:?}"
+        );
     }
 
     /// A round after a cancel (spec/34-operations.md D26): pending, it ends
