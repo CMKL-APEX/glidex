@@ -132,7 +132,7 @@ In short:
 
 The `dpdk` profile needs the IOMMU on (`intel_iommu=on` or
 `amd_iommu=on` on the kernel command line, and VT-d / AMD-Vi in the
-firmware). The installer reports a missing IOMMU but doesn't change the
+firmware; on aarch64, the SMMU). The installer reports a missing IOMMU but doesn't change the
 kernel command line.
 
 ## Bridges

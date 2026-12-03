@@ -1005,7 +1005,7 @@ pub fn build_tree(summary: TopologySummary, raw: &[RawPci], ctx: &ReadyContext) 
     if !ctx.iommu {
         warnings.push(TopologyWarning {
             kind: "iommu_off".into(),
-            detail: "no IOMMU groups: turn on VT-d / AMD-Vi and intel_iommu=on or amd_iommu=on"
+            detail: "no IOMMU groups: turn on VT-d / AMD-Vi and intel_iommu=on or amd_iommu=on (on aarch64, the SMMU in firmware)"
                 .into(),
         });
     }

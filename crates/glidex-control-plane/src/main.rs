@@ -36,9 +36,11 @@ fn check_kvm_access() -> Result<(), String> {
     if !kvm_path.exists() {
         return Err("/dev/kvm not found. KVM may not be enabled.\n\
              To enable KVM:\n  \
-             1. Check if your CPU supports virtualization (Intel VT-x or AMD-V)\n  \
+             1. Check if your CPU supports virtualization (Intel VT-x or AMD-V;\n     \
+             on aarch64, a kernel booted at EL2)\n  \
              2. Enable virtualization in BIOS/UEFI\n  \
-             3. Load the KVM module: sudo modprobe kvm_intel (or kvm_amd)"
+             3. Load the KVM module: sudo modprobe kvm_intel (or kvm_amd; on\n     \
+             aarch64 KVM is built into the kernel)"
             .to_string());
     }
 

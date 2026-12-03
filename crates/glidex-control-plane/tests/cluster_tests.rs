@@ -2100,7 +2100,8 @@ async fn a_vm_boots_through_its_nodes_copy_of_the_firmware() {
         "id": fw_id, "name": "fw-ch", "kind": "firmware", "hypervisor": "cloudhypervisor",
         "source": { "kind": "firmware", "key": "test", "url": "http://example.invalid/fw", "version": "1" },
         "status": { "state": "ready" }, "format": "raw", "virtual_size_bytes": data.len(), "file_size_bytes": data.len(),
-        "sha256": sha, "arch": "x86_64", "created_at": 1,
+        // The nodes' own arch: a node copies only firmware it can boot.
+        "sha256": sha, "arch": std::env::consts::ARCH, "created_at": 1,
     });
     let server_path = server.manager.images().firmware_path(fw_id);
     std::fs::create_dir_all(server_path.parent().unwrap()).unwrap();
@@ -2814,7 +2815,12 @@ async fn a_migration_check_says_why_not_and_moves_nothing() {
         .collect();
     let has = |want: &str| reasons.iter().any(|r| r.contains(want));
     assert!(has("not running"), "{reasons:?}");
-    assert!(has("recorded no CPUID"), "{reasons:?}");
+    // Both nodes run here, on the host's architecture.
+    if std::env::consts::ARCH == "x86_64" {
+        assert!(has("recorded no CPUID"), "{reasons:?}");
+    } else {
+        assert!(has("live migration is x86_64 only"), "{reasons:?}");
+    }
     assert!(
         has("disk mig is on datastore nfs-mig; only hyperstor disks migrate"),
         "{reasons:?}"

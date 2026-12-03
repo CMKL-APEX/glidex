@@ -5,6 +5,9 @@ Documentation=https://github.com/CMKL-APEX/glidex/blob/main/spec/32-live-migrati
 # can't open; it reads the file instead (decision 11). What KVM offers
 # changes only with the kernel or microcode, so once per boot is enough.
 ConditionPathExists=/dev/kvm
+# CPUID is x86's: an aarch64 node records none, and live migration,
+# which compares it, is x86_64 only.
+ConditionArchitecture=x86-64
 After=systemd-modules-load.service
 Before=glidex-control-plane.service
 

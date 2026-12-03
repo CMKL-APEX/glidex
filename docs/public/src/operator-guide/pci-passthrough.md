@@ -23,6 +23,9 @@ intel_iommu=on iommu=pt     # Intel
 amd_iommu=on iommu=pt       # AMD (often on by default)
 ```
 
+On aarch64 the IOMMU is an Arm SMMU: turn it on in the firmware if
+it has a setting; the kernel uses it with no command-line option.
+
 After a reboot, the IOMMU groups exist:
 
 ```bash

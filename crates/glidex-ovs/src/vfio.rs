@@ -367,7 +367,7 @@ pub fn prepare(
     }
     let group = iommu_group(exec, bdf).ok_or_else(|| {
         OvsError::invalid(format!(
-            "{bdf} has no IOMMU group: turn the IOMMU on (intel_iommu=on / amd_iommu=on)"
+            "{bdf} has no IOMMU group: turn the IOMMU on (intel_iommu=on / amd_iommu=on on x86; the SMMU on aarch64)"
         ))
     })?;
     if let Some(why) = refusal(exec, bdf, dpdk_uplinks) {

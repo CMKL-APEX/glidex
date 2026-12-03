@@ -398,6 +398,8 @@ async fn pull_kernel(app: &Router, base: &str, file: &str, name: &str) -> Value 
         "sha256": sha256_hex(&bzimage(file.trim_start_matches("vmlinuz-"))),
         "initrd_url": format!("{base}/initrd.img"), "initrd_sha256": sha256_hex(INITRD),
         "cmdline": "root=LABEL=cloudimg-rootfs ro console=ttyS0",
+        // The fixture is a bzImage; an image's arch is the host's unless given.
+        "arch": "ARCH_X86_64",
     });
     let (status, img) = request(app, "POST", "/images", Some(body)).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{img}");
@@ -416,7 +418,21 @@ fn hypervisor_pb(h: &str) -> String {
 }
 
 async fn pull_firmware(app: &Router, base: &str, name: &str, hypervisor: &str) -> Value {
-    let body = json!({"url": format!("{base}/fw.fd"), "name": name, "kind": "IMAGE_KIND_FIRMWARE", "hypervisor": hypervisor_pb(hypervisor), "sha256": sha256_hex(FIRMWARE)});
+    pull_firmware_as(app, base, name, hypervisor, None).await
+}
+
+/// `pull_firmware`, as firmware for `arch` (else the host's).
+async fn pull_firmware_as(
+    app: &Router,
+    base: &str,
+    name: &str,
+    hypervisor: &str,
+    arch: Option<&str>,
+) -> Value {
+    let mut body = json!({"url": format!("{base}/fw.fd"), "name": name, "kind": "IMAGE_KIND_FIRMWARE", "hypervisor": hypervisor_pb(hypervisor), "sha256": sha256_hex(FIRMWARE)});
+    if let Some(a) = arch {
+        body["arch"] = json!(a);
+    }
     let (status, img) = request(app, "POST", "/images", Some(body)).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{img}");
     let img = wait_image(app, img["image"]["id"].as_str().unwrap()).await;
@@ -425,7 +441,24 @@ async fn pull_firmware(app: &Router, base: &str, name: &str, hypervisor: &str) -
 }
 
 async fn pull_ready(app: &Router, base: &str, file: &str, name: &str, sha: Option<&str>) -> Value {
+    pull_ready_as(app, base, file, name, sha, None).await
+}
+
+/// `pull_ready`, as an image of `arch` (else the host's). A VM booting the
+/// fixture kernels, which are x86_64 bzImages, needs its disk's image to be
+/// x86_64 too, on an aarch64 host as well.
+async fn pull_ready_as(
+    app: &Router,
+    base: &str,
+    file: &str,
+    name: &str,
+    sha: Option<&str>,
+    arch: Option<&str>,
+) -> Value {
     let mut body = json!({"url": format!("{base}/{file}"), "name": name});
+    if let Some(a) = arch {
+        body["arch"] = json!(a);
+    }
     if let Some(s) = sha {
         body["sha256"] = json!(s);
     }
@@ -1902,7 +1935,8 @@ async fn kernel_images_are_downloaded_and_checked() {
         "POST",
         "/images",
         Some(json!({
-            "url": format!("{base}/vmlinuz-6.9.0-2-generic"), "kind": "IMAGE_KIND_KERNEL"
+            "url": format!("{base}/vmlinuz-6.9.0-2-generic"), "kind": "IMAGE_KIND_KERNEL",
+            "arch": "ARCH_X86_64"
         })),
     )
     .await;
@@ -2000,8 +2034,9 @@ async fn kernel_images_from_host_files() {
         &app,
         "POST",
         "/images",
+        // The fixture is a bzImage; an image's arch is the host's unless given.
         Some(json!({
-            "kernel_path": kernel, "initrd_path": initrd
+            "kernel_path": kernel, "initrd_path": initrd, "arch": "ARCH_X86_64"
         })),
     )
     .await;
@@ -2106,7 +2141,7 @@ async fn vms_boot_kernel_images() {
     let fx = fixtures(tmp.path());
     let (base, _) = start_server(&fx).await;
     let (app, manager) = create_app(tmp.path());
-    pull_ready(&app, &base, "good.qcow2", "base", None).await;
+    pull_ready_as(&app, &base, "good.qcow2", "base", None, Some("ARCH_X86_64")).await;
     let k1 = pull_kernel(&app, &base, "vmlinuz-6.8.0-1-generic", "k1").await;
     let k2 = pull_kernel(&app, &base, "vmlinuz-6.9.0-2-generic", "k2").await;
     let (status, c) = request(
@@ -2160,7 +2195,7 @@ async fn vms_boot_kernel_images() {
     assert!(c.firmware_path.is_none());
 
     // One boot mode; a kernel image isn't firmware, nor the other way round.
-    let fw = pull_firmware(&app, &base, "edk2", "cloudhypervisor").await;
+    let fw = pull_firmware_as(&app, &base, "edk2", "cloudhypervisor", Some("ARCH_X86_64")).await;
     for (body, what) in [
         (
             json!({"kernel": "k1", "firmware": "edk2"}),
@@ -2342,10 +2377,10 @@ async fn kernel_from_disk_requests() {
     let fx = fixtures(tmp.path());
     let (base, _) = start_server(&fx).await;
     let (app, manager) = create_app(tmp.path());
-    pull_ready(&app, &base, "good.qcow2", "base", None).await;
+    pull_ready_as(&app, &base, "good.qcow2", "base", None, Some("ARCH_X86_64")).await;
     pull_kernel(&app, &base, "vmlinuz-6.8.0-1-generic", "k1").await;
     pull_kernel(&app, &base, "vmlinuz-6.9.0-2-generic", "k2").await;
-    pull_firmware(&app, &base, "edk2", "cloudhypervisor").await;
+    pull_firmware_as(&app, &base, "edk2", "cloudhypervisor", Some("ARCH_X86_64")).await;
 
     let vm = |extra: Value| {
         let mut b = json!({"name": "f", "vcpu_count": 1, "mem_size_mib": 512});

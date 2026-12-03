@@ -31,7 +31,8 @@ group with a thin pool that you make. The installer installs neither.
 
 If `/dev/kvm` is missing, the installer says how to enable it (CPU
 virtualization in the firmware setup, then `modprobe kvm_intel` or
-`kvm_amd`) and carries on; no VM can start until it is there.
+`kvm_amd`; on aarch64, KVM is built in and needs a kernel entered at EL2)
+and carries on; no VM can start until it is there.
 
 ## Install
 

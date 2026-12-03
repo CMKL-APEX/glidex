@@ -346,7 +346,7 @@ pub fn bind_vfio(exec: &dyn Exec, bdf: &str, vm_group: &str) -> Result<(), OvsEr
     bind(exec, bdf, "vfio-pci")?;
     let group = glidex_ovs::vfio::iommu_group(exec, bdf).ok_or_else(|| {
         OvsError::invalid(format!(
-            "{bdf} has no IOMMU group: turn the IOMMU on (intel_iommu=on / amd_iommu=on)"
+            "{bdf} has no IOMMU group: turn the IOMMU on (intel_iommu=on / amd_iommu=on on x86; the SMMU on aarch64)"
         ))
     })?;
     exec.write_file(
