@@ -103,6 +103,86 @@ pub async fn login(client: &ApiClient, args: &[&str]) {
     }
 }
 
+/// The OIDC connector a login without `--connector` uses (A14): the
+/// server's only one; one picked at a terminal when it has several;
+/// `None` (the server's first, `/auth/oidc`) when it lists none, as an
+/// older server does.
+async fn pick_oidc_connector(
+    cl: &ApiClient,
+    given: Option<&str>,
+    interactive: bool,
+) -> Result<Option<String>, String> {
+    if let Some(c) = given {
+        return Ok(Some(c.to_string()));
+    }
+    let found: login_pb::DiscoverResponse = match cl
+        .send(Method::POST, "/auth/discover", Some(&json!({})))
+        .await
+    {
+        Ok(r) if r.status.is_success() => serde_json::from_slice(&r.body).unwrap_or_default(),
+        _ => return Ok(None),
+    };
+    let oidc: Vec<(String, String)> = found
+        .connectors
+        .iter()
+        .filter(|c| c.kind == "oidc")
+        .map(|c| (c.id.clone(), c.display_name.clone()))
+        .collect();
+    choose_connector(&oidc, interactive, prompt)
+}
+
+/// A14's choice among `(id, display name)` pairs; `ask` reads the answer
+/// at a terminal.
+fn choose_connector(
+    oidc: &[(String, String)],
+    interactive: bool,
+    ask: impl FnOnce(&str) -> String,
+) -> Result<Option<String>, String> {
+    let shown = |(id, name): &(String, String)| {
+        if name.is_empty() || name == id {
+            id.clone()
+        } else {
+            format!("{name} ({id})")
+        }
+    };
+    match oidc {
+        [] => Ok(None),
+        [one] => Ok(Some(one.0.clone())),
+        many if !interactive => Err(format!(
+            "this server has several OIDC connectors: {}; pick one with --connector ID",
+            many.iter().map(shown).collect::<Vec<_>>().join(", ")
+        )),
+        many => {
+            println!("This server signs in with several identity providers:");
+            for (i, c) in many.iter().enumerate() {
+                println!("  {}. {}", i + 1, shown(c));
+            }
+            let a = ask("Which one? [1]: ");
+            let a = a.trim();
+            if a.is_empty() {
+                return Ok(Some(many[0].0.clone()));
+            }
+            a.parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|n| many.get(n))
+                .or_else(|| many.iter().find(|c| c.0 == a))
+                .map(|c| Some(c.0.clone()))
+                .ok_or_else(|| format!("'{a}' is none of them; pick one with --connector ID"))
+        }
+    }
+}
+
+/// What a login can use when OIDC is off, from server-info's `methods`.
+fn methods_offered(info: &Value) -> String {
+    let mut m = Vec::new();
+    if info["methods"]["pam"] == json!(true) {
+        m.push("--pam-user USER");
+    }
+    m.push("--token (piped or prompted)");
+    m.join(" or ")
+}
+
 /// OAuth device flow through the control plane (spec §5.4), with the
 /// token named for its profile and the `device`/`client` metadata stamped
 /// so `auth token list` and the audit trail say which machine and which
@@ -641,7 +721,37 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
     let resource = format!("urn:glidex:cluster:{audience}");
     // The id of a token this login mints, revoked if a check fails (A11).
     let mut minted: Option<String> = None;
-    let (credential, method_hint) = if has_flag(args, "--directory") {
+    // A12: with no credential flag and no saved credential, OIDC when the
+    // server has it on; A15: the same when a saved one is refused.
+    let oidc_on = info["methods"]["oidc"] == json!(true);
+    let interactive = !non_interactive;
+    let connector = flag_value(args, "--connector");
+    let oidc_login = || async {
+        let c = match pick_oidc_connector(&cl, connector, interactive).await {
+            Ok(c) => c,
+            Err(e) => {
+                err(e);
+                return None;
+            }
+        };
+        device_login_named(
+            &cl,
+            &token_name,
+            Some(&device_tag),
+            Some(&client_tag),
+            c.as_deref(),
+        )
+        .await
+    };
+    let no_credential = |what: &str| {
+        usage(&format!(
+            "{what}, and this server has OIDC logins off: log in with {}",
+            methods_offered(&info)
+        ))
+    };
+    // The saved credential is being reused (A15 may replace it).
+    let mut reused = false;
+    let (mut credential, method_hint) = if has_flag(args, "--directory") {
         let dir = flag_value(args, "--directory")
             .filter(|v| !v.starts_with("--"))
             .unwrap_or("local");
@@ -659,15 +769,7 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
             None => return,
         }
     } else if has_flag(args, "--oidc") {
-        match device_login_named(
-            &cl,
-            &token_name,
-            Some(&device_tag),
-            Some(&client_tag),
-            flag_value(args, "--connector"),
-        )
-        .await
-        {
+        match oidc_login().await {
             Some((t, id)) => {
                 minted = Some(id);
                 (t, "oidc")
@@ -747,13 +849,16 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
         // the server just confirmed it answers for the same cluster — a
         // re-login is not a reason to mint a second token.
         match p.credential() {
-            Ok(Some(t)) => (
-                t,
-                p.identity
-                    .as_ref()
-                    .and_then(|i| i.method.as_deref())
-                    .unwrap_or("token"),
-            ),
+            Ok(Some(t)) => {
+                reused = true;
+                (
+                    t,
+                    p.identity
+                        .as_ref()
+                        .and_then(|i| i.method.as_deref())
+                        .unwrap_or("token"),
+                )
+            }
             // §3.5: logging in to the implicit localhost keeps working —
             // the legacy token file is that profile's credential, folded in
             // as a copy the moment the profile is written.
@@ -763,35 +868,79 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
                     .all(|u| client::is_loopback_host(&config::url_host(u))) =>
             {
                 match config::legacy_token() {
-                    Ok(Some(t)) => (t, "token"),
+                    Ok(Some(t)) => {
+                        reused = true;
+                        (t, "token")
+                    }
+                    Ok(None) if oidc_on => match oidc_login().await {
+                        Some((t, id)) => {
+                            minted = Some(id);
+                            (t, "oidc")
+                        }
+                        None => return,
+                    },
                     Ok(None) => {
-                        return usage(&format!(
-                            "profile '{name}' has no credential: --oidc, --token (piped or prompted) or --pam-user USER"
-                        ));
+                        return no_credential(&format!("profile '{name}' has no credential"));
                     }
                     Err(e) => return err(e),
                 }
             }
+            Ok(None) if oidc_on => match oidc_login().await {
+                Some((t, id)) => {
+                    minted = Some(id);
+                    (t, "oidc")
+                }
+                None => return,
+            },
             Ok(None) => {
-                return usage(&format!(
-                    "profile '{name}' has no credential: --oidc, --token (piped or prompted) or --pam-user USER"
-                ));
+                return no_credential(&format!("profile '{name}' has no credential"));
             }
             Err(e) => return err(e),
         }
+    } else if oidc_on {
+        match oidc_login().await {
+            Some((t, id)) => {
+                minted = Some(id);
+                (t, "oidc")
+            }
+            None => return,
+        }
     } else {
-        return usage(
-            "give a credential: --directory, --oidc, --token (piped or prompted), or --pam-user USER",
-        );
+        return no_credential("no credential was given");
     };
     let _ = method_hint;
 
     // §6.1.5 check it before anything is written — whoami on the answered,
     // verified connection, with the candidate as its only secret.
     cl.set_token(Some(credential.clone()));
-    let w = match access::who_am_i(&cl).await {
+    let w = match access::who_am_i_checked(&cl).await {
         Ok(w) => w,
-        Err(e) => {
+        // A15: a saved credential the server now refuses (expired,
+        // revoked) is replaced by an OIDC login, at a terminal only.
+        Err((true, e)) if reused && oidc_on && interactive => {
+            println!(
+                "{} profile '{name}''s saved token was refused ({e}); signing in again",
+                "Note:".yellow()
+            );
+            match oidc_login().await {
+                Some((t, id)) => {
+                    credential = t;
+                    minted = Some(id);
+                }
+                None => return,
+            }
+            cl.set_token(Some(credential.clone()));
+            match access::who_am_i(&cl).await {
+                Ok(w) => w,
+                Err(e) => {
+                    if let Some(id) = &minted {
+                        revoke_minted(&cl, id).await;
+                    }
+                    return err(format!("the credential was not accepted: {e}"));
+                }
+            }
+        }
+        Err((_, e)) => {
             if let Some(id) = &minted {
                 revoke_minted(&cl, id).await;
             }
@@ -1436,6 +1585,49 @@ mod tests {
         assert_eq!(profile_name_for("192.0.2.18"), "192-0-2-18");
         assert_eq!(profile_name_for("[fd00::1]"), "fd00-1");
         assert_eq!(profile_name_for("fd00::1"), "fd00-1");
+    }
+
+    #[test]
+    fn the_oidc_connector_is_the_only_one_or_asked_for() {
+        let c = |id: &str, name: &str| (id.to_string(), name.to_string());
+        let never = |_: &str| -> String { panic!("asked with one connector") };
+        assert_eq!(choose_connector(&[], true, never), Ok(None));
+        assert_eq!(
+            choose_connector(&[c("google", "Google")], false, never),
+            Ok(Some("google".into()))
+        );
+        let two = [c("google", "Google"), c("okta", "")];
+        // No terminal: refuse, naming them and the flag.
+        let e = choose_connector(&two, false, never).unwrap_err();
+        assert!(
+            e.contains("Google (google), okta") && e.contains("--connector"),
+            "{e}"
+        );
+        // At a terminal: a number, an id, or Enter for the first.
+        assert_eq!(
+            choose_connector(&two, true, |_| "2\n".into()),
+            Ok(Some("okta".into()))
+        );
+        assert_eq!(
+            choose_connector(&two, true, |_| "okta".into()),
+            Ok(Some("okta".into()))
+        );
+        assert_eq!(
+            choose_connector(&two, true, |_| "\n".into()),
+            Ok(Some("google".into()))
+        );
+        assert!(choose_connector(&two, true, |_| "3".into()).is_err());
+    }
+
+    #[test]
+    fn with_oidc_off_the_hint_names_what_the_server_offers() {
+        let pam = json!({ "methods": { "pam": true, "oidc": false } });
+        assert_eq!(
+            methods_offered(&pam),
+            "--pam-user USER or --token (piped or prompted)"
+        );
+        let bare = json!({ "methods": { "oidc": false } });
+        assert_eq!(methods_offered(&bare), "--token (piped or prompted)");
     }
 
     #[test]

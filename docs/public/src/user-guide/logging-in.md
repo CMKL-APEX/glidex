@@ -241,7 +241,22 @@ certificate, gets you a token and saves the lot as a named *login
 profile* in `~/.config/glidex/config.json` (mode 0600). Later commands
 use the current profile without asking again.
 
-Pick a profile name and a way to prove who you are:
+Usually the server's address is all it needs:
+
+```bash
+gxctl auth login --url https://host.example.org:8841
+```
+
+That saves a profile named after the host (`host`) and makes it the
+current one. With no credential given, `gxctl` reuses the profile's
+saved token if it has one. Otherwise it signs you in with single sign-on
+when the server has it on: open the link it prints and enter the code.
+If the server has several identity providers, `gxctl` asks which one
+(`--connector ID` picks it up front; a script without a terminal must
+give it). When a saved token has expired or been revoked, the same
+command signs you in again.
+
+To choose the profile's name or the way to prove who you are, say so:
 
 ```bash
 # Your account's password (asked for, never on the command line)
@@ -358,7 +373,7 @@ proxy or a tunnel (a Cloudflare Tunnel, for example). `gxctl` works
 through it: give the UI's address with `/api` on the end.
 
 ```bash
-gxctl auth login --url https://glidex.example.com/api --profile pub --oidc
+gxctl auth login --url https://glidex.example.com/api
 ```
 
 TLS then ends at the proxy, not at the control plane, so the certificate
