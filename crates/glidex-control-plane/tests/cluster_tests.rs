@@ -2786,6 +2786,16 @@ async fn a_migration_check_says_why_not_and_moves_nothing() {
     .await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let id = vm_of(&v)["id"].as_str().unwrap().to_string();
+    // Until agent1 reports the new datastore reachable, the pin is refused
+    // and the VM is created unplaced, to be placed by the leader later; a
+    // check before that has no node for the VM and judges agent1 as any
+    // other target (#604).
+    wait_for("the VM placed on agent1", || async {
+        server.manager.get_vm(&id).await.is_ok_and(|vm| {
+            vm.status.placement.as_ref().map(|p| p.node.as_str()) == Some(agent_id.as_str())
+        })
+    })
+    .await;
 
     let (s, v) = call(
         &server,
