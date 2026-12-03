@@ -8,8 +8,8 @@ the RPC and its REST twin run the same code.
 
 | Protocol | Where | Notes |
 |---|---|---|
-| gRPC | `:8841` (HTTP/2 over TLS), `api.sock` (HTTP/2 without TLS) | Binary protobuf |
-| Connect | `:8841`, `api.sock` | Unary calls are plain `POST`s over HTTP/1.1 or HTTP/2, with `application/proto` or `application/json` bodies; easy to call with `curl`. Server streams work over HTTP/1.1 too; the console's bidirectional stream needs HTTP/2 |
+| gRPC | `:8841` (HTTP/2 over TLS), `api.sock` (HTTP/2 without TLS) | Binary protobuf; refused through the web UI's `/api` |
+| Connect | `:8841`, `api.sock`, and the web UI's `/api` with a bearer token (a session cookie is refused there: `UNAUTHENTICATED`, reason `cookie_not_accepted`) | Unary calls are plain `POST`s over HTTP/1.1 or HTTP/2, with `application/proto` or `application/json` bodies; easy to call with `curl`. Server streams work over HTTP/1.1 too; the console's bidirectional stream needs HTTP/2 |
 | gRPC-Web | The web UI only | Refused on `:8841` and `api.sock` (`PERMISSION_DENIED`, reason `protocol_not_allowed`) |
 
 All three are answered by the same server on the same port as REST;
