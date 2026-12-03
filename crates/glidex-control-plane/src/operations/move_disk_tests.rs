@@ -564,6 +564,11 @@ async fn a_pending_move_fails_after_the_limit() {
 #[derive(Debug, Default)]
 struct Known {
     disk: String,
+    /// Its place in the order the run started operations. Operation ids
+    /// are random, so the run picks among operations in this order, not by
+    /// id or a set's: else the same seed takes a different path each time
+    /// (#751).
+    n: usize,
     /// How its move ended, as the disk said: done on the destination;
     /// cancelled by its mover; failed, or gone (and then it ends cancelled
     /// if a cancel was asked by its end, D24).
@@ -614,6 +619,13 @@ struct Run {
 }
 
 impl Run {
+    /// `ids` in the order the run started them.
+    fn in_start_order(&self, ids: impl IntoIterator<Item = String>) -> Vec<String> {
+        let mut v: Vec<String> = ids.into_iter().collect();
+        v.sort_by_key(|id| self.known[id].n);
+        v
+    }
+
     fn ended(&mut self, op: Option<&str>, state: State) {
         let Some(id) = op else { return };
         let k = self.known.get_mut(id).expect("an operation we started");
@@ -1091,10 +1103,12 @@ async fn random_moves_against_a_model() {
                             else {
                                 panic!("seed {seed} round {round}: {got:?}")
                             };
+                            let n = run.known.len();
                             run.known.insert(
                                 a.meta.id.clone(),
                                 Known {
                                     disk: id.clone(),
+                                    n,
                                     ..Default::default()
                                 },
                             );
@@ -1168,12 +1182,12 @@ async fn random_moves_against_a_model() {
                 }
                 // A cancel, through `CancelOperation`.
                 61..=66 => {
-                    let running: Vec<String> = run
-                        .known
-                        .iter()
-                        .filter(|(_, k)| k.end.is_none())
-                        .map(|(id, _)| id.clone())
-                        .collect();
+                    let running = run.in_start_order(
+                        run.known
+                            .iter()
+                            .filter(|(_, k)| k.end.is_none())
+                            .map(|(id, _)| id.clone()),
+                    );
                     if !running.is_empty() {
                         let id = rng.pick(&running);
                         let o = run.ops.cancel(&id, "api:u2", now).unwrap();
@@ -1192,7 +1206,7 @@ async fn random_moves_against_a_model() {
                         .collect();
                 }
                 _ if !run.following.is_empty() => {
-                    let f: Vec<String> = run.following.iter().cloned().collect();
+                    let f = run.in_start_order(run.following.iter().cloned());
                     let id = rng.pick(&f);
                     run.step(&mut rng, &id, now).await;
                 }
@@ -1207,7 +1221,7 @@ async fn random_moves_against_a_model() {
             for d in disks.clone() {
                 busy |= run.mover(&mut rng, &d);
             }
-            let f: Vec<String> = run.following.iter().cloned().collect();
+            let f = run.in_start_order(run.following.iter().cloned());
             for id in f {
                 run.step(&mut rng, &id, now).await;
             }
