@@ -265,16 +265,21 @@ fn finish(table: &mut PartitionTable, usable_end: u64, arch: &str) {
     }
 }
 
-/// The root partition: the one with the arch's GPT root type, else the
-/// last partition if it is a Linux filesystem. MBR: the last partition if
-/// it is type 0x83.
+/// The root partition: the one with the arch's GPT root type, then the
+/// other arch's, else the last partition if it is a Linux filesystem.
+/// MBR: the last partition if it is type 0x83. The other arch's root
+/// counts because `arch` is the host's, and a host keeps and edits disks
+/// of images of the other architecture (an x86_64 image on an aarch64
+/// server, for its x86_64 nodes).
 fn select_root(table: &PartitionTable, arch: &str) -> Option<u32> {
-    let root_guid = match arch {
-        "aarch64" => GUID_ROOT_AARCH64,
-        _ => GUID_ROOT_X86_64,
+    let roots = match arch {
+        "aarch64" => [GUID_ROOT_AARCH64, GUID_ROOT_X86_64],
+        _ => [GUID_ROOT_X86_64, GUID_ROOT_AARCH64],
     };
-    if let Some(p) = table.partitions.iter().find(|p| p.type_id == root_guid) {
-        return Some(p.number);
+    for guid in roots {
+        if let Some(p) = table.partitions.iter().find(|p| p.type_id == guid) {
+            return Some(p.number);
+        }
     }
     let last = table.partitions.iter().max_by_key(|p| p.end_bytes())?;
     match table.kind {
@@ -552,6 +557,8 @@ mod tests {
         );
         let t = table(&p, "x86_64").unwrap();
         assert_eq!(t.root().unwrap().number, 1);
+        // Read on an aarch64 host, the x86-64 root type still names it.
+        assert_eq!(table(&p, "aarch64").unwrap().root().unwrap().number, 1);
         let err = growable_root(&t).unwrap_err().to_string();
         assert!(err.contains("partition 2 is in the way"), "{}", err);
     }

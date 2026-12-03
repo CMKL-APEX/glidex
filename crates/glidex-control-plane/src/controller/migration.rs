@@ -74,7 +74,16 @@ impl VmManager {
         } else if vm.spec.power != PowerState::Running || vm.status.phase != VmPhase::Running {
             no(format!("it is {}, not running", vm.state()));
         }
-        if vm.status.boot_cpuid.is_none() {
+        // The fit check compares x86 CPUID (decision 11). An aarch64 node
+        // records none, and restarting the VM wouldn't change that.
+        let source_arch = source
+            .as_deref()
+            .and_then(|n| self.nodes().get(n).ok().flatten())
+            .map(|n| n.status.features.arch)
+            .filter(|a| !a.is_empty() && a != "x86_64");
+        if let Some(arch) = source_arch {
+            no(format!("its node is {arch}; live migration is x86_64 only"));
+        } else if vm.status.boot_cpuid.is_none() {
             no("its node recorded no CPUID when it booted; restart it once".into());
         }
         if c.root_disk.is_none() && !c.rootfs_path.is_empty() {

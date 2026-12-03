@@ -46,6 +46,12 @@ pub fn dpdk_prefix() -> PathBuf {
     PathBuf::from(format!("/opt/glidex/dpdk-{}", DPDK.version))
 }
 
+/// Where DPDK's meson install puts its libraries under the prefix: the
+/// host's Debian multiarch directory (`lib/aarch64-linux-gnu` on aarch64).
+fn dpdk_libdir() -> String {
+    format!("lib/{}-linux-gnu", std::env::consts::ARCH)
+}
+
 /// `bin/` of the built OVS, for `SystemExec::set_ovs_bin_dir`.
 pub fn ovs_bin_dir() -> PathBuf {
     ovs_prefix().join("bin")
@@ -149,7 +155,7 @@ fn fetch_and_verify(
 pub fn units() -> Vec<(&'static str, String)> {
     let ctl = ovs_prefix().join("share/openvswitch/scripts/ovs-ctl");
     let ctl = ctl.display();
-    let libs = dpdk_prefix().join("lib/x86_64-linux-gnu");
+    let libs = dpdk_prefix().join(dpdk_libdir());
     let env = format!(
         "Environment=PATH={}/bin:{}/sbin:/usr/sbin:/usr/bin\nEnvironment=LD_LIBRARY_PATH={}\n",
         ovs_prefix().display(),
@@ -286,7 +292,7 @@ pub fn build(
     )?;
 
     // 4. OVS against that DPDK, with AF_XDP.
-    let pkgconfig = format!("{}/lib/x86_64-linux-gnu/pkgconfig", dpdk_prefix);
+    let pkgconfig = format!("{}/{}/pkgconfig", dpdk_prefix, dpdk_libdir());
     run(
         exec,
         Cmd::new(
@@ -494,10 +500,10 @@ mod tests {
                 "/opt/glidex/ovs-3.7.1/share/openvswitch/scripts/ovs-ctl --no-ovsdb-server"
             )
         );
-        assert!(
-            units[1]
-                .1
-                .contains("LD_LIBRARY_PATH=/opt/glidex/dpdk-25.11.2/lib/x86_64-linux-gnu")
+        let libs = format!(
+            "LD_LIBRARY_PATH=/opt/glidex/dpdk-25.11.2/lib/{}-linux-gnu",
+            std::env::consts::ARCH
         );
+        assert!(units[1].1.contains(&libs), "{}", units[1].1);
     }
 }

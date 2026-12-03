@@ -297,8 +297,10 @@ lsmod | grep kvm
 
 - **No `/dev/kvm`.** Turn on virtualization (VT-x / AMD-V) in the
   firmware settings, then `sudo modprobe kvm_intel` or
-  `sudo modprobe kvm_amd`. In a VM, nested virtualization must be on in
-  the outer hypervisor.
+  `sudo modprobe kvm_amd`. On aarch64, KVM is built into the kernel and
+  needs a kernel entered at EL2: `dmesg | grep -i kvm` says why it didn't
+  start. In a VM, nested virtualization must be on in the outer
+  hypervisor.
 - **`/dev/kvm` exists but VMs fail with permission denied.** The
   `glidex` user must be in the `kvm` group:
   `id glidex`. The installer adds it when the group exists; re-run it,

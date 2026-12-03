@@ -2927,9 +2927,16 @@ fn check_kvm() {
     section("KVM Access");
     if !Path::new("/dev/kvm").exists() {
         println!("{}", "/dev/kvm not found — KVM may not be enabled.".red());
-        println!("  - Verify your CPU supports Intel VT-x or AMD-V");
-        println!("  - Enable virtualization in BIOS/UEFI");
-        println!("  - Load the module: sudo modprobe kvm_intel  (or kvm_amd)");
+        if std::env::consts::ARCH == "aarch64" {
+            // KVM is built in on arm64: no module to load, but the kernel
+            // must have been entered at EL2.
+            println!("  - Boot a kernel built with KVM, entered at EL2 (not under a hypervisor)");
+            println!("  - Check `dmesg | grep -i kvm` for why KVM did not start");
+        } else {
+            println!("  - Verify your CPU supports Intel VT-x or AMD-V");
+            println!("  - Enable virtualization in BIOS/UEFI");
+            println!("  - Load the module: sudo modprobe kvm_intel  (or kvm_amd)");
+        }
         return;
     }
     println!(
@@ -4068,7 +4075,7 @@ fn configure_host(
         .unwrap_or(false);
     if !iommu {
         println!(
-            "{} no IOMMU groups: DPDK NIC uplinks need intel_iommu=on / amd_iommu=on (and VT-d/AMD-Vi in firmware).",
+            "{} no IOMMU groups: DPDK NIC uplinks need intel_iommu=on / amd_iommu=on (and VT-d/AMD-Vi in firmware; on aarch64, the SMMU).",
             "Note:".yellow()
         );
         println!("      vhost-user and AF_XDP don't need it.");
@@ -4532,8 +4539,11 @@ fn install_services(
     enable_unit("glidex-stord.service")?;
     enable_unit("glidex-kvm-cpuid.service")?;
     // Again now, not only at boot: a new shim may read more, and the control
-    // plane (re)started below reports the file (spec/32 decision 11).
-    sudo(&argv(&["systemctl", "restart", "glidex-kvm-cpuid.service"]))?;
+    // plane (re)started below reports the file (spec/32 decision 11). The
+    // shim reads CPUID on x86_64 only; elsewhere the unit's condition skips it.
+    if std::env::consts::ARCH == "x86_64" {
+        sudo(&argv(&["systemctl", "restart", "glidex-kvm-cpuid.service"]))?;
+    }
     enable_unit("glidex-control-plane.service")?;
     enable_unit("glidex-ui.service")?;
     if metad {

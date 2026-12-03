@@ -28,7 +28,9 @@ ls -l /dev/kvm
 ```
 
 If it's missing, enable virtualization in the firmware settings and load
-the module (`sudo modprobe kvm_intel` or `sudo modprobe kvm_amd`).
+the module (`sudo modprobe kvm_intel` or `sudo modprobe kvm_amd`). On
+aarch64, KVM is built into the kernel; the kernel must be entered at EL2,
+and `dmesg | grep -i kvm` says why KVM didn't start.
 
 ## 1. Install
 

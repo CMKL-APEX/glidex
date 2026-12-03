@@ -54,6 +54,10 @@ Not in v1:
   Cloud Hypervisor v54 can move some VFIO devices, but not GPUs.
 - **Other VMs:** QEMU VMs; Pylon VMs (30-pylon.md); VMs with disks on
   node-local datastores, since disks don't move in v1.
+- **aarch64 nodes:** the fit check (§9) compares x86 CPUID, which an
+  aarch64 node doesn't record (`glidex-kvm-cpuid.service` is x86-64
+  only). The check refuses a VM on an aarch64 node, naming its
+  architecture. Comparing Arm ID registers needs its own design.
 - **Shared-directory datastores:** the shim holds the volume's lock file
   for the VM's whole life (S16), so a second holder needs its own design.
 - **Automatic moves:** draining a node by migration, and evacuation;
@@ -288,7 +292,7 @@ only in a leader's memory.
 
 `gxctl vm migrate <vm> --check [--node N]` and the UI show these checks
 without moving anything. The VM:
-- runs on Cloud Hypervisor (not QEMU, not Pylon), and is `Running`, not
+- runs on an x86_64 node (§1), on Cloud Hypervisor (not QEMU, not Pylon), and is `Running`, not
   paused, with no migration in progress;
 - has every disk on a hyperstor datastore whose cluster supports the
   delegate and the dirty log (§7). It has no host-path root and no
