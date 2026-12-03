@@ -109,6 +109,7 @@ cargo run -p glidex-install -- --no-qemu --ovs-profile dpdk
 | `--pmd-cpu-mask MASK` | OVS-DPDK PMD CPU mask, in hex. `auto` clears it. |
 | `--allow-ovs-restart` | Allow restarting `ovs-vswitchd` while it has bridges (interrupts their traffic), also to turn DPDK off under the kernel profile. Not saved. |
 | `--release-hugepages` | Kernel profile only: give back the hugepages an earlier `dpdk` profile reserved, once DPDK is off. Kept by default. Not saved. |
+| `--gxctl-default-url URL` | The server a bare `gxctl auth login` offers on this host when it has no login profile and no control plane of its own (an agent): written to `/etc/glidex/gxctl.json`. Without the flag the file is left alone, so a provisioning tool can own it. Not saved. |
 | `--no-ovn` | Skip OVN. Cluster networks need it; by default it is installed with its services off until the host is in a cluster. |
 | `--tailscale-cert` | Serve the web UI with this node's Tailscale certificate, trusted by browsers at `https://<node>.<tailnet>.ts.net:5173`. Grants `glidex-ui` `TS_PERMIT_CERT_UID` in a `tailscaled` drop-in and restarts `tailscaled` once; refused, changing nothing, when another user already holds it or there is no `tailscaled`. Off unless chosen: an interactive run on a node with HTTPS certificates asks once. See [Tailscale certificates](tls.md#tailscale-certificates). |
 | `--no-tailscale-cert` | Turn it off: removes the drop-ins the installer wrote (a grant you set by hand stays) and restarts `tailscaled` if it removed its grant. |
@@ -232,6 +233,7 @@ say what it needs and leave the installing to the tool:
 | `/etc/polkit-1/rules.d/50-glidex-vm.rules` | Lets the `glidex` user start and stop its own `glidex-vm@` units. |
 | `/etc/glidex/control-plane.json.example` | Every control plane setting with its default. The installer never writes `control-plane.json` itself. |
 | `/etc/glidex/authd.json` | `glidex-authd` settings, written once and then left alone. |
+| `/etc/glidex/gxctl.json` | gxctl's default server for a bare `gxctl auth login` (`default_url`), mode 0644. Written only with `--gxctl-default-url`. |
 | `/etc/glidex/stord.json` | The volume groups `glidex-stord` may use (`allowed_vgs`). Written only with `--stord-allow-vg`; without it stord allows none. Yours to edit; kept on uninstall like your other files there. |
 | `/etc/glidex/vm-shim.json` | The hypervisor binaries VMs may run. |
 | `/etc/glidex/policies/` | Site policy files (`root:glidex`, mode 0750), empty. |
