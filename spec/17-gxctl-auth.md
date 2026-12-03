@@ -813,6 +813,17 @@ Built:
   `the_oidc_connector_is_the_only_one_or_asked_for`,
   `with_oidc_off_the_hint_names_what_the_server_offers`. The flow
   against a real IdP is task 4's check.
+- Task 3: with no `--url`, profile or `current`, `auth login` takes
+  `default_target`: `https://localhost:8841` when
+  `/run/glidex-cp/api.sock` is a socket, else `default_url` of
+  `/etc/glidex/gxctl.json` (`system_default_url`, other keys ignored),
+  else `option_env!("GXCTL_DEFAULT_URL")`; it prints the server and its
+  source and, at a terminal, asks `Server [<default>]:`. The installer's
+  `--gxctl-default-url URL` writes the file (0644, not saved for
+  re-runs; without the flag the file is left alone). Tests
+  `a_bare_login_goes_to_the_local_then_the_sites_then_the_builds_server`,
+  `the_site_file_gives_only_its_default_url`,
+  `gxctl_default_url_is_written_not_saved`.
 
 ### Sequencing note
 

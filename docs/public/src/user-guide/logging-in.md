@@ -256,6 +256,16 @@ If the server has several identity providers, `gxctl` asks which one
 give it). When a saved token has expired or been revoked, the same
 command signs you in again.
 
+With no profile yet, even `--url` can go: a bare `gxctl auth login`
+uses this node's control plane on a Glidex server, or else the default
+server your site set up. It says which one it picked and why, and at a
+terminal lets you press Enter to accept or type another address. A site
+sets its default in `/etc/glidex/gxctl.json`
+(`{"default_url": "https://glidex.example.com/api"}`, readable by
+everyone; the installer writes it with `--gxctl-default-url`), or builds
+its own `gxctl` with `GXCTL_DEFAULT_URL` set. Without either, gxctl asks
+for `--url`.
+
 To choose the profile's name or the way to prove who you are, say so:
 
 ```bash

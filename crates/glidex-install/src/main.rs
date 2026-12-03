@@ -120,6 +120,9 @@ pub(crate) const PAM_FILE: &str = "/etc/pam.d/glidex";
 pub(crate) const PAM_MARKER: &str = "Managed by glidex-install";
 /// glidex-authd's settings, written once (left alone afterwards).
 pub(crate) const AUTHD_CONFIG: &str = "/etc/glidex/authd.json";
+/// gxctl's site default server (spec/17-gxctl-auth.md A16); written only
+/// with `--gxctl-default-url`.
+pub(crate) const GXCTL_SYSTEM_CONFIG: &str = "/etc/glidex/gxctl.json";
 const AUTHD_CONFIG_DEFAULT: &str =
     "{\"service_user\":\"glidex\",\"allowed_groups\":[\"glidex-users\"]}\n";
 /// The control plane's settings with their defaults, for reference; the
@@ -911,6 +914,11 @@ struct Options {
     /// `--release-hugepages` (kernel profile): give back the hugepages an
     /// earlier dpdk profile reserved. Never saved.
     release_hugepages: bool,
+    /// `--gxctl-default-url URL`: the server a bare `gxctl auth login`
+    /// offers on this host (spec/17-gxctl-auth.md A16), written to
+    /// /etc/glidex/gxctl.json. Never saved: without it the file is left
+    /// alone, so a provisioning tool can own it.
+    gxctl_default_url: Option<String>,
     /// Install OVN (`ovn-host`, `ovn-central` unless joining as an agent, and
     /// `conntrack` for gateway metering): cluster networks need it on every
     /// node (spec/14-clustering.md §10.1). Its services stay off until the host
@@ -1040,6 +1048,7 @@ impl Default for Options {
             pmd_cpu_mask: None,
             allow_ovs_restart: false,
             release_hugepages: false,
+            gxctl_default_url: None,
             ovn: true,
             join: None,
             leave: false,
@@ -1109,6 +1118,13 @@ impl Options {
                 }
                 "--allow-ovs-restart" => o.allow_ovs_restart = true,
                 "--release-hugepages" => o.release_hugepages = true,
+                "--gxctl-default-url" => {
+                    let u = value("--gxctl-default-url")?;
+                    if !u.starts_with("https://") {
+                        bail!("--gxctl-default-url takes an https:// URL, not '{}'", u);
+                    }
+                    o.gxctl_default_url = Some(u);
+                }
                 "--ovn" => o.ovn = true,
                 "--no-ovn" => o.ovn = false,
                 "--tailscale-cert" => o.tailscale_cert = Some(true),
@@ -1288,6 +1304,8 @@ fn print_help() {
          \x20                            what turns DPDK off when going back to the kernel profile)\n\
          \x20     --release-hugepages    kernel profile: give back the hugepages an earlier dpdk\n\
          \x20                            profile reserved (kept by default)\n\
+         \x20     --gxctl-default-url URL  the server a bare `gxctl auth login` offers on this host\n\
+         \x20                            (/etc/glidex/gxctl.json; not saved for re-runs)\n\
          \x20     --no-ovn               skip OVN (cluster networks need it; default: installed,\n\
          \x20                            its services off until the host is in a cluster)\n\
          \x20     --with-pylon           install the Pylon hypervisor and pylond, release {PYLON_VERSION}\n\
@@ -4260,6 +4278,11 @@ fn policy_dir_ok(stat: Option<&str>) -> bool {
     stat.map(str::trim) == Some(&format!("750 root:{}", NETD_GROUP))
 }
 
+/// /etc/glidex/gxctl.json for a default server `url`.
+fn gxctl_system_config(url: &str) -> String {
+    format!("{}\n", serde_json::json!({ "default_url": url }))
+}
+
 /// Configuration for the services (spec/11-security.md §5.3, §13):
 /// /etc/pam.d/glidex (unless an administrator took it over), a default
 /// /etc/glidex/authd.json (once), control-plane.json.example (never
@@ -4285,6 +4308,15 @@ fn install_service_config(opts: &Options, changed: &mut Changes) -> Result<()> {
             PAM_FILE,
             PAM_MARKER
         ),
+    }
+    if let Some(u) = &opts.gxctl_default_url {
+        let text = gxctl_system_config(u);
+        if fs::read_to_string(GXCTL_SYSTEM_CONFIG).ok().as_deref() == Some(text.as_str()) {
+            println!("{} {}", "Up to date:".green(), GXCTL_SYSTEM_CONFIG);
+        } else {
+            sudo_write(GXCTL_SYSTEM_CONFIG, &text)?;
+            println!("{} {}", "Updated:".green(), GXCTL_SYSTEM_CONFIG);
+        }
     }
     if Path::new(AUTHD_CONFIG).exists() {
         println!("{} {} (not overwritten)", "Kept:".green(), AUTHD_CONFIG);
@@ -5262,6 +5294,29 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(claim_files(&exec, &vfs).modprobe, None);
+    }
+
+    /// `--gxctl-default-url` writes gxctl's site default, is never saved,
+    /// and takes only an https URL.
+    #[test]
+    fn gxctl_default_url_is_written_not_saved() {
+        let o = Options::parse(
+            None,
+            &args(&["--gxctl-default-url", "https://glidex.example.com/api"]),
+        )
+        .unwrap();
+        assert_eq!(
+            o.gxctl_default_url.as_deref(),
+            Some("https://glidex.example.com/api")
+        );
+        assert!(!o.render().contains("gxctl"), "{}", o.render());
+        assert_eq!(
+            gxctl_system_config("https://glidex.example.com/api"),
+            "{\"default_url\":\"https://glidex.example.com/api\"}\n"
+        );
+        assert!(
+            Options::parse(None, &args(&["--gxctl-default-url", "glidex.example.com"])).is_err()
+        );
     }
 
     /// `--release-hugepages` is a one-time kernel-profile action: refused

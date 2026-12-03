@@ -12,7 +12,7 @@ use glidex_api::proto::glidex::auth::v1 as login_pb;
 use hyper::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 use crate::tenancy::{err, usage};
@@ -384,6 +384,46 @@ async fn tofu_verdict(urls: &[String]) -> String {
     }
 }
 
+/// The control plane's own socket: present on a server node only.
+const LOCAL_API_SOCKET: &str = "/run/glidex-cp/api.sock";
+
+/// The site's gxctl settings, written by an installer or a packager
+/// (spec/17-gxctl-auth.md A16).
+const SYSTEM_CONFIG: &str = "/etc/glidex/gxctl.json";
+
+/// `default_url` of the system-wide file; a missing or unreadable file,
+/// or one without it, has none. Other keys are ignored.
+fn system_default_url(path: &Path) -> Option<String> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    v["default_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(String::from)
+}
+
+/// Where a bare `auth login` with no profile goes (A16), and why: this
+/// node's control plane, else the site's file, else the build's default.
+fn default_target(
+    local: bool,
+    system: Option<String>,
+    built: Option<&str>,
+) -> Option<(String, String)> {
+    if local {
+        return Some((
+            client::DEFAULT_URL.to_string(),
+            "this node's control plane".into(),
+        ));
+    }
+    if let Some(u) = system {
+        return Some((u, format!("the site's default, from {SYSTEM_CONFIG}")));
+    }
+    built
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(|u| (u.to_string(), "this build's default".into()))
+}
+
 /// `want`, or `want-2`, `want-3`, … when another profile has that name:
 /// a new target never takes over a profile that dials somewhere else.
 fn free_profile_name(cfg: Option<&config::Config>, want: &str) -> String {
@@ -445,8 +485,8 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
 
     // §6.1.1 — target and profile: a named profile, the `--url` target, or
     // the profile this run uses (`gxctl --profile P auth login`), else the
-    // live current one. With nothing to go on, ask which server, never
-    // guess.
+    // live current one. With none, the default server (A16); with no
+    // default either, ask which server.
     if name.is_none() && urls.is_empty() {
         let in_use = session.profile_name();
         match config::profile_for(&cfg, None, in_use.as_deref()) {
@@ -454,12 +494,34 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
                 name = Some(n.clone());
                 urls = p.url.clone();
             }
-            None => {
-                return usage(&format!(
-                    "which server? give --url https://host:8841 or --profile P; the file knows: {}",
-                    known()
-                ));
-            }
+            None => match default_target(
+                client::is_socket(Path::new(LOCAL_API_SOCKET)),
+                system_default_url(Path::new(SYSTEM_CONFIG)),
+                option_env!("GXCTL_DEFAULT_URL"),
+            ) {
+                // A16: no profile yet, so the local control plane or the
+                // site's default server, said out loud and confirmable.
+                Some((u, from)) => {
+                    println!("No login profile yet; the default server is {u} ({from}).");
+                    let u = if non_interactive {
+                        u
+                    } else {
+                        let typed = prompt(&format!("Server [{u}]: "));
+                        match typed.trim() {
+                            "" => u,
+                            t if t.contains("://") => t.to_string(),
+                            t => format!("https://{t}"),
+                        }
+                    };
+                    urls = vec![u];
+                }
+                None => {
+                    return usage(&format!(
+                        "which server? give --url https://<server> or --profile P; the file knows: {}",
+                        known()
+                    ));
+                }
+            },
         }
     }
     let pair: Option<(&String, &config::Profile)> = if let Some(n) = &name {
@@ -1628,6 +1690,42 @@ mod tests {
         );
         let bare = json!({ "methods": { "oidc": false } });
         assert_eq!(methods_offered(&bare), "--token (piped or prompted)");
+    }
+
+    #[test]
+    fn a_bare_login_goes_to_the_local_then_the_sites_then_the_builds_server() {
+        let site = Some("https://glidex.example.com/api".to_string());
+        let built = Some("https://built.example.com/api");
+        let (u, from) = default_target(true, site.clone(), built).unwrap();
+        assert_eq!(u, "https://localhost:8841");
+        assert!(from.contains("this node"), "{from}");
+        let (u, from) = default_target(false, site, built).unwrap();
+        assert_eq!(u, "https://glidex.example.com/api");
+        assert!(from.contains("/etc/glidex/gxctl.json"), "{from}");
+        let (u, _) = default_target(false, None, built).unwrap();
+        assert_eq!(u, "https://built.example.com/api");
+        assert_eq!(default_target(false, None, Some(" ")), None);
+        assert_eq!(default_target(false, None, None), None);
+    }
+
+    #[test]
+    fn the_site_file_gives_only_its_default_url() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("gxctl.json");
+        assert_eq!(system_default_url(&f), None);
+        std::fs::write(
+            &f,
+            "{\"default_url\":\"https://glidex.example.com/api\",\"later\":1}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            system_default_url(&f).as_deref(),
+            Some("https://glidex.example.com/api")
+        );
+        std::fs::write(&f, "{\"default_url\":\"\"}").unwrap();
+        assert_eq!(system_default_url(&f), None);
+        std::fs::write(&f, "not json").unwrap();
+        assert_eq!(system_default_url(&f), None);
     }
 
     #[test]
