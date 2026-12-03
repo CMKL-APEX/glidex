@@ -802,6 +802,17 @@ Built:
   (`admin.rs`). `--save` is no longer needed. Tests
   `new_profiles_are_named_for_their_host`,
   `a_new_target_never_takes_another_profiles_name`.
+- Task 2: with no credential flag and no saved credential, `auth login`
+  runs the OIDC device login when server-info's `methods.oidc` is true,
+  else refuses naming `methods_offered`; `pick_oidc_connector` reads
+  `POST /auth/discover` and `choose_connector` takes the only one, asks
+  at a terminal, or refuses naming `--connector`, for `--oidc` too; a
+  reused credential that `whoami` refuses as `unauthenticated`
+  (`access::who_am_i_checked`) is replaced by an OIDC login at a
+  terminal (`admin.rs`). Tests
+  `the_oidc_connector_is_the_only_one_or_asked_for`,
+  `with_oidc_off_the_hint_names_what_the_server_offers`. The flow
+  against a real IdP is task 4's check.
 
 ### Sequencing note
 

@@ -54,12 +54,19 @@ fn entity(e: Option<&glidex_api::proto::glidex::api::v1::EntityRef>) -> String {
 
 /// `GET /auth/whoami`, as `glidex.system.v1.SystemService.WhoAmI`.
 pub(crate) async fn who_am_i(client: &ApiClient) -> Result<WhoAmIResponse, String> {
+    who_am_i_checked(client).await.map_err(|(_, e)| e)
+}
+
+/// [`who_am_i`], saying whether the server refused the credential
+/// (`unauthenticated`: expired, revoked) rather than failing otherwise.
+pub(crate) async fn who_am_i_checked(client: &ApiClient) -> Result<WhoAmIResponse, (bool, String)> {
     rpc(client, |t| SystemServiceClient::new(t.clone(), t.config()))
-        .await?
+        .await
+        .map_err(|e| (false, e))?
         .who_am_i(WhoAmIRequest::default())
         .await
         .map(|r| r.into_owned())
-        .map_err(rpc_err)
+        .map_err(|e| (e.code == ErrorCode::Unauthenticated, rpc_err(e)))
 }
 
 /// The signed-in user's display name, when the caller is a user.
