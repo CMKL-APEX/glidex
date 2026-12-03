@@ -398,6 +398,38 @@ pub struct ProfileCtx {
 pub struct Binding {
     pub profile: String,
     pub cluster_id: Option<String>,
+    /// TLS ends at a proxy in front of the cluster (17-gxctl-auth.md
+    /// §5.5): the fingerprint cross-check is not this profile's.
+    pub proxied: bool,
+}
+
+/// Is the certificate we connected to the cluster's own (17-gxctl-auth.md
+/// §5.2), or a proxy's in front of it (§5.5)? `claimed` is server-info's
+/// `fingerprint`, `seen` the certificate the connection accepted. A
+/// mismatch is a proxy only when the system store or a CA vouched for
+/// the certificate with its name checked, which a profile with no pins
+/// and no bypass means; behind a pin or `insecure` it stays an error.
+pub fn proxy_verdict(
+    claimed: Option<&str>,
+    seen: Option<&str>,
+    tls: &crate::config::Tls,
+    describe: &str,
+) -> Result<bool, String> {
+    let (Some(claimed), Some(seen)) = (claimed, seen) else {
+        // An older server, or no TLS: nothing to compare.
+        return Ok(false);
+    };
+    let same = glidex_tls::Trust::normalize_pin(claimed)
+        .is_some_and(|c| glidex_tls::Trust::normalize_pin(seen).is_some_and(|s| c == s));
+    if same {
+        return Ok(false);
+    }
+    if tls.pins.is_empty() && !tls.insecure && tls.verify_host {
+        return Ok(true);
+    }
+    Err(format!(
+        "the TLS in front of {describe} does not match its own claim: the certificate we connected to has SHA-256 {seen}, the server reports {claimed} — something is terminating TLS before the control plane, and this profile trusts by pin, so that is not a proxy it may accept"
+    ))
 }
 
 pub struct Response {
@@ -912,13 +944,18 @@ impl ApiClient {
             .unwrap()
             .as_ref()
             .and_then(|t| t.accepted_fingerprint());
-        if let (Some(claimed), Some(seen)) = (v["fingerprint"].as_str(), seen.as_deref()) {
+        // A proxied profile (§5.5) never sees the cluster's own
+        // certificate; a direct one must.
+        if !b.proxied
+            && let (Some(claimed), Some(seen)) = (v["fingerprint"].as_str(), seen.as_deref())
+        {
             let same = glidex_tls::Trust::normalize_pin(claimed)
                 .is_some_and(|c| glidex_tls::Trust::normalize_pin(seen).is_some_and(|s| c == s));
             if !same {
                 return Err(format!(
-                    "the TLS in front of {} does not match its own claim: the certificate we connected to has SHA-256 {seen}, the server reports {claimed} — something is terminating TLS before the control plane",
-                    self.describe()
+                    "the TLS in front of {} does not match its own claim: the certificate we connected to has SHA-256 {seen}, the server reports {claimed} — something is terminating TLS before the control plane.\n  if that is your own proxy (a tunnel to the web UI): gxctl auth login --profile {}",
+                    self.describe(),
+                    b.profile
                 ));
             }
         }
@@ -1116,6 +1153,36 @@ impl ApiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ca_vouched_certificate_that_is_not_the_clusters_is_a_proxy() {
+        let cluster = format!("sha256/{}", "ab".repeat(32));
+        let proxy = format!("sha256/{}", "cd".repeat(32));
+        let direct = crate::config::Tls::default();
+        // The cluster's own certificate: no proxy.
+        assert_eq!(
+            proxy_verdict(Some(&cluster), Some(&cluster), &direct, "x"),
+            Ok(false)
+        );
+        // An older server, or nothing seen: nothing to compare.
+        assert_eq!(proxy_verdict(None, Some(&proxy), &direct, "x"), Ok(false));
+        // Another certificate the system store accepted: a proxy (§5.5).
+        assert_eq!(
+            proxy_verdict(Some(&cluster), Some(&proxy), &direct, "x"),
+            Ok(true)
+        );
+        // Behind a pin or the bypass, a mismatch stays an error (§5.2).
+        let pinned = crate::config::Tls {
+            pins: vec![proxy.clone()],
+            ..Default::default()
+        };
+        assert!(proxy_verdict(Some(&cluster), Some(&proxy), &pinned, "x").is_err());
+        let insecure = crate::config::Tls {
+            insecure: true,
+            ..Default::default()
+        };
+        assert!(proxy_verdict(Some(&cluster), Some(&proxy), &insecure, "x").is_err());
+    }
 
     #[test]
     fn socket_selection_order() {
@@ -1453,6 +1520,7 @@ mod tests {
                 Some(Binding {
                     profile: "t".into(),
                     cluster_id: bound.map(|b| b.to_string()),
+                    proxied: false,
                 }),
             )
             .unwrap()
@@ -1483,11 +1551,27 @@ mod tests {
             Some(Binding {
                 profile: "t".into(),
                 cluster_id: None,
+                proxied: false,
             }),
         )
         .unwrap();
         let e = c.preflight().await.unwrap_err();
         assert!(e.contains("terminating TLS"), "{e}");
+        // A profile that login found behind a proxy (§5.5) never sees
+        // the cluster's certificate: the comparison is not its own.
+        let c = ApiClient::tcp_multi(
+            &[format!("https://127.0.0.1:{liar}")],
+            None,
+            Some(&tls),
+            None,
+            Some(Binding {
+                profile: "t".into(),
+                cluster_id: None,
+                proxied: true,
+            }),
+        )
+        .unwrap();
+        assert!(c.preflight().await.is_ok());
         let honest = canned_tls_server(
             &ss.cert,
             &ss.key,
@@ -1503,6 +1587,7 @@ mod tests {
             Some(Binding {
                 profile: "t".into(),
                 cluster_id: None,
+                proxied: false,
             }),
         )
         .unwrap();

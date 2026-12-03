@@ -543,6 +543,33 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
             "Note:".dimmed()
         );
     }
+
+    // §5.5 (A10): TLS ending at a proxy in front of the cluster (a tunnel
+    // to the web UI) is inferred here, before any credential is on the
+    // connection: a certificate the system store or a CA vouched for that
+    // is not the cluster's own. Behind a pin it stays the §5.2 error.
+    tls.proxied = match client::proxy_verdict(
+        info["fingerprint"].as_str(),
+        cl.accepted_fingerprint().as_deref(),
+        &tls,
+        &cl.describe(),
+    ) {
+        Ok(p) => p,
+        Err(e) => return err(e),
+    };
+    if tls.proxied {
+        if urls.len() > 1 {
+            return err(
+                "TLS ends at a proxy in front of the cluster, and a proxied profile takes one url: the proxy's; reach the nodes directly with a second profile",
+            );
+        }
+        println!(
+            "{} TLS ends at a proxy in front of the cluster, not at the control plane (its certificate is {}, the cluster's {}): whoever runs the proxy sees your token in each request",
+            "Note:".yellow(),
+            cl.accepted_fingerprint().unwrap_or_default(),
+            info["fingerprint"].as_str().unwrap_or("?")
+        );
+    }
     if has_flag(args, "--oidc") && info["methods"]["oidc"] == json!(false) {
         return err(
             "this control plane has OIDC logins off: set auth.oidc in control-plane.json, or log in with --pam-user / a piped --token",
@@ -713,7 +740,9 @@ async fn auth_login(session: &ApiClient, args: &[&str]) {
         Ok(w) => w,
         Err(e) => return err(format!("the credential was not accepted: {e}")),
     };
-    if let (Some(claim), Some(seen)) = (info["fingerprint"].as_str(), cl.accepted_fingerprint()) {
+    if !tls.proxied
+        && let (Some(claim), Some(seen)) = (info["fingerprint"].as_str(), cl.accepted_fingerprint())
+    {
         let agrees = glidex_tls::Trust::normalize_pin(claim)
             .is_some_and(|c| glidex_tls::Trust::normalize_pin(&seen).is_some_and(|s| s == c));
         if !agrees {
