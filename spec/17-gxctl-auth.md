@@ -760,7 +760,7 @@ Built:
 - Task 4: the user guide's "Through the web UI's public name"
   (`user-guide/logging-in.md`).
 
-### G7 — a one-line login (A12–A15)
+### G7 — a one-line login (A12–A16)
 
 Asked by the person steering (2026-12-03): `gxctl auth login --url
 https://<server>` alone should log in, with OIDC and the server's
@@ -833,6 +833,21 @@ Built:
   `a_login_that_names_no_connector_takes_any_oidc_kind`. Found by a bare
   `auth login` on a server node of the test cluster, whose only identity
   provider is a `google` connector.
+- Task 4, real check, **pass** (2026-12-03, build 73be5dd7, the
+  four-node test cluster; the site default and the built-in default
+  both its public name). Each login started from an empty config and
+  was approved through the device page by the person steering:
+  - On a server node, `gxctl auth login --url https://<public
+    name>/api` and nothing else. gxctl found the proxy in front of the
+    cluster (G6), ran the OIDC device login through the one `google`
+    connector, saved the profile `glidex` (`tls.proxied`) and made it
+    current; `auth whoami` answered through it.
+  - On an agent node (no local control plane), a bare `gxctl auth
+    login`. It printed the default server and its source,
+    `/etc/glidex/gxctl.json`, and, with no terminal, took it without
+    asking; then the same device login, profile and `whoami`.
+  - Both tokens were revoked afterwards. G6 task 5's login is covered by
+    the first; its "a few commands with the profile" was not run.
 
 ### Sequencing note
 
