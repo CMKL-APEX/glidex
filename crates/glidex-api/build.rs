@@ -186,9 +186,13 @@ fn operations(pool: &DescriptorPool, errors: &mut Vec<String>) -> String {
                 }
             };
             let streaming = m.is_client_streaming() || m.is_server_streaming();
+            let wait_field = match m.input().get_field_by_name("wait_secs") {
+                Some(f) => format!("Some({})", f.number()),
+                None => "None".to_string(),
+            };
             writeln!(
                 src,
-                "    Rpc {{ procedure: \"/{}/{}\", service: {:?}, method: {:?}, action: {:?}, kind: {kind}, rest: {rest}, streaming: {streaming} }},",
+                "    Rpc {{ procedure: \"/{}/{}\", service: {:?}, method: {:?}, action: {:?}, kind: {kind}, rest: {rest}, streaming: {streaming}, wait_field: {wait_field} }},",
                 s.full_name(),
                 m.name(),
                 s.full_name(),
