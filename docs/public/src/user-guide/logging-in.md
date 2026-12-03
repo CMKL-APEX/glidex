@@ -281,12 +281,14 @@ your account is disabled, or at `gxctl auth logout`.
 - For a cluster, repeat `--url` with several server nodes; `gxctl` tries
   them in turn.
 - Without `--profile`, `--url` refreshes the profile that already points
-  at that host; for a new host add `--save` to name the profile after it:
-  a host name's first label (`host.example.org` gives `host`),
-  or a whole IP address with dashes (`192.0.2.10` gives `192-0-2-10`).
+  at that host. A new host gets a profile named after it, which becomes
+  the current one: a host name's first label (`host.example.org` gives
+  `host`), or a whole IP address with dashes (`192.0.2.10` gives
+  `192-0-2-10`). If another profile already has that name, a number is
+  added (`host-2`).
 
-The first profile you create becomes the current one; `--use` makes a
-later one current. Run the same `auth login --profile lab` again when its
+The first profile you create becomes the current one, as does one made
+from a new `--url`; `--use` makes any other one current. Run the same `auth login --profile lab` again when its
 token expires.
 
 ### Certificates and fingerprint pinning
