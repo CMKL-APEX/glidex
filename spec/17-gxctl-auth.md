@@ -179,7 +179,7 @@ profile's own `url` entries.
 Every new connection to a TCP endpoint runs, before any other call:
 
 `GET /auth/server-info` (§7.1, unauthenticated) →
-`{cluster_id, cluster_name, node_id, version, fingerprint, methods:{pam, oidc, disabled}}`
+`{cluster_id, cluster_name, node_id, version, commit, fingerprint, methods:{pam, oidc, disabled}}`
 — the `methods` map is what `GET /auth/methods` returns today
 (access.rs:33-39), extended with the binding fields.
 
@@ -416,10 +416,13 @@ Small, all consistent with 11-security.md; §9 records the needed edits.
 
 Same public allowlist as `/auth/methods` (`api/mod.rs:246`,
 `gate.rs:29`). Returns
-`{cluster_id, cluster_name, node_id, version, fingerprint, methods:{pam, oidc, disabled}}`.
+`{cluster_id, cluster_name, node_id, version, commit, fingerprint, methods:{pam, oidc, disabled}}`.
 `fingerprint` is `glidex_tls::fingerprint()` over the serving
 certificate — public information (the server logs it at start; a
-certificate's fingerprint is not a secret). `cluster_id`/`node_id` come
+certificate's fingerprint is not a secret). `commit` is the short git
+commit the server was built from (its build script records it; a
+`GLIDEX_COMMIT` in the build's environment wins), left out when the
+build had none. `cluster_id`/`node_id` come
 from `<state dir>/cluster/identity.json` (14-clustering.md:1565); a
 standalone host reports its single-node cluster id, and leaves the
 field out before clustering state exists. The body is the proto JSON of

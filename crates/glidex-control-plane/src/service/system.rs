@@ -50,6 +50,7 @@ pub fn server_info(app: &App) -> GetServerInfoResponse {
         node_id: identity.as_ref().map(|i| i.node_id.clone()),
         cluster_name: name,
         version: env!("CARGO_PKG_VERSION").into(),
+        commit: option_env!("GLIDEX_COMMIT").map(Into::into),
         fingerprint,
         token_audience: crate::api::op::cluster_id(app),
         methods: LoginMethods {

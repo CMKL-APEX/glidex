@@ -845,6 +845,10 @@ fn help_text() -> String {
     );
     line!("  {}    - Delete a disk", "disk rm <name|id>".cyan());
     line!("  {}            - Check API server health", "health".cyan());
+    line!(
+        "  {}           - This gxctl's version and commit, and the server's",
+        "version".cyan()
+    );
     line!();
     line!("{}", "Access control:".bold());
     line!(
@@ -1206,6 +1210,7 @@ const COMMANDS: &[&str] = &[
     "uplink-rm",
     "ovs",
     "health",
+    "version",
     "image",
     "images",
     "disk",
@@ -1754,6 +1759,8 @@ async fn handle_words(words: &[String], client: &CliClient) -> bool {
 
         "datastore" | "datastores" => storage::datastore(client, &parts[1..]).await,
 
+        "version" => version(client).await,
+
         "health" => match client.health_check().await {
             Ok(()) => println!("{} API server is healthy", "OK:".green()),
             Err(e) => err(e),
@@ -1771,6 +1778,37 @@ async fn handle_words(words: &[String], client: &CliClient) -> bool {
 /// Commands that never use the local session: on a cluster agent, which
 /// has no API of its own, they run anyway; `auth login` is how one gets a
 /// server to talk to.
+/// This gxctl's version, and the git commit it was built from when the
+/// build knew it (build.rs).
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const COMMIT: Option<&str> = option_env!("GLIDEX_COMMIT");
+
+/// `0.0.10 (b3f84743)`, or the version alone without a commit.
+fn build_name(version: &str, commit: Option<&str>) -> String {
+    match commit {
+        Some(c) => format!("{version} ({c})"),
+        None => version.to_string(),
+    }
+}
+
+/// `version`: this gxctl's build, then the build of the server it talks
+/// to (server-info; one older than its `commit` field shows the version
+/// alone).
+async fn version(client: &CliClient) {
+    println!("gxctl  {}", build_name(VERSION, COMMIT));
+    match client.server_info().await {
+        Ok(v) => println!(
+            "server {} at {}",
+            build_name(
+                v["version"].as_str().unwrap_or("unknown"),
+                v["commit"].as_str()
+            ),
+            client.describe()
+        ),
+        Err(e) => err(e),
+    }
+}
+
 fn needs_no_session(words: &[String]) -> bool {
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
     matches!(
@@ -1786,6 +1824,11 @@ async fn main() {
     let words: Vec<&str> = cli.command.iter().map(String::as_str).collect();
     if let Some(help) = help_request(&words) {
         print!("{help}");
+        return;
+    }
+    // Nor does this build's own version.
+    if let ["--version" | "-V"] = words.as_slice() {
+        println!("gxctl {}", build_name(VERSION, COMMIT));
         return;
     }
     let client = match build_client(&cli) {
@@ -1922,6 +1965,14 @@ mod tests {
         assert!(run("network-rm").await, "a usage line");
         assert!(run("watch nothing").await, "an error");
         assert!(!run("help").await, "help");
+        assert!(run("version").await, "a server that cannot be reached");
+    }
+
+    #[test]
+    fn a_build_is_named_by_its_version_and_commit() {
+        assert_eq!(build_name("0.1.0", Some("b3f84743")), "0.1.0 (b3f84743)");
+        // An older server, or a build outside git: the version alone.
+        assert_eq!(build_name("0.1.0", None), "0.1.0");
     }
 
     #[test]

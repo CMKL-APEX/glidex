@@ -156,6 +156,7 @@ name (ids when `/projects` isn't readable).
 | `network accept <project> <net>` | `POST /projects/{p}/network-shares/{net}/accept` |
 | `network leave <project> <net>` | `DELETE /projects/{p}/network-shares/{net}` |
 | `health` | `GET /health` |
+| `version` | `gxctl <version> (<commit>)`, then `GET /auth/server-info`: `server <version> (<commit>) at <target>`; the commit is left out where the build did not record it. `gxctl --version` / `-V` prints the first line only, without a server |
 | `help` / `?` | Command list |
 | `exit` | Leave the REPL |
 
