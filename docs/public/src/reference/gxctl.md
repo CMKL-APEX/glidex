@@ -80,6 +80,7 @@ See [Logging in](../user-guide/logging-in.md).
 | `whoami` | Who you are: login method, teams, roles, default project |
 | `ui` | Print the web UI's address |
 | `health` | Check that the API answers |
+| `version` | This gxctl's version and the git commit it was built from, then the server's (an older server shows its version alone). `gxctl --version` (or `-V`) prints only gxctl's, without contacting a server |
 
 ## VMs
 

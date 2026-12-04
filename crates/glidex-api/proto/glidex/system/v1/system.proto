@@ -43,6 +43,9 @@ message GetServerInfoResponse {
   // id, or a standalone host's own (`standalone-…`). What a directory
   // login asks tokens for (`resource=urn:glidex:cluster:<this>`).
   string token_audience = 7 [json_name = "token_audience"];
+  // The git commit the server was built from (short); absent when the
+  // build did not know it.
+  optional string commit = 8;
 }
 
 // Which login methods are on. `optional` so `false` is still sent.
