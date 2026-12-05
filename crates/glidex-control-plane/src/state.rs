@@ -4911,7 +4911,29 @@ impl VmManager {
                 Ok(())
             })?
         };
+        // Its kernel records that never got ready go with it: a pull's
+        // kernel is part of its operation (spec/34-operations.md O11), so
+        // a cancel leaves no failed kernel behind. A ready kernel stays.
+        let mut kernels = Vec::new();
+        if !img.is_kernel() {
+            for k in self.images.list_images() {
+                let from_it = matches!(
+                    &k.source,
+                    images::ImageSource::Extracted { image_id, disk_id: None, .. } if *image_id == img.id
+                );
+                if from_it
+                    && k.status != images::ImageStatus::Ready
+                    && k.deletion_requested_at.is_none()
+                    && self.images.request_image_delete(&k.id).is_ok()
+                {
+                    kernels.push(k.id);
+                }
+            }
+        }
         self.reconcile_now(Key::Image(img.id.clone())).await?;
+        for k in kernels {
+            self.reconcile_now(Key::Image(k)).await?;
+        }
         Ok(self
             .images
             .get_image(&img.id)
