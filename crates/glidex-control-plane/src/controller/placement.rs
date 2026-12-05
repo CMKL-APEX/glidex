@@ -71,14 +71,18 @@ impl VmManager {
                     );
                     let commit = Commit {
                         put_vm: Some(&vm),
+                        vm_read: vms.get(&vm.id),
                         put_disks: disks.iter().collect(),
                         events: vec![(event_key("vm", &vm.id), ev)],
                         reserve_ips: self.cluster_nics(&vm),
                         ..Default::default()
                     };
-                    if let Err(e) = self.store.commit(commit) {
-                        tracing::warn!(vm = %vm.name, "recording a placement: {}", e);
-                        continue;
+                    match self.store.commit_vm(commit) {
+                        Ok(written) => vm = written.unwrap_or(vm),
+                        Err(e) => {
+                            tracing::warn!(vm = %vm.name, "recording a placement: {}", e);
+                            continue;
+                        }
                     }
                     for d in &disks {
                         self.images.cache_disk(d);
@@ -104,14 +108,12 @@ impl VmManager {
                         msg,
                     );
                     vm.resource_version += 1;
-                    if self
-                        .store
-                        .commit(Commit {
-                            put_vm: Some(&vm),
-                            ..Default::default()
-                        })
-                        .is_ok()
-                    {
+                    if let Ok(written) = self.store.commit_vm(Commit {
+                        put_vm: Some(&vm),
+                        vm_read: vms.get(&vm.id),
+                        ..Default::default()
+                    }) {
+                        let vm = written.unwrap_or(vm);
                         vms.insert(vm.id.clone(), vm);
                         self.notify_changed();
                     }
