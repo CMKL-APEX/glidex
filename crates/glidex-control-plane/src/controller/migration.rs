@@ -673,13 +673,17 @@ impl VmManager {
         vm.status.operation = m.operation.clone();
         vm.status.migration = Some(m);
         vm.resource_version += 1;
-        self.store.commit(crate::store::Commit {
-            put_vm: Some(&vm),
-            events: vec![(crate::store::event_key("vm", &vm.id), ev)],
-            begin_operation: op.as_ref(),
-            origin: op.as_ref().map(|_| crate::store::Origin::Api),
-            ..Default::default()
-        })?;
+        let vm = self
+            .store
+            .commit_vm(crate::store::Commit {
+                put_vm: Some(&vm),
+                vm_read: vms.get(&vm.id),
+                events: vec![(crate::store::event_key("vm", &vm.id), ev)],
+                begin_operation: op.as_ref(),
+                origin: op.as_ref().map(|_| crate::store::Origin::Api),
+                ..Default::default()
+            })?
+            .unwrap_or(vm);
         vms.insert(vm.id.clone(), vm.clone());
         self.notify_changed();
         self.queue.add(Key::Vm(vm.id.clone()));
@@ -1091,12 +1095,16 @@ impl VmManager {
                 m.target
             ),
         );
-        self.store.commit(crate::store::Commit {
-            put_vm: Some(&vm),
-            put_disks: disks.iter().collect(),
-            events: vec![(crate::store::event_key("vm", &vm.id), ev)],
-            ..Default::default()
-        })?;
+        let vm = self
+            .store
+            .commit_vm(crate::store::Commit {
+                put_vm: Some(&vm),
+                vm_read: vms.get(&vm.id),
+                put_disks: disks.iter().collect(),
+                events: vec![(crate::store::event_key("vm", &vm.id), ev)],
+                ..Default::default()
+            })?
+            .unwrap_or(vm);
         for d in &disks {
             self.images.cache_disk(d);
         }
