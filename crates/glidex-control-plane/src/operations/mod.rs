@@ -19,10 +19,12 @@
 //! The kinds: `migrate` (OP2, [`migrate`]), which follows a live
 //! migration's record on the VM (D19); `move-disk` (OP3, [`move_disk`]),
 //! which follows a disk's `moving` (D24); `import-image` (OP3,
-//! [`import_image`]), which follows a pulled image's `status` (D29); and
-//! `sleep`, which only steps and waits, when the `test-kinds` feature is on
-//! (D16), for tests.
+//! [`import_image`]), which follows a pulled image's `status` (D29);
+//! `detach` (OP4, [`detach`]), which follows a node's departure plan (D36);
+//! and `sleep`, which only steps and waits, when the `test-kinds` feature
+//! is on (D16), for tests.
 
+pub mod detach;
 pub mod import_image;
 pub mod migrate;
 pub mod move_disk;
@@ -58,6 +60,13 @@ pub const MOVE_OPERATION_FEATURE_LEVEL: u32 = 5;
 /// operation (spec/34-operations.md D30): the leader writes the image, and
 /// a leader of a lower level would drop the image's `operation`.
 pub const IMPORT_OPERATION_FEATURE_LEVEL: u32 = 5;
+
+/// The feature level every server needs before OP4's kinds (`detach`,
+/// `rotate-ca`, `evacuate`) are written (spec/34-operations.md D32): a
+/// server of a lower level can't decode a row of a kind it doesn't know, so
+/// as leader its runner wouldn't step it, and its `ListOperations` would
+/// leave it out.
+pub const OP4_OPERATIONS_FEATURE_LEVEL: u32 = 6;
 
 /// Finished operations are kept a week, then pruned by the leader (D2).
 pub const KEEP: Duration = Duration::from_secs(7 * 86_400);
@@ -115,6 +124,21 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kernel: Option<String>,
     },
+    /// A detach of node `node` (an id) with its resources, by departure plan
+    /// `plan` (spec/14-clustering.md §5.8.2): `POST /nodes/{id}/detach`'s,
+    /// the plan's id standing for its request (§0 #10). With what its
+    /// bundle held when it started, which the start answered and the end's
+    /// message says. Its step follows the plan (D36).
+    Detach {
+        node: String,
+        plan: String,
+        #[serde(default)]
+        vms: u32,
+        #[serde(default)]
+        disks: u32,
+        #[serde(default)]
+        images: u32,
+    },
     /// Test only (D16): `steps` steps, `ms` apart. The first `fail` tries
     /// fail (retried with backoff, D4).
     #[cfg(feature = "test-kinds")]
@@ -151,6 +175,12 @@ pub fn image_target(id: &str) -> String {
     format!("image:{id}")
 }
 
+/// The target of an operation on node `id` (`node:<id>`, the target of the
+/// node's own membership requests' audit lines).
+pub fn node_target(id: &str) -> String {
+    format!("node:{id}")
+}
+
 impl Work {
     /// The kind's name, as the API shows it.
     pub fn kind(&self) -> &'static str {
@@ -159,6 +189,7 @@ impl Work {
             Work::Migrate { .. } => "migrate",
             Work::MoveDisk { .. } => "move-disk",
             Work::ImportImage { .. } => "import-image",
+            Work::Detach { .. } => "detach",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "sleep",
         }
@@ -175,6 +206,8 @@ impl Work {
             Work::MoveDisk { .. } => "bytes",
             // The bytes received, against the download's size (D29).
             Work::ImportImage { .. } => "bytes",
+            // A plan has no measure of progress: frozen, then its end.
+            Work::Detach { .. } => "",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "steps",
         }
@@ -186,6 +219,7 @@ impl Work {
             Work::Migrate { .. } => "migration",
             Work::MoveDisk { .. } => "disk-move",
             Work::ImportImage { .. } => "image-import",
+            Work::Detach { .. } => "departure",
             _ => self.kind(),
         }
     }
@@ -199,6 +233,7 @@ impl Work {
             Work::Migrate { .. } => "migrateVm",
             Work::MoveDisk { .. } => "moveDisk",
             Work::ImportImage { .. } => "pullImage",
+            Work::Detach { .. } => "detachNode",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "snapshotCluster",
         }
@@ -242,13 +277,23 @@ impl Work {
                 es.image(image);
                 ("readImage", Ent::Image(image.clone()), es)
             }
+            // A node's: reading it is `readNode` on its host (D36).
+            Work::Detach { node, .. } => {
+                let mut es = EntitySet::new();
+                es.host(node);
+                ("readNode", Ent::host_of(node), es)
+            }
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => ("readCluster", Ent::Cluster, EntitySet::new()),
         }
     }
 
-    /// Where the start action is checked: the target's entity.
+    /// Where the start action is checked: the target's entity, except for a
+    /// detach, whose action (`detachNode`) is the cluster's, as its route's.
     pub fn target_entity(&self, scope: &Scope) -> (Ent, EntitySet) {
+        if let Work::Detach { .. } = self {
+            return (Ent::Cluster, EntitySet::new());
+        }
         let (_, e, es) = self.read_on(scope);
         (e, es)
     }
@@ -257,13 +302,15 @@ impl Work {
     /// migration has none of its own: its record's time limits end it
     /// (O7). Nor has a move: the mover's copy ends it, and its mover fails
     /// a move that waits for its image (`MovePending`) more than an hour
-    /// (O10). Nor has a pull: the download's own tries end it.
+    /// (O10). Nor has a pull: the download's own tries end it. Nor has a
+    /// detach: its plan's deadline (`detach_freeze_secs`) ends it (D36).
     pub fn default_deadline(&self) -> Option<Duration> {
         match *self {
             Work::None
             | Work::Migrate { .. }
             | Work::MoveDisk { .. }
-            | Work::ImportImage { .. } => None,
+            | Work::ImportImage { .. }
+            | Work::Detach { .. } => None,
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => Some(Duration::from_secs(600)),
         }
@@ -272,12 +319,14 @@ impl Work {
     /// How it takes a cancel (D5): a migration's and a disk move's are asked
     /// once of the work they follow (D21, D26). A pull's cancel is its
     /// image's delete, which the cancel's request makes itself (D29); the
-    /// runner follows the image to its end.
+    /// runner follows the image to its end. A detach's is its plan's abort,
+    /// refused past the commit (D36).
     pub fn on_cancel(&self) -> OnCancel {
         match *self {
-            Work::Migrate { .. } | Work::MoveDisk { .. } | Work::ImportImage { .. } => {
-                OnCancel::Follow
-            }
+            Work::Migrate { .. }
+            | Work::MoveDisk { .. }
+            | Work::ImportImage { .. }
+            | Work::Detach { .. } => OnCancel::Follow,
             _ => OnCancel::Undo,
         }
     }
@@ -306,6 +355,8 @@ impl glidex_ops::Work for Work {
             (Work::MoveDisk { disk: a, .. }, Work::MoveDisk { disk: b, .. }) => a == b,
             // One pull runs per image (D6).
             (Work::ImportImage { image: a, .. }, Work::ImportImage { image: b, .. }) => a == b,
+            // One detach runs per node (D36).
+            (Work::Detach { node: a, .. }, Work::Detach { node: b, .. }) => a == b,
             _ => self == other,
         }
     }
@@ -411,6 +462,22 @@ impl Operations {
         kernel: Option<&str>,
     ) -> Result<(Option<crate::images::Image>, Option<crate::images::Image>), Error> {
         Ok(crate::store::stored_images(&self.db, id, kernel)?)
+    }
+
+    /// Departure plan `id` as the store has it now (`None`: gone), read
+    /// after the operation's record: what a `detach` step follows (D36).
+    pub fn plan(&self, id: &str) -> Option<crate::cluster::departure::Plan> {
+        crate::cluster::departure::read_plan(&self.db, id)
+    }
+
+    /// Whether node `id` is a server, for a detach's end (a CA rotation
+    /// follows a server's departure).
+    pub fn node_is_server(&self, id: &str) -> bool {
+        crate::node::NodeStore::new(self.db.clone())
+            .get(id)
+            .ok()
+            .flatten()
+            .is_some_and(|n| crate::cluster::departure::is_server(&n))
     }
 
     /// The member this runner runs on (a node id), which a pull's step
@@ -520,3 +587,6 @@ mod move_disk_hyperstor_tests;
 
 #[cfg(test)]
 mod import_image_tests;
+
+#[cfg(test)]
+mod detach_tests;

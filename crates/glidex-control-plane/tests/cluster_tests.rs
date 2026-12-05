@@ -6847,6 +6847,9 @@ async fn a_node_detaches_with_its_vms_and_the_cluster_lets_go() {
     .await
     .unwrap();
     server.manager.initialize().await.unwrap();
+    // The leader's runner follows each detach's operation
+    // (spec/34-operations.md D36).
+    server.manager.start_controllers();
     let agent = new_cp();
     let token = manage::join_token(&cluster(&server), NodeRole::Agent, 600, false, "test")
         .await
@@ -6909,9 +6912,44 @@ async fn a_node_detaches_with_its_vms_and_the_cluster_lets_go() {
         "NODE_PHASE_ACTIVE"
     );
 
+    // Below feature level 6 (a server of the release before), a detach
+    // runs as before, without an operation (spec/34-operations.md D32).
+    set_feature_level(&server, 5).await;
+    let (s, p) = call(
+        &server,
+        "POST",
+        "/nodes/agent1/detach",
+        Some(json!({ "timeout_secs": 600 })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert!(p["operation"].is_null(), "{p}");
+    let (s, a) = call(
+        &server,
+        "POST",
+        "/nodes/agent1/detach",
+        Some(json!({ "abort": true })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{a}");
+    assert!(a["operation"].is_null(), "{a}");
+    assert!(
+        server.manager.operations().list().unwrap().is_empty(),
+        "no operation below level 6"
+    );
+    set_feature_level(&server, glidex_control_plane::node::FEATURE_LEVEL).await;
+    wait_for("OP4's operations on", || async {
+        server.manager.op4_operations_supported()
+    })
+    .await;
+
     // An abort returns the node to Active. The VM's NIC on a cluster network
     // goes with no network mapped for it, and the plan names the network
-    // (NICs name networks by id since D24).
+    // (NICs name networks by id since D24). The detach is an operation
+    // (D36), which a repeat answers (D6), and the old abort route cancels
+    // (D21's alias rule).
     let (s, p) = call(
         &server,
         "POST",
@@ -6926,6 +6964,37 @@ async fn a_node_detaches_with_its_vms_and_the_cluster_lets_go() {
     assert_eq!(p["dropped_networks"], json!([cid]), "{p}");
     assert_eq!(p["network_names"], json!({ cid.as_str(): "c-web" }), "{p}");
     let plan = p["plan"].as_str().unwrap().to_string();
+    let op = p["operation"]["id"]
+        .as_str()
+        .expect("an operation")
+        .to_string();
+    assert_eq!(p["operation"]["kind"], "detach", "{p}");
+    assert_eq!(p["operation"]["state"], "OPERATION_STATE_RUNNING", "{p}");
+    assert!(
+        p["operation"]["target"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("node:")),
+        "{p}"
+    );
+    wait_for("the operation to see the plan frozen", || async {
+        operation(&server, &op).status.phase == "frozen"
+    })
+    .await;
+    assert_eq!(
+        operation(&server, &op).status.message,
+        "waiting for agent1 to take its bundle"
+    );
+    let (s, again) = call(
+        &server,
+        "POST",
+        "/nodes/agent1/detach",
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{again}");
+    assert_eq!(again["plan"], plan.as_str(), "{again}");
+    assert_eq!(again["operation"]["id"], op.as_str(), "{again}");
     let (s, a) = call(
         &server,
         "POST",
@@ -6936,9 +7005,73 @@ async fn a_node_detaches_with_its_vms_and_the_cluster_lets_go() {
     .await;
     assert_eq!(s, StatusCode::OK, "{a}");
     assert_eq!(a["aborted"], plan.as_str(), "{a}");
+    assert_eq!(a["operation"]["id"], op.as_str(), "{a}");
+    assert!(a["operation"]["cancel_requested_by"].is_string(), "{a}");
     assert_eq!(
         node_json(&server, "agent1").await["status"]["phase"],
         "NODE_PHASE_ACTIVE"
+    );
+    wait_for("the detach's operation to end", || async {
+        !operation(&server, &op).running()
+    })
+    .await;
+    let o = operation(&server, &op);
+    assert_eq!(
+        (o.status.state, o.status.message.as_str()),
+        (
+            glidex_control_plane::operations::State::Cancelled,
+            "aborted; agent1 stays in the cluster"
+        )
+    );
+    wait_for("the end's audit", || async {
+        op_ends(&server, &op).len() == 1
+    })
+    .await;
+
+    // A cancel through the operation aborts the plan (D36).
+    let (s, p) = call(
+        &server,
+        "POST",
+        "/nodes/agent1/detach",
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let op = p["operation"]["id"]
+        .as_str()
+        .expect("an operation")
+        .to_string();
+    let second = p["plan"].as_str().unwrap().to_string();
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/operations/{op}/cancel"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the cancelled detach to end", || async {
+        !operation(&server, &op).running()
+    })
+    .await;
+    assert_eq!(
+        operation(&server, &op).status.state,
+        glidex_control_plane::operations::State::Cancelled
+    );
+    assert_eq!(
+        node_json(&server, "agent1").await["status"]["phase"],
+        "NODE_PHASE_ACTIVE"
+    );
+    let (_, deps) = call(&server, "GET", "/departures", None, &[]).await;
+    assert!(
+        deps["departures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["plan"] == second.as_str() && d["state"] == "DEPARTURE_STATE_ABORTED"),
+        "{deps}"
     );
     assert!(
         !pending_db(&agent_state_dir(&agent)).exists() || {
@@ -6960,6 +7093,10 @@ async fn a_node_detaches_with_its_vms_and_the_cluster_lets_go() {
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{p}");
+    let op = p["operation"]["id"]
+        .as_str()
+        .expect("an operation")
+        .to_string();
     let dir = agent_state_dir(&agent);
     // On a timeout, say where the departure got to: it has failed in CI
     // without saying why.
@@ -6980,6 +7117,29 @@ async fn a_node_detaches_with_its_vms_and_the_cluster_lets_go() {
     }
     let n = node_json(&server, "agent1").await;
     assert_eq!(n["status"]["phase"], "NODE_PHASE_DEPARTED", "{n}");
+    // Its operation ends done at the commit, saying what left.
+    wait_for("the detach's operation to end", || async {
+        !operation(&server, &op).running()
+    })
+    .await;
+    let o = operation(&server, &op);
+    assert_eq!(
+        (
+            o.status.state,
+            o.status.phase.as_str(),
+            o.status.message.as_str()
+        ),
+        (
+            glidex_control_plane::operations::State::Done,
+            "committed",
+            "agent1 left the cluster with 1 VM, 0 disks and 0 images; it becomes a standalone host on its own"
+        ),
+        "{o:?}"
+    );
+    wait_for("the end's audit", || async {
+        op_ends(&server, &op).len() == 1
+    })
+    .await;
     // The detaches are listed with their state (spec/16-clustering-ui.md §6).
     let (s, deps) = call(&server, "GET", "/departures", None, &[]).await;
     assert_eq!(s, StatusCode::OK, "{deps}");

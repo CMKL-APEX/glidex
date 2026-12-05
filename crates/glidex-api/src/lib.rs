@@ -149,6 +149,8 @@ mod tests {
                 "glidex.host.v1.HostNetworkService",
                 "glidex.host.v1.PciService",
                 "glidex.host.v1.TopologyService",
+                // Before the cluster services: their file imports it.
+                "glidex.operation.v1.OperationService",
                 "glidex.cluster.v1.ClusterService",
                 "glidex.cluster.v1.NodeService",
                 "glidex.cluster.v1.ImportService",
@@ -161,7 +163,6 @@ mod tests {
                 "glidex.network.v1.NetworkService",
                 "glidex.network.v1.NetworkShareService",
                 "glidex.network.v1.RouterService",
-                "glidex.operation.v1.OperationService",
                 "glidex.storage.v1.CredentialService",
                 "glidex.storage.v1.ImageService",
                 "glidex.storage.v1.DiskService",

@@ -4865,6 +4865,20 @@ impl VmManager {
             }
     }
 
+    /// Whether OP4's kinds (`detach`, `rotate-ca`, `evacuate`) may be
+    /// written: once every server knows them and can decode their rows
+    /// (spec/34-operations.md D32,
+    /// [`OP4_OPERATIONS_FEATURE_LEVEL`](crate::operations::OP4_OPERATIONS_FEATURE_LEVEL)).
+    /// Below that, a detach runs as before, without one. Always on a
+    /// standalone host.
+    pub fn op4_operations_supported(&self) -> bool {
+        self.operations_supported()
+            && match self.cluster() {
+                None => true,
+                Some(c) => c.feature_level() >= crate::operations::OP4_OPERATIONS_FEATURE_LEVEL,
+            }
+    }
+
     /// The running operation image `img`'s pull names, if any.
     pub(crate) fn running_pull(
         &self,

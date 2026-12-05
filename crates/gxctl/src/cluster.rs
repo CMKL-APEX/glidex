@@ -599,7 +599,8 @@ enum MemberOp {
     Forget(ForgetNodeRequest),
     Purge(PurgeNodeRequest),
     RejoinToken(CreateRejoinTokenRequest),
-    Detach(DetachNodeRequest),
+    /// The request, and whether to follow its operation (no `--no-wait`).
+    Detach(DetachNodeRequest, bool),
     AbortDetach(AbortDetachRequest),
     ForgetDeparted(ForgetDepartedRequest),
 }
@@ -640,13 +641,16 @@ fn member_op(op: &str, id: &str, rest: &[&str]) -> Option<MemberOp> {
                 ..Default::default()
             })
         }
-        "detach" => MemberOp::Detach(DetachNodeRequest {
-            id,
-            map_networks: pairs(rest, "--map-network"),
-            with_access: has_flag(rest, "--with-access"),
-            timeout_secs: flag_value(rest, "--timeout").and_then(|t| t.parse::<u64>().ok()),
-            ..Default::default()
-        }),
+        "detach" => MemberOp::Detach(
+            DetachNodeRequest {
+                id,
+                map_networks: pairs(rest, "--map-network"),
+                with_access: has_flag(rest, "--with-access"),
+                timeout_secs: flag_value(rest, "--timeout").and_then(|t| t.parse::<u64>().ok()),
+                ..Default::default()
+            },
+            !has_flag(rest, "--no-wait"),
+        ),
         _ => return None,
     })
 }
@@ -659,8 +663,38 @@ async fn run_member_op(client: &ApiClient, op: MemberOp) {
         MemberOp::Remove(r) => json(&answer!(s.remove_node(r)), false),
         MemberOp::Forget(r) => json(&answer!(s.forget_node(r)), false),
         MemberOp::Purge(r) => json(&answer!(s.purge_node(r)), false),
-        MemberOp::Detach(r) => json(&answer!(s.detach_node(r)), false),
-        MemberOp::AbortDetach(r) => json(&answer!(s.abort_detach(r)), false),
+        MemberOp::Detach(r, wait) => {
+            let v = answer!(s.detach_node(r));
+            match v.operation.as_option().cloned() {
+                // Followed (spec/34-operations.md D36): what freezes, then a
+                // line per change, then how it ended.
+                Some(o) if wait => {
+                    println!("{}", detach_start_line(&v, &o.id));
+                    return follow_detach(client, &v.node, &o.id).await;
+                }
+                Some(o) => {
+                    println!("{}", detach_start_line(&v, &o.id));
+                    return;
+                }
+                // A server without OP4's operations: the answer, as before.
+                None => json(&v, false),
+            }
+        }
+        MemberOp::AbortDetach(r) => {
+            let v = answer!(s.abort_detach(r));
+            if let Some(o) = v.operation.as_option() {
+                println!(
+                    "{} the detach of {} (plan {}; operation {}, {})",
+                    "Aborted:".yellow(),
+                    v.node,
+                    v.aborted,
+                    o.id,
+                    crate::op::state(o)
+                );
+                return;
+            }
+            json(&v, false)
+        }
         MemberOp::ForgetDeparted(r) => json(&answer!(s.forget_departed(r)), false),
         MemberOp::RejoinToken(r) => {
             let v = answer!(s.create_rejoin_token(r));
@@ -679,6 +713,58 @@ async fn run_member_op(client: &ApiClient, op: MemberOp) {
         }
     };
     println!("{} {}", "OK".green(), out);
+}
+
+/// What a detach's start prints: the node frozen, what its bundle holds,
+/// the deadline, and the operation that follows it.
+fn detach_start_line(v: &DetachNodeResponse, op: &str) -> String {
+    let deadline = v
+        .deadline
+        .as_option()
+        .map(|t| format_unix_time(t.seconds as u64))
+        .unwrap_or_else(|| "-".into());
+    format!(
+        "{} {}: frozen with {} VM(s), {} disk(s) and {} image(s), until {} (plan {}; operation {}; watch it with 'op watch {}')",
+        "Detaching:".cyan(),
+        v.node,
+        v.vms,
+        v.disks,
+        v.images,
+        deadline,
+        v.plan,
+        op,
+        op
+    )
+}
+
+/// Follows a detach through its `detach` operation (`WatchOperation`), to
+/// its end: done prints what left; cancelled or failed fail the command.
+/// Ctrl-C stops following, not the detach.
+async fn follow_detach(client: &ApiClient, node: &str, op: &str) {
+    let Some(o) = crate::op::follow(client, op, |o| format!("  {}", o.message)).await else {
+        return;
+    };
+    println!("{}", detach_end_line(node, &o));
+    if crate::op::state(&o) != "done" {
+        crate::tenancy::set_failed();
+    }
+}
+
+/// What a detach's end prints.
+fn detach_end_line(node: &str, o: &glidex_api::proto::glidex::operation::v1::Operation) -> String {
+    match crate::op::state(o).as_str() {
+        "done" => format!("{} {}", "Detached:".green(), o.message),
+        "cancelled" => format!(
+            "{} the detach of {node}: {}",
+            "Cancelled:".yellow(),
+            o.message
+        ),
+        _ => format!(
+            "{} the detach of {node} failed: {}",
+            "Error:".red(),
+            o.message
+        ),
+    }
 }
 
 /// A PCI class code's word (spec/22-host-topology.md §3.3).
@@ -1498,7 +1584,7 @@ mod tests {
             panic!()
         };
         assert_eq!(r.raft_intact, Some(false));
-        let Some(MemberOp::Detach(d)) = member_op(
+        let Some(MemberOp::Detach(d, true)) = member_op(
             "detach",
             "alpha",
             &[
@@ -1518,6 +1604,10 @@ mod tests {
         assert!(d.with_access);
         assert_eq!(d.timeout_secs, Some(600));
         assert!(matches!(
+            member_op("detach", "alpha", &["--no-wait"]),
+            Some(MemberOp::Detach(_, false))
+        ));
+        assert!(matches!(
             member_op("detach", "alpha", &["--abort"]),
             Some(MemberOp::AbortDetach(AbortDetachRequest { ref id, .. })) if id == "alpha"
         ));
@@ -1526,6 +1616,53 @@ mod tests {
             Some(MemberOp::ForgetDeparted(_))
         ));
         assert_eq!(member_op("drain", "alpha", &[]), None);
+    }
+
+    /// `node detach` follows its operation (spec/34-operations.md D36): the
+    /// start's line names what freezes and the operation; the end's says how
+    /// it ended.
+    #[test]
+    fn a_detach_prints_its_start_and_its_end() {
+        use glidex_api::proto::glidex::operation::v1::{Operation, OperationState};
+        colored::control::set_override(false);
+        let v = DetachNodeResponse {
+            plan: "p1".into(),
+            node: "node-c".into(),
+            vms: 2,
+            disks: 1,
+            images: 0,
+            deadline: Timestamp {
+                seconds: 0,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            detach_start_line(&v, "0123456789abcdef"),
+            "Detaching: node-c: frozen with 2 VM(s), 1 disk(s) and 0 image(s), until 1970-01-01 00:00 UTC (plan p1; operation 0123456789abcdef; watch it with 'op watch 0123456789abcdef')"
+        );
+        let mut o = Operation {
+            state: OperationState::OPERATION_STATE_DONE.into(),
+            message: "node-c left the cluster with 2 VMs, 1 disk and 0 images; it becomes a standalone host on its own".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            detach_end_line("node-c", &o),
+            "Detached: node-c left the cluster with 2 VMs, 1 disk and 0 images; it becomes a standalone host on its own"
+        );
+        o.state = OperationState::OPERATION_STATE_CANCELLED.into();
+        o.message = "aborted; node-c stays in the cluster".into();
+        assert_eq!(
+            detach_end_line("node-c", &o),
+            "Cancelled: the detach of node-c: aborted; node-c stays in the cluster"
+        );
+        o.state = OperationState::OPERATION_STATE_FAILED.into();
+        o.message = "node-c didn't take its bundle within 300 s; it stays in the cluster".into();
+        assert_eq!(
+            detach_end_line("node-c", &o),
+            "Error: the detach of node-c failed: node-c didn't take its bundle within 300 s; it stays in the cluster"
+        );
     }
 
     #[test]

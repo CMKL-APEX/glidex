@@ -459,6 +459,14 @@ refused (`409`) until they are moved to `local`. The Cluster page
 shows it under **Detaches**, with the networks it maps or drops by the names
 they had when it started, even if they are gone since.
 
+`node detach` follows the detach as a [long operation](../reference/gxctl.md#long-operations)
+of kind `detach` on target `node:<id>`, until the node has taken its
+bundle and the cluster has let go of it (`Detached: …`), or until it is
+aborted (`--abort`, or `gxctl op cancel <id>`) or the node doesn't take its
+bundle in time: the node is then `Active` again. Once the cluster has let go,
+an abort is refused. `--no-wait` returns once the node is frozen; `gxctl op
+list --target node:<id>` finds the operation later.
+
 If no server can be reached at all, a node can leave on its own:
 
 ```bash

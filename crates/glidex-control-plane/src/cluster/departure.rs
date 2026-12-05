@@ -160,6 +160,13 @@ fn write_plan(tx: &crate::store::Tx<'_>, p: &Plan) -> Result<(), crate::store::S
     Ok(())
 }
 
+/// Writes plan `p` as it is: for tests that play a departure's steps
+/// (spec/34-operations.md D36's model test).
+#[cfg(test)]
+pub(crate) fn put_plan_for_tests(db: &Db, p: &Plan) {
+    db.write(Origin::Api, |tx| write_plan(tx, p)).unwrap();
+}
+
 /// Every row of `table` as JSON.
 fn rows_of(db: &Db, table: TableId) -> Vec<(String, Value)> {
     let Ok(txn) = db.begin_read() else {
@@ -693,7 +700,11 @@ impl Cluster {
     }
 }
 
-/// Return a frozen node to `Active` and drop the plan.
+/// Return a frozen node to `Active` and drop the plan. A plan aborted
+/// already is left as it is, and so is its node: an abort asked again (a
+/// detach operation's cancel repeated by a new leader, spec/34-operations.md
+/// D36, or the deadline's after a person's) must not return the node to
+/// `Active` from a later plan's freeze.
 pub fn abort_plan(db: &Db, plan_id: &str) -> Result<(), DepartureError> {
     let mut plan =
         read_plan(db, plan_id).ok_or_else(|| DepartureError::NotFound(plan_id.into()))?;
@@ -702,16 +713,23 @@ pub fn abort_plan(db: &Db, plan_id: &str) -> Result<(), DepartureError> {
             "the departure already committed".into(),
         ));
     }
+    if plan.state == "aborted" {
+        return Ok(());
+    }
     plan.state = "aborted".into();
     let committed = std::cell::Cell::new(false);
     let r = db.write(Origin::Api, |tx| -> Result<(), crate::store::StoreError> {
-        // Re-read inside the write: a commit may have landed since.
+        // Re-read inside the write: a commit or an abort may have landed
+        // since.
         let now: Option<Plan> = tx
             .open_table(TableId::Meta.definition())?
             .get(plan_key(plan_id).as_str())?
             .and_then(|v| serde_json::from_slice(v.value()).ok());
         if now.as_ref().is_some_and(|p| p.state == "committed") {
             committed.set(true);
+            return Ok(());
+        }
+        if now.as_ref().is_some_and(|p| p.state == "aborted") {
             return Ok(());
         }
         write_plan(tx, &plan)?;
@@ -755,14 +773,45 @@ impl Cluster {
     }
 }
 
+/// What a detach's start answers: the plan, its node's name, and what its
+/// bundle `b` holds.
+fn plan_answer(plan: &Plan, name: &str, b: &Bundle) -> Value {
+    json!({ "plan": plan.plan, "node": name, "deadline": plan.deadline, "vms": b.vm_ids.len(), "disks": b.disk_ids.len(), "images": b.image_ids.len(), "mapped": b.mapped, "dropped_networks": b.dropped_networks, "network_names": plan.network_names })
+}
+
+/// A count of a bundle's objects, for the operation's request.
+fn count(v: &[String]) -> u32 {
+    u32::try_from(v.len()).unwrap_or(u32::MAX)
+}
+
 impl VmManager {
-    /// §5.8.2 step 1 (leader): freeze the node and record the plan.
+    /// The running `detach` operation of node `id` whose plan is still
+    /// frozen, with its plan: what a repeated start answers (D6).
+    fn running_detach(&self, id: &str) -> Option<(crate::operations::Op, Plan)> {
+        let op = self
+            .operations()
+            .running_on(&crate::operations::node_target(id))
+            .ok()
+            .flatten()?;
+        let crate::operations::Work::Detach { plan, .. } = &op.spec.work else {
+            return None;
+        };
+        let p = read_plan(&self.database(), plan).filter(|p| p.state == "frozen")?;
+        Some((op, p))
+    }
+
+    /// §5.8.2 step 1 (leader): freeze the node and record the plan. With
+    /// OP4's operations on (spec/34-operations.md D32), a `detach`
+    /// operation is written with the plan, in the same write, as `actor`
+    /// (D36), and answered with it; a start while the node's plan is frozen
+    /// answers that plan and its running operation, not `409` (D6).
     pub async fn start_detach(
         &self,
         key: &str,
         mut opts: DetachOptions,
         timeout_secs: Option<u64>,
-    ) -> Result<Value, DepartureError> {
+        actor: &str,
+    ) -> Result<(Value, Option<(crate::operations::Op, bool)>), DepartureError> {
         let c = self
             .cluster()
             .ok_or_else(|| DepartureError::Invalid("this host is not part of a cluster".into()))?;
@@ -775,6 +824,14 @@ impl VmManager {
             .find(|n| n.meta.id == key || (n.spec.name == key && !n.status.phase.is_tombstone()))
             .cloned()
             .ok_or_else(|| DepartureError::NotFound(key.into()))?;
+        let ops_on = self.op4_operations_supported();
+        if ops_on
+            && n.status.phase == NodePhase::Departing
+            && let Some((op, p)) = self.running_detach(&n.meta.id)
+        {
+            let b = build_bundle(&self.database(), &p.plan, &p.node, &p.options, p.started_at);
+            return Ok((plan_answer(&p, &n.spec.name, &b), Some((op, false))));
+        }
         if !matches!(n.status.phase, NodePhase::Active | NodePhase::Draining) {
             return Err(DepartureError::Conflict(format!(
                 "the node is {:?}",
@@ -873,14 +930,47 @@ impl VmManager {
             network_names,
         };
         let nid = n.meta.id.clone();
+        let op = ops_on.then(|| {
+            crate::operations::new_op(
+                crate::operations::Work::Detach {
+                    node: nid.clone(),
+                    plan: id.clone(),
+                    vms: count(&b.vm_ids),
+                    disks: count(&b.disk_ids),
+                    images: count(&b.image_ids),
+                },
+                crate::operations::node_target(&nid),
+                actor.to_string(),
+                crate::operations::Scope::default(),
+                None,
+                glidex_ops::now_ms(),
+            )
+        });
+        let raced = std::cell::Cell::new(false);
         self.database()
             .write(Origin::Api, |tx| -> Result<(), crate::store::StoreError> {
-                write_plan(tx, &plan)?;
+                let io = |e: serde_json::Error| {
+                    crate::store::StoreError::Io(std::io::Error::other(e.to_string()))
+                };
                 let mut nodes = tx.open_table(TableId::Nodes.definition())?;
-                let Some(mut cur): Option<Node> = nodes
+                let cur: Option<Node> = nodes
                     .get(nid.as_str())?
-                    .and_then(|v| serde_json::from_slice(v.value()).ok())
-                else {
+                    .and_then(|v| serde_json::from_slice(v.value()).ok());
+                // Another start froze it since it was read: nothing written.
+                if cur.as_ref().is_some_and(|c| {
+                    !matches!(c.status.phase, NodePhase::Active | NodePhase::Draining)
+                }) {
+                    raced.set(true);
+                    return Ok(());
+                }
+                write_plan(tx, &plan)?;
+                if let Some(op) = &op {
+                    tx.open_table(TableId::Operations.definition())?.insert(
+                        op.meta.id.as_str(),
+                        crate::operations::row(op).map_err(io)?.as_slice(),
+                    )?;
+                }
+                let Some(mut cur) = cur else {
                     return Ok(());
                 };
                 cur.status.phase = NodePhase::Departing;
@@ -897,9 +987,15 @@ impl VmManager {
                 Ok(())
             })
             .map_err(failed)?;
-        Ok(
-            json!({ "plan": id, "node": n.spec.name, "deadline": plan.deadline, "vms": b.vm_ids.len(), "disks": b.disk_ids.len(), "images": b.image_ids.len(), "mapped": b.mapped, "dropped_networks": b.dropped_networks, "network_names": plan.network_names }),
-        )
+        if raced.get() {
+            return Err(DepartureError::Conflict(
+                "a detach of the node started meanwhile".into(),
+            ));
+        }
+        if op.is_some() {
+            self.operations().wake();
+        }
+        Ok((plan_answer(&plan, &n.spec.name, &b), op.map(|o| (o, true))))
     }
 
     /// `forget --departed` (§5.8.3): the node left on its own (offline detach).
