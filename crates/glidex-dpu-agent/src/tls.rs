@@ -36,8 +36,10 @@ impl TlsPem {
     }
 }
 
+/// `aws-lc-rs`, offering the hybrid X25519MLKEM768 key exchange first,
+/// as glidex-tls does (spec/11-security.md decision 24).
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 fn certs(pem: &str, what: &str) -> Result<Vec<CertificateDer<'static>>, String> {
