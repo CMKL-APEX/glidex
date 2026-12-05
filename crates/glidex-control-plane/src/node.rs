@@ -247,8 +247,10 @@ pub struct BridgeAddr {
 /// kept when a node writes them (D20; a node of level 3 drops them, and
 /// the leader refuses its steps). 5: a disk move's `moving.operation` and a
 /// disk's `operation`, kept when the mover writes the disk
-/// (spec/34-operations.md D30).
-pub const FEATURE_LEVEL: u32 = 5;
+/// (spec/34-operations.md D30). 6: OP4's operation kinds, `detach`,
+/// `rotate-ca` and `evacuate`, whose rows a server of level 5 can't decode
+/// (D32).
+pub const FEATURE_LEVEL: u32 = 6;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Versions {

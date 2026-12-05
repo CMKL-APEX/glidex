@@ -372,7 +372,7 @@ See [Authentication](../operator-guide/authentication.md),
 | `node forget <node> [--fenced] [--force]` | Forget a node that is gone for good |
 | `node purge <node>` | Drop a forgotten node's record |
 | `node rejoin-token <node> [--raft-lost]` | Token for the node to rejoin as itself, printed once |
-| `node detach <node> [--map-network <cluster-net>=<node-net>]… [--with-access] [--timeout <secs>]` | Detach a node with its resources, back to standalone. `--abort` cancels; `--departed` records a node that already left on its own. The answer names the networks mapped or dropped |
+| `node detach <node> [--map-network <cluster-net>=<node-net>]… [--with-access] [--timeout <secs>] [--no-wait]` | Detach a node with its resources, back to standalone. With a [long operation](#long-operations), it prints what freezes and the operation's id, then follows it to its end: `Detached: <node> left the cluster with …`, exiting non-zero when it is aborted or the node doesn't take its bundle in time; `--no-wait` returns at once. Without one (a server of the release before), it prints the answer, with the networks mapped or dropped. `--abort` cancels (through its operation); `--departed` records a node that already left on its own |
 | `node import list \| show <plan> \| reject <plan>` | Import plans |
 | `node import approve <plan> [--project src=existing\|src=new:name]… [--network a=b]… [--credential proj/user=new]… [--over-quota] [--dry-run]` | Approve an import with its mappings |
 
@@ -400,7 +400,11 @@ shows the bytes received. `op cancel` deletes the image, as `image rm`
 does (it takes the right to delete it), and the operation ends
 cancelled; `image rm` during a pull cancels it the same way. When a
 change of leader restarts a download from zero, its progress goes back,
-and the message says `restarted on a new leader`.
+and the message says `restarted on a new leader`. A node's
+detach is one too, of kind `detach` on target `node:<id>`: `op watch`
+shows it frozen until the node takes its bundle, and `op cancel` aborts it,
+as `node detach <node> --abort` does, until the cluster has let go of the
+node; after that it finishes, and the operation ends done.
 
 | Command | Effect |
 |---|---|
