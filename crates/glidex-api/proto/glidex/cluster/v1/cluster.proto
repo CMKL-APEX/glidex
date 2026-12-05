@@ -10,6 +10,7 @@ package glidex.cluster.v1;
 import "glidex/api/v1/options.proto";
 import "glidex/common/v1/common.proto";
 import "glidex/host/v1/host.proto";
+import "glidex/operation/v1/operation.proto";
 import "google/protobuf/timestamp.proto";
 
 // ---- the cluster ------------------------------------------------------------------
@@ -1279,6 +1280,10 @@ message DetachNodeResponse {
   repeated string dropped_networks = 8 [json_name = "dropped_networks"];
   // Network id → name, for the networks above.
   map<string, string> network_names = 9 [json_name = "network_names"];
+  // The `detach` operation that follows the plan (spec/34-operations.md
+  // D36): new, or the running one a repeated start answers (D6); unset
+  // below feature level 6 (D32).
+  glidex.operation.v1.Operation operation = 10;
 }
 
 message AbortDetachRequest {
@@ -1288,6 +1293,10 @@ message AbortDetachResponse {
   string node = 1;
   // The plan aborted.
   string aborted = 2;
+  // The `detach` operation the abort went through, asked to stop
+  // (spec/34-operations.md D36, D21's alias rule); unset for a plan
+  // without one.
+  glidex.operation.v1.Operation operation = 3;
 }
 
 message ForgetDepartedRequest {

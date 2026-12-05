@@ -622,7 +622,11 @@ pub async fn forget_departed(
     proto_of(v, PHASE)
 }
 
-/// Return a frozen node to `Active`.
+/// Return a frozen node to `Active`. With a `detach` operation following
+/// the plan, the abort goes through it, as `CancelOperation` does (D21's
+/// alias rule, spec/34-operations.md D36): its cancel is written as the
+/// caller, so it ends `cancelled`, then the plan is aborted here, so the
+/// answer shows it as before.
 pub async fn abort_detach(
     call: &Call,
     req: pb::AbortDetachRequest,
@@ -653,10 +657,33 @@ pub async fn abort_detach(
                     "no detach is under way for that node",
                 )
             })?;
+        let op = match m.op4_operations_supported() {
+            true => m
+                .operations()
+                .running_on(&crate::operations::node_target(&node.meta.id))
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))?
+                .filter(|o| {
+                    matches!(&o.spec.work, crate::operations::Work::Detach { plan: p, .. } if *p == plan.plan)
+                }),
+            false => None,
+        };
+        let op = match op {
+            Some(o) => {
+                call.detail("operation", serde_json::json!(o.meta.id));
+                call.detail("operation_kind", serde_json::json!(o.spec.work.kind()));
+                m.operations()
+                    .cancel(&o.meta.id, &call.actor(), glidex_ops::now_ms())
+                    .map_err(|e| {
+                        err(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string())
+                    })?
+            }
+            None => None,
+        };
         crate::cluster::departure::abort_plan(&m.database(), &plan.plan).map_err(departure_err)?;
         Ok(pb::AbortDetachResponse {
             node: node.spec.name,
             aborted: plan.plan,
+            operation: op.as_ref().map(super::operation::op_pb).into(),
             ..Default::default()
         })
     }
@@ -672,11 +699,16 @@ pub async fn detach(
         map_networks: req.map_networks.into_iter().collect(),
         with_access: req.with_access,
     };
-    let v = m
-        .start_detach(&req.id, options, req.timeout_secs)
+    let (v, op) = m
+        .start_detach(&req.id, options, req.timeout_secs, &call.actor())
         .await
         .map_err(departure_err)?;
-    proto_of(v, &[("deadline", Rule::Secs)])
+    let mut r: pb::DetachNodeResponse = proto_of(v, &[("deadline", Rule::Secs)])?;
+    if let Some((op, new)) = &op {
+        super::operation::started(call, op, *new);
+        r.operation = super::operation::op_pb(op).into();
+    }
+    Ok(r)
 }
 
 fn import_err(e: crate::cluster::import::ImportError) -> ApiErr {

@@ -82,6 +82,12 @@ pub enum Seen {
         kernel: Option<Box<crate::images::Image>>,
         member: String,
     },
+    /// A `detach` operation's departure plan as the store has it (`None`:
+    /// gone), and the names its messages use (D36).
+    Plan(
+        Option<Box<crate::cluster::departure::Plan>>,
+        super::detach::Names,
+    ),
 }
 
 /// What a step asks the runner to do outside the store, before it steps
@@ -102,6 +108,14 @@ pub enum Act {
     /// the move names `operation`.
     CancelMove {
         disk: String,
+        by: String,
+        operation: String,
+    },
+    /// Abort departure plan `plan` (D36): `abort_plan`, which returns the
+    /// node to `Active`, refused past the commit. Only while the plan is
+    /// frozen: an abort repeated by a new leader changes nothing.
+    AbortDeparture {
+        plan: String,
         by: String,
         operation: String,
     },
@@ -267,6 +281,16 @@ fn look(ops: &Operations, op: &Op) -> Result<Seen, super::Error> {
                 member: ops.member(),
             }
         }
+        Work::Detach { node, plan, .. } => {
+            let p = ops.plan(plan);
+            Seen::Plan(
+                p.map(Box::new),
+                super::detach::Names {
+                    node: ops.node_name(node),
+                    server: ops.node_is_server(node),
+                },
+            )
+        }
         _ => Seen::Nothing,
     })
 }
@@ -281,6 +305,11 @@ fn stop(op: &Op) -> Option<Act> {
         }),
         Work::MoveDisk { disk, .. } => Some(Act::CancelMove {
             disk: disk.clone(),
+            by: op.spec.cancel.as_ref().map(|c| c.by.clone())?,
+            operation: op.meta.id.clone(),
+        }),
+        Work::Detach { plan, .. } => Some(Act::AbortDeparture {
+            plan: plan.clone(),
             by: op.spec.cancel.as_ref().map(|c| c.by.clone())?,
             operation: op.meta.id.clone(),
         }),
@@ -312,6 +341,7 @@ fn finish(
                 Work::ImportImage { .. } => {
                     o.status.phase = super::import_image::end_phase(state).to_string()
                 }
+                Work::Detach { .. } => o.status.phase = super::detach::end_phase(state).to_string(),
                 _ => {}
             }
         }
@@ -351,6 +381,10 @@ fn step(op: &Op, seen: &Seen, now: u64) -> Step {
             } => super::import_image::step(op, image.as_deref(), kernel.as_deref(), member, now),
             _ => Step::Fail("the image wasn't read".into()),
         },
+        Work::Detach { .. } => match seen {
+            Seen::Plan(p, names) => super::detach::step(op, p.as_deref(), names, now),
+            _ => Step::Fail("the departure plan wasn't read".into()),
+        },
         #[cfg(feature = "test-kinds")]
         Work::Sleep { ms, steps, fail } => {
             // The cursor is when the next step is due.
@@ -384,6 +418,7 @@ fn undo(op: &Op) -> String {
         Work::Migrate { .. } => "the migration was asked to cancel".into(),
         Work::MoveDisk { .. } => "the move runs to its end".into(),
         Work::ImportImage { .. } => "the pull runs to its end".into(),
+        Work::Detach { .. } => "the departure plan was asked to abort".into(),
         #[cfg(feature = "test-kinds")]
         Work::Sleep { steps, .. } => {
             format!("stopped after step {} of {steps}", op.status.done)
@@ -532,6 +567,23 @@ async fn perform(m: &Arc<VmManager>, id: &str, act: Act) -> bool {
             }
             serde_json::json!({ "cancelled_by": by })
         }
+        Act::AbortDeparture {
+            plan,
+            by,
+            operation,
+        } => {
+            let (db, p) = (m.database(), plan.clone());
+            let r = tokio::task::spawn_blocking(move || abort_departure(&db, &p)).await;
+            match r {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!(operation = %operation, "aborting the departure: {e}");
+                    return false;
+                }
+                Err(_) => return false,
+            }
+            serde_json::json!({ "cancelled_by": by, "plan": plan })
+        }
     };
     let (ops, i) = (m.operations().clone(), id.to_string());
     match tokio::task::spawn_blocking(move || acted(&ops, &i)).await {
@@ -548,6 +600,20 @@ async fn perform(m: &Arc<VmManager>, id: &str, act: Act) -> bool {
             false
         }
         Err(_) => false,
+    }
+}
+
+/// A detach's cancel (D36): aborts plan `plan` while it is frozen. Past the
+/// commit (refused), already aborted (by the deadline, or the old route
+/// first), or gone, there is nothing to ask: the step sees which.
+pub fn abort_departure(
+    db: &crate::store::Db,
+    plan: &str,
+) -> Result<(), crate::cluster::departure::DepartureError> {
+    use crate::cluster::departure::{DepartureError, abort_plan};
+    match abort_plan(db, plan) {
+        Ok(()) | Err(DepartureError::Conflict(_) | DepartureError::NotFound(_)) => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
