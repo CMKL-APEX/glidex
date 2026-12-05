@@ -532,8 +532,19 @@ pub async fn rotate_ca(call: &Call, b: pb::RotateCaRequest) -> ServiceResult<pb:
     let cl = require_cluster(c)?;
     c.set_target("cluster".to_string());
     c.audit_always();
-    let out = cl.rotate_ca(b.grace_secs).await.map_err(cluster_err)?;
-    proto_of(out, &[("retire_at", Rule::Secs)])
+    let out = cl
+        .rotate_ca(b.grace_secs, &c.actor())
+        .await
+        .map_err(cluster_err)?;
+    let mut r: pb::RotateCaResponse = proto_of(out.answer, &[("retire_at", Rule::Secs)])?;
+    // The operation that follows it (spec/34-operations.md D37): new, or
+    // the one running, which follows this new CA from now on (O19).
+    if let Some((op, new)) = &out.operation {
+        super::operation::started(c, op, *new);
+        r.operation = super::operation::op_pb(op).into();
+        c.manager().operations().wake();
+    }
+    Ok(r)
 }
 
 /// Rotate the secrets key that wraps the directories' data keys (spec/

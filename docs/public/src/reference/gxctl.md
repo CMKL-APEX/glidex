@@ -358,7 +358,7 @@ See [Authentication](../operator-guide/authentication.md),
 | `cluster transfer-leader [<node>]` | Hand the Raft leadership to another voter (with none named, the one that has replicated the most); writes wait for 6–12 s |
 | `cluster leave` | Go back to standalone after this node was removed |
 | `cluster dissolve --force` | The last node ends the cluster, keeping everything |
-| `cluster rotate-ca [--grace <secs>]` | Rotate the cluster CA |
+| `cluster rotate-ca [--grace <secs>] [--no-wait]` | Rotate the cluster CA. With a [long operation](#long-operations), it prints the new CA and the operation's id, then follows it until the old CA retires: `Rotated: …`, naming any node still on the old CA; `--no-wait` returns at once. A rotation can't be cancelled |
 | `cluster rotate-secrets-key` | Rotate the key that protects connector secrets |
 | `cluster snapshot <file>` | Save a snapshot of the replicated store (written `0600`; store it like the database) |
 | `nodes`, `node` | List nodes |
@@ -404,7 +404,9 @@ and the message says `restarted on a new leader`. A node's
 detach is one too, of kind `detach` on target `node:<id>`: `op watch`
 shows it frozen until the node takes its bundle, and `op cancel` aborts it,
 as `node detach <node> --abort` does, until the cluster has let go of the
-node; after that it finishes, and the operation ends done.
+node; after that it finishes, and the operation ends done. A CA
+rotation is one, of kind `rotate-ca` on target `cluster`, counting the
+nodes renewed from the new CA; `op cancel` refuses it.
 
 | Command | Effect |
 |---|---|

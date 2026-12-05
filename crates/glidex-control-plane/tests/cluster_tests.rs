@@ -6702,6 +6702,8 @@ where
 async fn the_ca_rotates_and_every_node_renews_before_the_old_one_is_retired() {
     let _one = serial().await;
     let cps = form(3).await;
+    // Long operations follow the rotation (no controllers run here).
+    let _runners = run_operations(&cps);
     let lead = leader_index(&cps, &[0, 1, 2]).await;
     let old_fp = cluster(&cps[lead]).signing_fp();
     // Status shows the feature level and whether the ports answer.
@@ -6753,9 +6755,42 @@ async fn the_ca_rotates_and_every_node_renews_before_the_old_one_is_retired() {
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{r}");
-    let new_fp = r["signing_ca"].as_str().unwrap().to_string();
-    assert_ne!(new_fp, old_fp);
+    let first_fp = r["signing_ca"].as_str().unwrap().to_string();
+    assert_ne!(first_fp, old_fp);
     // Tokens pin the new CA from now on.
+    assert_eq!(cluster(&cps[lead]).signing_fp(), first_fp);
+    // A `rotate-ca` operation follows it (spec/34-operations.md D37), the
+    // cluster's, and it can't be cancelled (D38).
+    let op = r["operation"]["id"]
+        .as_str()
+        .expect("an operation")
+        .to_string();
+    assert_eq!(r["operation"]["kind"], "rotate-ca", "{r}");
+    assert_eq!(r["operation"]["target"], "cluster", "{r}");
+    let (s, v) = call(
+        &cps[lead],
+        "POST",
+        &format!("/operations/{op}/cancel"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"], "conflict", "{v}");
+    assert_eq!(v["message"], "a CA rotation can't be cancelled", "{v}");
+    assert_eq!(v["details"]["operation"], op.as_str(), "{v}");
+    assert!(operation(&cps[lead], &op).spec.cancel.is_none());
+    // The leader starts one again meanwhile (as after a server left): the
+    // running operation follows the newer CA (O19).
+    let again = cluster(&cps[lead])
+        .rotate_ca(None, glidex_control_plane::cluster::rotation::SYSTEM_CA)
+        .await
+        .unwrap();
+    let (o, new) = again.operation.expect("the operation");
+    assert!(!new, "the running one follows it");
+    assert_eq!(o.meta.id, op);
+    let new_fp = again.answer["signing_ca"].as_str().unwrap().to_string();
+    assert_ne!(new_fp, first_fp);
     assert_eq!(cluster(&cps[lead]).signing_fp(), new_fp);
     // Every node ends up trusting only the new CA, with a certificate it signed.
     wait_until("the old CA to be retired everywhere", || async {
@@ -6781,6 +6816,27 @@ async fn the_ca_rotates_and_every_node_renews_before_the_old_one_is_retired() {
             .is_some_and(|ns| ns.iter().all(|n| n["cert"]["current_ca"] == true))
     })
     .await;
+    // The operation ended done once the old CAs retired, with every node
+    // renewed from the newer CA, saying it started again.
+    wait_for("the rotation's operation to end", || async {
+        !operation(&cps[lead], &op).running()
+    })
+    .await;
+    let o = operation(&cps[lead], &op);
+    assert_eq!(
+        o.status.state,
+        glidex_control_plane::operations::State::Done,
+        "{o:?}"
+    );
+    assert_eq!(o.status.phase, "retired");
+    assert_eq!(
+        o.status.message,
+        format!(
+            "every node renewed from CA {}; the old CA is retired (started again with a newer CA)",
+            &new_fp[..12]
+        )
+    );
+    assert_eq!(o.meta.created_by, "api:system", "{o:?}");
     // Nothing broke: a write still goes through, from any node, and the CA's old key is gone.
     let (s, _) = create_project(&cps[(lead + 1) % 3], "after-rotation").await;
     assert_eq!(s, StatusCode::CREATED);
@@ -10047,6 +10103,9 @@ async fn a_forgotten_server_rejoins_with_its_raft_state_while_running() {
     use glidex_control_plane::cluster::Cluster;
     let _one = serial().await;
     let cps = form(3).await;
+    // Long operations follow the rotation the forget starts (no controllers
+    // run here).
+    let _runners = run_operations(&cps);
     let lead = leader_index(&cps, &[0, 1, 2]).await;
     // A voter: alone, it stands for election.
     let learner = (0..3).find(|i| *i != lead).unwrap();
@@ -10104,6 +10163,32 @@ async fn a_forgotten_server_rejoins_with_its_raft_state_while_running() {
     })
     .await;
     let new_fp = cluster(&cps[lead]).signing_fp();
+    // The leader's own rotation is an operation too, as `system:ca`
+    // (spec/34-operations.md O19), and ends done once the old CA retires:
+    // the forgotten server is left out of its count.
+    let rot = cps[lead]
+        .manager
+        .operations()
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|o| o.spec.work.kind() == "rotate-ca")
+        .expect("the rotation's operation");
+    assert_eq!(rot.meta.created_by, "system:ca", "{rot:?}");
+    wait_for("the rotation's operation to end", || async {
+        !operation(&cps[lead], &rot.meta.id).running()
+    })
+    .await;
+    let rot = operation(&cps[lead], &rot.meta.id);
+    assert_eq!(
+        rot.status.state,
+        glidex_control_plane::operations::State::Done,
+        "{rot:?}"
+    );
+    assert!(
+        rot.status.message.starts_with("every node renewed from CA"),
+        "{rot:?}"
+    );
 
     // Its control plane starts again, as at boot: its old identity, its
     // Raft state, nobody to talk to.
@@ -10716,6 +10801,28 @@ fn operation(cp: &Cp, id: &str) -> glidex_control_plane::operations::Op {
         .get(id)
         .unwrap()
         .expect("the operation")
+}
+
+/// The long operations' runner on each of `cps` (only the leader's steps
+/// them), for tests whose control planes run no controllers; aborted when
+/// the handles drop.
+fn run_operations(cps: &[Cp]) -> Vec<AbortOnDrop> {
+    cps.iter()
+        .map(|cp| {
+            AbortOnDrop(tokio::spawn(glidex_control_plane::operations::runner::run(
+                cp.manager.clone(),
+            )))
+        })
+        .collect()
+}
+
+/// A task aborted when this drops.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// The audit lines of `id`'s end in `cp`'s store.

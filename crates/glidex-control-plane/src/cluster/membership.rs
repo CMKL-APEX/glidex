@@ -150,7 +150,7 @@ impl Cluster {
         tokio::spawn(async move {
             // The leader's CA tick retries this until it works (and resumes it
             // on a new leader): a failure here is only a delay.
-            if let Err(e) = me.rotate_ca(None).await {
+            if let Err(e) = me.rotate_ca(None, super::rotation::SYSTEM_CA).await {
                 tracing::warn!(
                     "rotating the CA after a server left (the leader will retry): {}",
                     e

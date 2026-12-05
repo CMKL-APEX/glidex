@@ -260,6 +260,17 @@ pub async fn cancel_operation(
     call.detail("operation_kind", serde_json::json!(op.spec.work.kind()));
     let (ent, es) = op.spec.work.target_entity(&op.meta.scope);
     call.require_action(action, ent, es, &[])?;
+    // Going back to the old CA after nodes renewed would cut them off, and
+    // steps 1 and 2 are done before the operation exists (D38).
+    if let Work::RotateCa { .. } = &op.spec.work {
+        let mut e = err(
+            StatusCode::CONFLICT,
+            "conflict",
+            "a CA rotation can't be cancelled".to_string(),
+        );
+        e.details = serde_json::json!({ "operation": op.meta.id });
+        return Err(e);
+    }
     if let Work::ImportImage { image, .. } = &op.spec.work
         && op.running()
     {
