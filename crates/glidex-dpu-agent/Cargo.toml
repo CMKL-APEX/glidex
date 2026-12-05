@@ -21,7 +21,9 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# The aws-lc-rs provider with the hybrid X25519MLKEM768 key exchange first
+# (spec/11-security.md decision 24).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 x509-parser = "0.18"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }

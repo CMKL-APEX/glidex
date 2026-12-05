@@ -34,8 +34,10 @@ pub enum NetError {
     Other(String),
 }
 
+/// glidex-tls's: the hybrid X25519MLKEM768 key exchange first
+/// (spec/11-security.md decision 24).
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    glidex_tls::provider()
 }
 
 /// A node's certificate chain and key, and the CAs it trusts.
@@ -877,5 +879,41 @@ pub async fn serve(
                 _ = async { let _ = stop.wait_for(|s| *s).await; } => { conn.as_mut().graceful_shutdown(); let _ = conn.await; }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// spec/11-security.md decision 24: two nodes' mutual TLS agrees on the
+    /// hybrid post-quantum X25519MLKEM768 key exchange.
+    #[tokio::test]
+    async fn nodes_agree_on_post_quantum_key_exchange() {
+        let ca = super::super::pki::Ca::generate("c1").unwrap();
+        let ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let node = |id: &str| {
+            let key = super::super::pki::NodeKey::generate().unwrap();
+            let csr = key.csr(&[ip], &[]).unwrap();
+            let (cert, _) = ca.sign_node(&csr, id, true, 1, &[ip]).unwrap();
+            TlsMaterial::from_pem(&cert, &key.key_pem(), &ca.cert_pem).unwrap()
+        };
+        let (a, b) = (node("node-a"), node("node-b"));
+        let (c, s) = tokio::io::duplex(1 << 16);
+        let acceptor = tokio_rustls::TlsAcceptor::from(a.server_config().unwrap());
+        let server = tokio::spawn(async move { acceptor.accept(s).await.map(|_| ()) });
+        let t = tokio_rustls::TlsConnector::from(b.client_config().unwrap())
+            .connect(rustls::pki_types::ServerName::IpAddress(ip.into()), c)
+            .await
+            .unwrap();
+        server.await.unwrap().unwrap();
+        assert_eq!(
+            t.get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .unwrap()
+                .name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
     }
 }
