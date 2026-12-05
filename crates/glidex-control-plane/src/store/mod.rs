@@ -200,6 +200,12 @@ pub struct Commit<'a> {
     /// Who asks for the write; `None`: [`Origin::Controller`]. A start
     /// that records an operation is the API's ([`Origin::Api`], D15).
     pub origin: Option<Origin>,
+    /// The record `put_vm` was edited from (the writer's cached copy).
+    /// When the stored record has moved on since, only the fields the
+    /// writer changed are written onto it, so a write that reached the
+    /// store without passing through the cache (another node's status
+    /// write) isn't put back (#769).
+    pub vm_read: Option<&'a Vm>,
 }
 
 pub struct VmStore {
@@ -543,6 +549,12 @@ impl VmStore {
 
     /// Apply a `Commit` in a single write transaction.
     pub fn commit(&self, c: Commit<'_>) -> Result<(), PersistenceError> {
+        self.commit_vm(c).map(|_| ())
+    }
+
+    /// [`Self::commit`], returning the VM record as written: `put_vm`, or
+    /// with `vm_read`, `put_vm`'s changes on the stored record.
+    pub fn commit_vm(&self, c: Commit<'_>) -> Result<Option<Vm>, PersistenceError> {
         let write_txn = self
             .db
             .begin(c.origin.unwrap_or(crate::store::Origin::Controller))?;
@@ -551,9 +563,15 @@ impl VmStore {
             Some(vm) => read_vm(&write_txn, &vm.id)?,
             None => None,
         };
+        let written = match (c.put_vm, c.vm_read, before.as_ref()) {
+            (Some(vm), Some(read), Some(stored)) if stored != read => {
+                Some(onto_stored(stored, read, vm)?)
+            }
+            (vm, _, _) => vm.cloned(),
+        };
         {
             let mut table = write_txn.open_table(VMS_TABLE)?;
-            if let Some(vm) = c.put_vm {
+            if let Some(vm) = &written {
                 let serialized = serde_json::to_vec(vm)?;
                 table.insert(vm.id.as_str(), serialized.as_slice())?;
             }
@@ -585,7 +603,7 @@ impl VmStore {
             push_event(&write_txn, &key, event)?;
         }
         write_txn.commit()?;
-        Ok(())
+        Ok(written)
     }
 
     /// Append to an object's event ring on its own.
@@ -732,6 +750,57 @@ pub fn stored_images(
         None => None,
     };
     Ok((image, kernel))
+}
+
+/// `edited`'s changes from `read` applied to `stored`: a field the writer
+/// left as it read it takes the stored value; one it changed takes its
+/// own. `generation` and `resource_version` move on from the stored ones
+/// by as much as the writer moved them.
+fn onto_stored(stored: &Vm, read: &Vm, edited: &Vm) -> Result<Vm, PersistenceError> {
+    let merged = merge3(
+        serde_json::to_value(stored)?,
+        &serde_json::to_value(read)?,
+        serde_json::to_value(edited)?,
+    );
+    let mut vm: Vm = serde_json::from_value(merged)?;
+    vm.generation = stored.generation + edited.generation.saturating_sub(read.generation);
+    vm.resource_version = stored.resource_version
+        + edited
+            .resource_version
+            .saturating_sub(read.resource_version);
+    Ok(vm)
+}
+
+/// A three-way merge of JSON values: objects key by key, anything else
+/// whole.
+fn merge3(
+    stored: serde_json::Value,
+    read: &serde_json::Value,
+    edited: serde_json::Value,
+) -> serde_json::Value {
+    use serde_json::Value;
+    if edited == *read {
+        return stored;
+    }
+    match (stored, read, edited) {
+        (Value::Object(mut s), Value::Object(r), Value::Object(e)) => {
+            // A key the writer removed (an `Option` it set to `None`).
+            for k in r.keys().filter(|k| !e.contains_key(*k)) {
+                s.remove(k);
+            }
+            for (k, ev) in e {
+                let v = match (r.get(&k), s.remove(&k)) {
+                    (Some(rv), Some(sv)) => merge3(sv, rv, ev),
+                    // A key the writer added, or one the store has since
+                    // removed: the writer's.
+                    _ => ev,
+                };
+                s.insert(k, v);
+            }
+            Value::Object(s)
+        }
+        (_, _, e) => e,
+    }
 }
 
 fn read_vm(tx: &Tx<'_>, id: &str) -> Result<Option<Vm>, PersistenceError> {
@@ -1085,6 +1154,23 @@ mod tests {
             store.load_all().unwrap()[0].config().networks[0].network,
             id
         );
+    }
+
+    /// #769: a three-way merge keeps the store's changes where the writer
+    /// left a value as it read it; the writer's own changes, removals
+    /// included, win.
+    #[test]
+    fn a_merge_keeps_what_only_the_store_changed() {
+        use serde_json::json;
+        let read = json!({"a": 1, "b": {"x": 1, "y": 1}, "c": "keep", "gone": 1, "l": [1]});
+        let stored = json!({"a": 2, "b": {"x": 2, "y": 1}, "c": "keep", "gone": 1, "l": [1, 2]});
+        let edited = json!({"a": 1, "b": {"x": 1, "y": 3}, "c": "mine", "new": 1, "l": [1]});
+        assert_eq!(
+            merge3(stored.clone(), &read, edited),
+            json!({"a": 2, "b": {"x": 2, "y": 3}, "c": "mine", "new": 1, "l": [1, 2]})
+        );
+        // A writer that changed nothing writes the stored record.
+        assert_eq!(merge3(stored.clone(), &read, read.clone()), stored);
     }
 
     /// A commit reserves a NIC's address only for a MAC no other VM's NIC
