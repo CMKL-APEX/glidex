@@ -573,7 +573,10 @@ issues. LM4 needs LM2 and LM3. LM5 and LM6 need LM4.
 - **O3 Shared-directory datastores.** Moving the shim's lock file (S16)
   to the target at the switch, and NFS's own behaviour during a move.
 - **O4 Drain and evacuation.** Should `node drain` migrate running VMs
-  that can migrate, and stop the rest?
+  that can migrate, and stop the rest? Settled 2026-12-05 by
+  34-operations.md O15: no; `node drain` stays a mark, and
+  `gxctl node evacuate` migrates what can move and leaves the rest
+  running (the `evacuate` operation, D33–D35).
 - **O5 Nested virtualization.** Settled 2026-11-19: on by default
   (decision 10).
 - **O6 Who reads KVM's CPUID (LM2).** Settled 2026-11-19: a root step
