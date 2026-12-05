@@ -169,21 +169,15 @@ pub(crate) async fn op(client: &ApiClient, args: &[&str]) {
             }
         }
         ("watch", Some(id)) => watch(client, id).await,
-        ("cancel", Some(id)) => match cancel(client, id).await {
-            Ok(o) => {
-                if state(&o) == "running" {
-                    println!(
-                        "{} cancel asked; operation {} ends when its runner stops it (op watch {})",
-                        "OK:".green(),
-                        o.id,
-                        o.id
-                    );
-                } else {
-                    println!("Operation {} has already ended: {}", o.id, state(&o));
-                }
+        ("cancel", Some(id)) => {
+            // Read first: a cancel that ends the operation at once (an
+            // image pull's, D29) is told from one that came too late.
+            let was_running = get(client, id).await.is_ok_and(|o| state(&o) == "running");
+            match cancel(client, id).await {
+                Ok(o) => println!("{}", cancel_line(&o, was_running)),
+                Err(e) => err(e),
             }
-            Err(e) => err(e),
-        },
+        }
         _ => usage(USAGE),
     }
 }
@@ -223,6 +217,39 @@ async fn list(client: &ApiClient, args: &[&str]) {
 
 /// Asks operation `id` to stop (`CancelOperation`): answers it as it is
 /// then, running with its cancel asked, or ended already.
+/// What `op cancel` did: asked a runner to stop, ended the operation
+/// itself, or came after it had ended.
+fn cancel_line(o: &Operation, was_running: bool) -> String {
+    match state(o).as_str() {
+        "running" => format!(
+            "{} cancel asked; operation {} ends when its runner stops it (op watch {})",
+            "OK:".green(),
+            o.id,
+            o.id
+        ),
+        "cancelled" if was_running => format!("{} operation {}", "Cancelled:".green(), o.id),
+        s => format!("Operation {} has already ended: {s}", o.id),
+    }
+}
+
+async fn get(client: &ApiClient, id: &str) -> Result<Operation, String> {
+    let c = rpc(client).await?;
+    let req = GetOperationRequest {
+        id: id.into(),
+        ..Default::default()
+    };
+    c.get_operation(req)
+        .await
+        .map(|r| {
+            r.into_owned()
+                .operation
+                .as_option()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map_err(rpc_err)
+}
+
 pub(crate) async fn cancel(client: &ApiClient, id: &str) -> Result<Operation, String> {
     let c = rpc(client).await?;
     let req = CancelOperationRequest {
@@ -389,6 +416,29 @@ mod tests {
         assert_eq!(progress(&fresh), "-");
         fresh.total = 2;
         assert_eq!(progress(&fresh), "0/2 steps");
+    }
+
+    #[test]
+    fn a_cancel_says_whether_it_ended_the_operation() {
+        colored::control::set_override(false);
+        let mut o = sample();
+        assert!(cancel_line(&o, true).starts_with("OK: cancel asked;"));
+        // An image pull's cancel ends it at once (D29): this call did it.
+        o.state = OperationState::OPERATION_STATE_CANCELLED.into();
+        assert_eq!(
+            cancel_line(&o, true),
+            "Cancelled: operation 0123456789abcdef"
+        );
+        // It had ended before the call.
+        assert_eq!(
+            cancel_line(&o, false),
+            "Operation 0123456789abcdef has already ended: cancelled"
+        );
+        o.state = OperationState::OPERATION_STATE_DONE.into();
+        assert_eq!(
+            cancel_line(&o, true),
+            "Operation 0123456789abcdef has already ended: done"
+        );
     }
 
     #[test]

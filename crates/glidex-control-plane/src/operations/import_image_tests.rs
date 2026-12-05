@@ -408,6 +408,49 @@ async fn a_catalog_pull_ends_when_its_kernel_has() {
     assert!(o.status.message.contains("wasn't extracted"), "{o:?}");
 }
 
+/// O11 with D29: a catalog pull cancelled by deleting its image takes its
+/// kernel record with it, so no failed kernel is left behind; a kernel that
+/// was extracted stays when its image is deleted.
+#[tokio::test]
+async fn a_cancelled_pull_leaves_no_kernel_behind() {
+    let (_d, m) = manager().await;
+    let ops = m.operations().clone();
+    let (_, op) = m
+        .__start_pull_for_tests(new_image("noble"), Some("noble-kernel".into()), "api:u1")
+        .unwrap();
+    let op = op.unwrap();
+    let Work::ImportImage {
+        kernel: Some(kid), ..
+    } = op.spec.work.clone()
+    else {
+        panic!("a kernel: {:?}", op.spec.work);
+    };
+    download(&m, "id-noble", downloading(5, 10));
+    m.delete_image("noble", "api:u3").await.unwrap();
+    assert_eq!(stored(&m, "id-noble"), None);
+    assert_eq!(stored(&m, &kid), None, "its kernel went with it");
+    let (o, ended) = step(&ops, &op.meta.id);
+    assert!(ended);
+    assert_eq!(o.status.state, State::Cancelled);
+
+    // Pulled with its kernel: deleting the image keeps the kernel.
+    let (_, op) = m
+        .__start_pull_for_tests(new_image("jammy"), Some("jammy-kernel".into()), "api:u1")
+        .unwrap();
+    let op = op.unwrap();
+    let Work::ImportImage {
+        kernel: Some(kid), ..
+    } = op.spec.work.clone()
+    else {
+        panic!("a kernel: {:?}", op.spec.work);
+    };
+    download(&m, "id-jammy", ImageStatus::Ready);
+    download(&m, &kid, ImageStatus::Ready);
+    m.delete_image("jammy", "api:u3").await.unwrap();
+    assert_eq!(stored(&m, "id-jammy"), None);
+    assert_eq!(stored(&m, &kid).unwrap().status, ImageStatus::Ready);
+}
+
 /// O12: a download a new leader restarts from zero: the progress goes back
 /// (the runner allows it for this kind), and the message says so.
 #[tokio::test]
