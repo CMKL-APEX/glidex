@@ -2299,7 +2299,8 @@ impl VmManager {
     }
 
     /// Persist `vm` (with `events`) and update the cache. The caller holds
-    /// the map's write lock (`vms`).
+    /// the map's write lock (`vms`), and edited `vm` from the cached
+    /// record: only what it changed is written onto the stored one (#769).
     pub(crate) fn put_locked(
         &self,
         vms: &mut HashMap<String, Vm>,
@@ -2307,11 +2308,15 @@ impl VmManager {
         events: Vec<Event>,
     ) -> Result<Vm, VmManagerError> {
         let key = event_key("vm", &vm.id);
-        self.store.commit(Commit {
-            put_vm: Some(&vm),
-            events: events.into_iter().map(|e| (key.clone(), e)).collect(),
-            ..Default::default()
-        })?;
+        let vm = self
+            .store
+            .commit_vm(Commit {
+                put_vm: Some(&vm),
+                vm_read: vms.get(&vm.id),
+                events: events.into_iter().map(|e| (key.clone(), e)).collect(),
+                ..Default::default()
+            })?
+            .unwrap_or(vm);
         vms.insert(vm.id.clone(), vm.clone());
         self.notify_changed();
         Ok(vm)
@@ -4002,15 +4007,19 @@ impl VmManager {
             }
             // Not a spec change: no new generation, nothing to reconcile.
             vm.resource_version += 1;
-            self.store.commit(Commit {
-                put_vm: Some(&vm),
-                put_disks: disk_writes.iter().collect(),
-                events: events
-                    .into_iter()
-                    .map(|ev| (event_key("vm", &vm.id), ev))
-                    .collect(),
-                ..Default::default()
-            })?;
+            let vm = self
+                .store
+                .commit_vm(Commit {
+                    put_vm: Some(&vm),
+                    vm_read: Some(&cur),
+                    put_disks: disk_writes.iter().collect(),
+                    events: events
+                        .into_iter()
+                        .map(|ev| (event_key("vm", &vm.id), ev))
+                        .collect(),
+                    ..Default::default()
+                })?
+                .unwrap_or(vm);
             for d in &disk_writes {
                 self.images.cache_disk(d);
             }
@@ -4041,16 +4050,20 @@ impl VmManager {
         } else {
             Vec::new()
         };
-        self.store.commit(Commit {
-            put_vm: Some(&vm),
-            put_disks: disk_writes.iter().collect(),
-            events: events
-                .into_iter()
-                .map(|ev| (event_key("vm", &vm.id), ev))
-                .collect(),
-            reserve_ips,
-            ..Default::default()
-        })?;
+        let vm = self
+            .store
+            .commit_vm(Commit {
+                put_vm: Some(&vm),
+                vm_read: Some(&cur),
+                put_disks: disk_writes.iter().collect(),
+                events: events
+                    .into_iter()
+                    .map(|ev| (event_key("vm", &vm.id), ev))
+                    .collect(),
+                reserve_ips,
+                ..Default::default()
+            })?
+            .unwrap_or(vm);
         for d in &disk_writes {
             self.images.cache_disk(d);
         }
@@ -7323,6 +7336,57 @@ mod tests {
 
     fn test_config(json: serde_json::Value) -> VmConfig {
         serde_json::from_value(json).unwrap()
+    }
+
+    /// #769: a status write that reached the store but not yet the cache
+    /// (another node's, through Raft) outlives a spec write made from the
+    /// cache in between.
+    #[tokio::test]
+    async fn a_spec_write_keeps_a_status_stored_behind_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = VmManager::with_db_path(dir.path().join("t.db")).unwrap();
+        let mut vm = Vm::new(
+            "v".into(),
+            test_config(serde_json::json!({
+                "vcpu_count": 1, "mem_size_mib": 512, "rootfs_path": "/r", "kernel_args": ""
+            })),
+        );
+        vm.spec.power = PowerState::Running;
+        manager.store.save(&vm).unwrap();
+        manager.vms.write().await.insert(vm.id.clone(), vm.clone());
+
+        // The VM's node reports it running: in the store only.
+        let mut reported = vm.clone();
+        reported.status.phase = VmPhase::Running;
+        reported.status.observed_generation = vm.generation;
+        reported.status.launch_failures = 3;
+        reported.resource_version += 1;
+        manager.store.save(&reported).unwrap();
+
+        let (out, _) = manager
+            .set_power(
+                &vm.id,
+                PowerState::Stopped,
+                Some(5),
+                QuotaMode::MayExceed,
+                "t",
+                None,
+            )
+            .await
+            .unwrap();
+        let stored = manager
+            .store
+            .load_all()
+            .unwrap()
+            .into_iter()
+            .find(|v| v.id == vm.id)
+            .unwrap();
+        assert_eq!(stored, out, "the cache holds what was written");
+        assert_eq!(stored.status, reported.status, "the reported status stays");
+        assert_eq!(stored.spec.power, PowerState::Stopped);
+        assert_eq!(stored.spec.stop_grace_secs, 5);
+        assert_eq!(stored.generation, vm.generation + 1);
+        assert_eq!(stored.resource_version, reported.resource_version + 1);
     }
 
     /// spec/31-dpu.md §12.2: a DPU NIC's VF is held like a VFIO device, so
