@@ -41,7 +41,6 @@ dirs = "7"
 sha-crypt = "0.6.0"
 getrandom = "0.4"
 sha2 = "0.11"
-ring = "0.17"
 futures-util = "0.3"
 bytes = "1"
 # Unpacking the pinned Debian OVMF package (images/firmware.rs)
@@ -70,8 +69,8 @@ glidex-api = { path = "../glidex-api" }
 # The hyperstor datastore driver (spec/24-storage.md §11.2): hyperstor's
 # cluster API client and its certificate helpers, from hyperstor's
 # repository, pinned (as hyperstor pins glidex's crates).
-hyperstor-api = { git = "https://github.com/CMKL-APEX/hyperstor", rev = "bbf869c395d22c1e33fddf10efe5c12e61b5834d", features = ["client"] }
-hyperstor-pki = { git = "https://github.com/CMKL-APEX/hyperstor", rev = "bbf869c395d22c1e33fddf10efe5c12e61b5834d" }
+hyperstor-api = { git = "https://github.com/CMKL-APEX/hyperstor", rev = "2d438d81a4fb6288fcf8df5ede16aad56386a0aa", features = ["client"] }
+hyperstor-pki = { git = "https://github.com/CMKL-APEX/hyperstor", rev = "2d438d81a4fb6288fcf8df5ede16aad56386a0aa" }
 connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "axum", "client", "client-tls"] }
 connectrpc-health = "=0.9.0"
 # Server reflection on api.sock (spec/18-grpc.md §3), for grpcurl and buf curl.
@@ -91,8 +90,8 @@ url = "2"
 # Replicated control plane (spec/14-clustering.md D1); pinned, upgrades reviewed like the CH/OVS pins.
 async-trait = "0.1"
 openraft = { version = "=0.9.26", features = ["serde", "storage-v2", "generic-snapshot-data"] }
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
-x509-parser = { version = "0.18", features = ["verify"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs", "x509-parser"] }
+x509-parser = { version = "0.18", features = ["verify-aws"] }
 time = "0.3"
 
 [features]

@@ -1,7 +1,7 @@
 //! Connector secrets (spec/19-tenancy.md §13, D21).
 //!
 //! Each directory has a random **data key** that encrypts its connectors'
-//! secrets with ChaCha20-Poly1305 (`ring`; a random 96-bit nonce per
+//! secrets with ChaCha20-Poly1305 (`aws-lc-rs`; a random 96-bit nonce per
 //! value, the directory, connector, field and key id as associated data).
 //! Data keys are stored wrapped by the host's **KEK**: the systemd
 //! credential `secrets-kek`, or the file `auth.secrets_key`, 32 random
@@ -9,8 +9,8 @@
 //! feeds or departure bundles. A cluster's servers share it: the leader
 //! sends it with the CA key to each new server (14-clustering.md §12.1).
 
+use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use base64::Engine as _;
-use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::path::{Path, PathBuf};
@@ -323,6 +323,25 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Secrets sealed while glidex used `ring` still open: this value was
+    /// sealed by `ring` 0.17.14 with a fixed test key, nonce and AAD.
+    #[test]
+    fn a_value_sealed_by_ring_still_opens() {
+        let open = |aad: &[u8]| {
+            open_with(
+                &[7u8; 32],
+                aad,
+                "AQIDBAUGBwgJCgsM",
+                "v3Y9wHnYVlwC5LDWXF5hKrM2Oy9em4NohQb6gOgh",
+            )
+        };
+        assert_eq!(
+            open(b"glidex-test-vector").unwrap().as_slice(),
+            b"sealed-by-ring"
+        );
+        assert!(open(b"another-aad").is_err());
+    }
 
     #[test]
     fn round_trip_and_binding() {

@@ -1374,7 +1374,7 @@ every tenant of the directory may opt in (D98).
 ## 13. Directory secrets (D21, D27)
 
 - Each directory has its own **data key**, random, wrapping its
-  connector secrets with ChaCha20-Poly1305 (`ring`, a random 96-bit
+  connector secrets with ChaCha20-Poly1305 (`aws-lc-rs`, a random 96-bit
   nonce per value; AAD = `directory_id ‖ connector_id ‖ field`). Data
   keys are wrapped by the host's KEK (32 random bytes: the systemd
   credential `secrets-kek`, else the file `auth.secrets_key`, default
@@ -2240,7 +2240,9 @@ Decided while building:
   API connectors key identities `conn:<id>`.
 - **ChaCha20-Poly1305 from `ring`** rather than XChaCha: `ring` is
   already a dependency, and random 96-bit nonces are safe for the few
-  values a directory seals.
+  values a directory seals. Since glidex dropped `ring`, the same cipher
+  comes from `aws-lc-rs`; the sealed format is unchanged, so stored
+  secrets open as before.
 - **The KEK defaults to a file next to the database** so a plain
   install keeps its secrets across restarts; without a path (embedding,
   tests) it is a one-off key, with a warning.
