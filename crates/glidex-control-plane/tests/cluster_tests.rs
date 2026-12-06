@@ -8473,6 +8473,21 @@ async fn ovn_is_a_cluster_setting_every_node_follows() {
     })
     .await;
 
+    // The settings a GET returns go back as they are: the PUT ignores
+    // updated_by and updated_at rather than refusing them.
+    let (_, v) = call(&server, "GET", "/cluster/settings/ovn", None, &[]).await;
+    assert!(v["settings"]["updated_by"].is_string(), "{v}");
+    let (s, w) = call(
+        &server,
+        "PUT",
+        "/cluster/settings/ovn",
+        Some(v["settings"].clone()),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert_eq!(w["enabled"], true, "{w}");
+
     // Off is refused while a cluster network exists.
     let (s, n) = call(&server, "POST", "/networks", Some(json!({ "name": "c-net", "mode": "NETWORK_MODE_ISOLATED", "scope": "NETWORK_SCOPE_CLUSTER", "subnet": "10.89.40.0/24" })), &[]).await;
     assert_eq!(s, StatusCode::CREATED, "{n}");

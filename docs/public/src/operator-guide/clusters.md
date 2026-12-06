@@ -1061,9 +1061,9 @@ From the command line, `gxctl cluster ovn` shows the settings, and
 `gxctl cluster ovn edge --gateway-nodes node1,node2` changes only the
 gateway nodes, keeping every other setting (the other edge fields have
 flags of their own); `gxctl cluster ovn edge --clear` removes the shared
-edge. Over the API, `PUT /cluster/settings/ovn` replaces
-all of the OVN settings: send back what `GET` returned under `settings`,
-without `updated_by` and `updated_at`, with your change.
+edge. Over the API, `PUT /cluster/settings/ovn` replaces all of the OVN
+settings: send back what `GET` returned under `settings` with your change
+(its `updated_by` and `updated_at` are ignored).
 
 The same settings can be given in a server's `control-plane.json`
 under `cluster.ovn` (`edge` with `physnet`, `external_cidr`, `gateway`,

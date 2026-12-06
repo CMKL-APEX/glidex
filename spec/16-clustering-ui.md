@@ -513,6 +513,10 @@ installed) and every server `features.ovn_central` (`ovn-northd` is).
 The message names the nodes and the fix (`sudo glidex-install --ovn`
 there). Nodes report both in their status from now on.
 
+The PUT replaces every field, so a client sends back the `settings` a
+GET returned with its change. Their `updated_by` and `updated_at` are
+accepted and ignored: the server sets both.
+
 **Outdated OVN.** Each node in `GET /cluster/settings/ovn` also carries
 `outdated`: why it can't run the cluster's logical flows, when its
 `ovn-controller` is an older release than the cluster's ovn-northd (the

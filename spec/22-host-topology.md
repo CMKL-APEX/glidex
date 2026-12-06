@@ -938,7 +938,8 @@ setting. Devices no pool covers may form discovered pools (§9.1b).
   grants in force and their source (the setting, or this server's file
   until one is written); `PUT /cluster/settings/pci`
   (`configurePciPools`, in `host.cluster.critical`: system admins, with
-  step-up) replaces them, checked as a file's pools are (overlap, an
+  step-up) replaces them (the `updated_by` and `updated_at` a GET
+  returns are accepted and ignored), checked as a file's pools are (overlap, an
   empty `vf_of`) and refused (`409`) when it removes or renames a pool
   that VMs' `devices` or `gpus` requests, or a tenant pool's `from`,
   name, listing them. `gxctl pci pool
