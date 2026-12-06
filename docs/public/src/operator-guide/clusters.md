@@ -1016,7 +1016,7 @@ Every node needs OVN installed (the default). If the Cluster page's
 **OVN** card lists a node as missing it, re-run the installer there with
 `--ovn`. Then **Enable OVN…** on that card. Every node follows within a
 minute, without a restart: servers start OVN's databases, every node
-becomes a chassis.
+becomes a chassis. From the command line: `gxctl cluster ovn on`.
 
 You can instead set it in a server's `/etc/glidex/control-plane.json`
 (`"cluster": {"ovn": {"enabled": true}}`) and restart the control plane;
@@ -1024,7 +1024,8 @@ saving in the UI makes the setting the cluster's.
 
 With OVN on, the **OVN** card shows tunnels between nodes, and nodes
 whose OVN is out of date. **OVN settings…** holds the rest. **Disable
-OVN…** is there too, once no cluster network is left.
+OVN…** is there too, once no cluster network is left (`gxctl cluster ovn
+off`).
 
 ### OVN settings
 
@@ -1059,7 +1060,8 @@ addresses on the LAN that nothing else uses.
 From the command line, `gxctl cluster ovn` shows the settings, and
 `gxctl cluster ovn edge --gateway-nodes node1,node2` changes only the
 gateway nodes, keeping every other setting (the other edge fields have
-flags of their own). Over the API, `PUT /cluster/settings/ovn` replaces
+flags of their own); `gxctl cluster ovn edge --clear` removes the shared
+edge. Over the API, `PUT /cluster/settings/ovn` replaces
 all of the OVN settings: send back what `GET` returned under `settings`,
 without `updated_by` and `updated_at`, with your change.
 

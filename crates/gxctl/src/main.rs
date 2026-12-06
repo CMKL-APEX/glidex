@@ -696,8 +696,12 @@ fn help_text() -> String {
         "node ovn <node> [--map PHYSNET=BRIDGE]... [--unmap PHYSNET]... [--br-int auto|system|netdev]".cyan()
     );
     line!(
-        "  {} - OVN settings; change only the shared edge's fields named",
-        "cluster ovn | cluster ovn edge [--gateway-nodes N1,N2] [--physnet P] [--external-cidr C] [--gateway IP] [--external-ip IP] [--external-pool C | --no-external-pool]".cyan()
+        "  {} - OVN settings; turn OVN on or off, keeping every other setting",
+        "cluster ovn | cluster ovn on|off".cyan()
+    );
+    line!(
+        "  {} - Change only the shared edge's fields named, or clear it",
+        "cluster ovn edge [--gateway-nodes N1,N2] [--physnet P] [--external-cidr C] [--gateway IP] [--external-ip IP] [--external-pool C | --no-external-pool] | --clear".cyan()
     );
     line!(
         "  {} - Long operations: list, show, follow until they end, cancel",
