@@ -680,7 +680,7 @@ fn help_text() -> String {
         "delete <name|id> [--keep-disk]".cyan()
     );
     line!(
-        "  {} <init|join|join-token|status|promote|transfer-leader|snapshot> - Form or inspect the cluster",
+        "  {} <init|join|join-token|status|promote|transfer-leader|snapshot|ovn> - Form or inspect the cluster",
         "cluster".cyan()
     );
     line!(
@@ -690,6 +690,14 @@ fn help_text() -> String {
     line!(
         "  {} - Move a node's running VMs off it, one live migration at a time",
         "node evacuate <node> [--no-wait] [--cancel]".cyan()
+    );
+    line!(
+        "  {} - A node's br-int datapath and physical networks; change only those named",
+        "node ovn <node> [--map PHYSNET=BRIDGE]... [--unmap PHYSNET]... [--br-int auto|system|netdev]".cyan()
+    );
+    line!(
+        "  {} - OVN settings; change only the shared edge's fields named",
+        "cluster ovn | cluster ovn edge [--gateway-nodes N1,N2] [--physnet P] [--external-cidr C] [--gateway IP] [--external-ip IP] [--external-pool C | --no-external-pool]".cyan()
     );
     line!(
         "  {} - Long operations: list, show, follow until they end, cancel",
@@ -760,6 +768,10 @@ fn help_text() -> String {
     );
     line!("  {}  - Delete a network", "network-rm <name>".cyan());
     line!("  {}           - List glidex OVS bridges", "bridges".cyan());
+    line!(
+        "  {} - Create or delete a glidex bridge (an uplink needs one)",
+        "bridge add <name> [--datapath system|netdev] [--mtu N] | bridge rm <name>".cyan()
+    );
     line!("  {}  - List a bridge's uplinks", "uplinks <bridge>".cyan());
     line!(
         "  {} - Add an uplink (kernel/AF_XDP/DPDK)",
@@ -1208,6 +1220,7 @@ const COMMANDS: &[&str] = &[
     "network-add",
     "network-rm",
     "bridges",
+    "bridge",
     "uplinks",
     "uplink-add",
     "uplink-reapply",
@@ -1747,6 +1760,7 @@ async fn handle_words(words: &[String], client: &CliClient) -> bool {
         },
 
         "bridges" => host::bridges(client).await,
+        "bridge" => host::bridge(client, &parts[1..]).await,
 
         "ovs" => host::ovs(client, &parts[1..]).await,
 

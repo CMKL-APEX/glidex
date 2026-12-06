@@ -15,6 +15,7 @@ use buffa_types::google::protobuf::Timestamp;
 use colored::Colorize;
 use glidex_api::proto::glidex::cluster::v1::*;
 use hyper::Method;
+use std::collections::BTreeMap;
 use tabled::{Table, Tabled};
 use zeroize::Zeroizing;
 
@@ -377,6 +378,7 @@ pub async fn cluster(client: &ApiClient, args: &[&str]) {
                 v.servers.join(", ")
             );
         }
+        Some("ovn") => cluster_ovn(client, &args[1..]).await,
         Some("status") | None => {
             let v = answer!(
                 svc!(rpc(client)).get_cluster_status(GetClusterStatusRequest {
@@ -588,6 +590,302 @@ fn find_node(nodes: &[Node], key: &str) -> Option<String> {
         .filter_map(|n| n.meta.as_option().map(|m| (m, n.spec.as_option())))
         .find(|(m, s)| m.id == key || s.is_some_and(|s| s.name == key))
         .map(|(m, _)| m.id.clone())
+}
+
+// ---- OVN: a node's br-int and physical networks, the shared edge ----------
+
+const NODE_OVN_USAGE: &str = "Usage: node ovn <node> [--map PHYSNET=BRIDGE]... [--unmap PHYSNET]... [--br-int auto|system|netdev]";
+
+/// A node's own mappings after `--map` and `--unmap` (the others stay);
+/// `None` when neither is given.
+fn next_mappings<'a>(
+    own: impl IntoIterator<Item = (&'a String, &'a String)>,
+    args: &[&str],
+) -> Result<Option<BTreeMap<String, String>>, String> {
+    let maps = flag_values(args, "--map");
+    let unmaps = flag_values(args, "--unmap");
+    if maps.is_empty() && unmaps.is_empty() {
+        return Ok(None);
+    }
+    let mut next: BTreeMap<String, String> = own
+        .into_iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for p in unmaps {
+        if next.remove(p).is_none() {
+            return Err(format!(
+                "--unmap {p}: the node has no mapping of its own for {p}"
+            ));
+        }
+    }
+    for m in maps {
+        let Some((p, b)) = m
+            .split_once('=')
+            .filter(|(p, b)| !p.is_empty() && !b.is_empty())
+        else {
+            return Err(format!(
+                "--map {m}: use PHYSNET=BRIDGE, e.g. uplink=gxbr-up"
+            ));
+        };
+        next.insert(p.to_string(), b.to_string());
+    }
+    Ok(Some(next))
+}
+
+/// `a=x, b=y`, sorted; `-` for none.
+fn mapping_words<'a>(m: impl IntoIterator<Item = (&'a String, &'a String)>) -> String {
+    let sorted: BTreeMap<&String, &String> = m.into_iter().collect();
+    if sorted.is_empty() {
+        return "-".into();
+    }
+    sorted
+        .iter()
+        .map(|(p, b)| format!("{p}={b}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What `node ovn` prints: the br-int setting and what runs, the node's
+/// own mappings and all it maps (its file's included).
+fn node_ovn_lines(
+    name: &str,
+    setting: &EnumValue<BrIntDatapath>,
+    current: Option<&str>,
+    own: &str,
+    all: &str,
+) -> Vec<String> {
+    let setting = match enum_word(setting, "BR_INT_DATAPATH_") {
+        w if w.is_empty() || w == "unspecified" => "auto".to_string(),
+        w => w,
+    };
+    vec![
+        format!("{}", name.cyan()),
+        format!(
+            "  br-int datapath: {setting} (runs {})",
+            current.unwrap_or("?")
+        ),
+        format!("  own mappings:    {own}"),
+        format!("  maps (all):      {all}"),
+    ]
+}
+
+/// `node ovn <node> [--map P=B]… [--unmap P]… [--br-int …]`: show a node's
+/// OVN settings, or change only those named.
+async fn node_ovn(client: &ApiClient, args: &[&str]) {
+    let Some(key) = positional(args, &["--map", "--unmap", "--br-int"])
+        .first()
+        .copied()
+    else {
+        return usage(NODE_OVN_USAGE);
+    };
+    let nodes = match list_nodes(client).await {
+        Ok(n) => n,
+        Err(e) => return err(e),
+    };
+    let Some(node) = nodes.iter().find(|n| {
+        n.meta.as_option().is_some_and(|m| m.id == key)
+            || n.spec.as_option().is_some_and(|s| s.name == key)
+    }) else {
+        return err(format!("no node {key}"));
+    };
+    let id = node
+        .meta
+        .as_option()
+        .map(|m| m.id.clone())
+        .unwrap_or_default();
+    let spec = node.spec.as_option().cloned().unwrap_or_default();
+    let name = if spec.name.is_empty() {
+        id.clone()
+    } else {
+        spec.name.clone()
+    };
+    let mappings = match next_mappings(&spec.bridge_mappings, args) {
+        Ok(m) => m,
+        Err(e) => return err(e),
+    };
+    let br_int = match flag_value(args, "--br-int") {
+        None => None,
+        Some(w) => match from_word::<BrIntDatapath>(w, "BR_INT_DATAPATH_") {
+            Some(d) => Some(d),
+            None => return err(format!("unknown --br-int {w}: use auto, system or netdev")),
+        },
+    };
+    if mappings.is_none() && br_int.is_none() {
+        let features = node
+            .status
+            .as_option()
+            .and_then(|s| s.features.as_option())
+            .cloned()
+            .unwrap_or_default();
+        for l in node_ovn_lines(
+            &name,
+            &spec.br_int_datapath,
+            features.br_int_datapath.as_deref(),
+            &mapping_words(&spec.bridge_mappings),
+            &mapping_words(&features.physnets),
+        ) {
+            println!("{l}");
+        }
+        return;
+    }
+    let s = svc!(node_rpc(client));
+    let set = mappings.is_some();
+    let r = answer!(s.configure_node_ovn(ConfigureNodeOvnRequest {
+        id,
+        br_int_datapath: br_int.map(Into::into).unwrap_or_default(),
+        bridge_mappings: mappings.unwrap_or_default().into_iter().collect(),
+        set_bridge_mappings: set,
+        ..Default::default()
+    }));
+    println!(
+        "{} the node applies it within half a minute",
+        "Saved:".green()
+    );
+    for l in node_ovn_lines(
+        &name,
+        &r.br_int_datapath,
+        r.current.as_deref(),
+        &mapping_words(&r.bridge_mappings),
+        &mapping_words(&r.physnets),
+    ) {
+        println!("{l}");
+    }
+}
+
+const CLUSTER_OVN_USAGE: &str = "Usage: cluster ovn | cluster ovn edge [--gateway-nodes N1,N2,...] [--physnet P] [--external-cidr CIDR] [--gateway IP] [--external-ip IP] [--external-pool CIDR | --no-external-pool]";
+
+/// What `cluster ovn` prints.
+fn ovn_settings_lines(v: &GetOvnSettingsResponse) -> Vec<String> {
+    let source = enum_word(&v.source, "OVN_SETTINGS_SOURCE_");
+    let Some(s) = v.settings.as_option() else {
+        return vec![format!(
+            "OVN: {}",
+            if v.enabled == Some(true) { "on" } else { "off" }
+        )];
+    };
+    let mut out = vec![format!(
+        "OVN: {} (settings from {})",
+        if s.enabled {
+            "on".green().to_string()
+        } else {
+            "off".to_string()
+        },
+        if source == "file" {
+            "a server's control-plane.json"
+        } else {
+            "the cluster"
+        }
+    )];
+    if let Some(m) = s.underlay_mtu {
+        out.push(format!("  underlay MTU:  {m}"));
+    }
+    if !s.dns_servers.is_empty() {
+        out.push(format!("  DNS servers:   {}", s.dns_servers.join(", ")));
+    }
+    match s.edge.as_option() {
+        None => out.push("  shared edge:   none".into()),
+        Some(e) => {
+            out.push("  shared edge:".into());
+            out.push(format!("    physical network: {}", e.physnet));
+            out.push(format!("    external network: {}", e.external_cidr));
+            out.push(format!("    gateway:          {}", e.gateway));
+            out.push(format!("    edge address:     {}", e.external_ip));
+            if let Some(p) = &e.external_pool {
+                out.push(format!("    VPC router pool:  {p}"));
+            }
+            out.push(format!(
+                "    gateway nodes:    {} (by priority)",
+                e.gateway_nodes.join(", ")
+            ));
+        }
+    }
+    out
+}
+
+/// The settings `cluster ovn edge …` puts: what is there now, with only
+/// the fields given changed.
+fn edge_request(now: &OvnSettings, args: &[&str]) -> Result<PutOvnSettingsRequest, String> {
+    let mut e = now.edge.as_option().cloned().unwrap_or_default();
+    let mut changed = false;
+    let mut set = |flag: &str, field: &mut String| {
+        if let Some(v) = flag_value(args, flag) {
+            *field = v.to_string();
+            changed = true;
+        }
+    };
+    set("--physnet", &mut e.physnet);
+    set("--external-cidr", &mut e.external_cidr);
+    set("--gateway", &mut e.gateway);
+    set("--external-ip", &mut e.external_ip);
+    if let Some(p) = flag_value(args, "--external-pool") {
+        e.external_pool = Some(p.to_string());
+        changed = true;
+    }
+    if has_flag(args, "--no-external-pool") {
+        e.external_pool = None;
+        changed = true;
+    }
+    if let Some(g) = flag_value(args, "--gateway-nodes") {
+        e.gateway_nodes = g
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(String::from)
+            .collect();
+        changed = true;
+    }
+    if !changed {
+        return Err(CLUSTER_OVN_USAGE.into());
+    }
+    Ok(PutOvnSettingsRequest {
+        enabled: now.enabled,
+        underlay_mtu: now.underlay_mtu,
+        nat_supernet: now.nat_supernet.clone(),
+        edge: e.into(),
+        snat_ct_zones: now.snat_ct_zones.clone(),
+        dns_servers: now.dns_servers.clone(),
+        ..Default::default()
+    })
+}
+
+/// `cluster ovn` / `cluster ovn edge …`: show the OVN settings, or change
+/// the shared edge's named fields and keep everything else (the PUT
+/// replaces all of the settings, so they are read first).
+async fn cluster_ovn(client: &ApiClient, args: &[&str]) {
+    let s = svc!(rpc(client));
+    let now = answer!(s.get_ovn_settings(GetOvnSettingsRequest::default()));
+    match args.first().copied() {
+        None | Some("show") => {
+            for l in ovn_settings_lines(&now) {
+                println!("{l}");
+            }
+        }
+        Some("edge") => {
+            let current = now.settings.as_option().cloned().unwrap_or_default();
+            let req = match edge_request(&current, &args[1..]) {
+                Ok(r) => r,
+                Err(e) => return usage(&e),
+            };
+            if enum_word(&now.source, "OVN_SETTINGS_SOURCE_") == "file" {
+                println!(
+                    "{} the settings came from a server's control-plane.json; saving keeps them in the cluster from now on",
+                    "Note:".dimmed()
+                );
+            }
+            let r = answer!(s.put_ovn_settings(req));
+            println!("{}", "Saved.".green());
+            let view = GetOvnSettingsResponse {
+                enabled: r.enabled,
+                source: r.source,
+                settings: r.settings,
+                ..Default::default()
+            };
+            for l in ovn_settings_lines(&view) {
+                println!("{l}");
+            }
+        }
+        Some(_) => usage(CLUSTER_OVN_USAGE),
+    }
 }
 
 /// What `node drain|undrain` prints.
@@ -1109,6 +1407,7 @@ pub(crate) fn topology_lines(
 /// `nodes`, `node <id>`, `node drain|undrain|evacuate|remove|forget|purge|rejoin-token|detach|import|topology …`
 pub async fn node(client: &ApiClient, args: &[&str]) {
     match args.first().copied() {
+        Some("ovn") => node_ovn(client, &args[1..]).await,
         Some(op @ ("drain" | "undrain")) => {
             let Some(key) = args.get(1) else {
                 return usage(&format!("Usage: node {op} <node>"));
@@ -2100,5 +2399,130 @@ mod tests {
         assert_eq!(r.networks["web"], "web2");
         assert_eq!(r.credentials["s1/bob"], "bob2");
         assert!(r.dry_run && !r.over_quota);
+    }
+}
+
+#[cfg(test)]
+mod ovn_tests {
+    use super::*;
+
+    fn own(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(p, b)| (p.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn mapping_flags_change_only_the_physnets_named() {
+        let now = own(&[("lan", "gxbr-lan"), ("old", "gxbr-old")]);
+        // Nothing asked: nothing to send.
+        assert_eq!(next_mappings(&now, &["prism2"]).unwrap(), None);
+        let next = next_mappings(&now, &["--map", "uplink=gxbr-up", "--unmap", "old"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            next,
+            BTreeMap::from([
+                ("lan".to_string(), "gxbr-lan".to_string()),
+                ("uplink".to_string(), "gxbr-up".to_string()),
+            ])
+        );
+        // Re-mapping a physnet replaces its bridge.
+        let next = next_mappings(&now, &["--map", "lan=gxbr-new"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(next["lan"], "gxbr-new");
+        // Removing the last one sends an empty map, which clears them.
+        let one = own(&[("lan", "gxbr-lan")]);
+        assert!(
+            next_mappings(&one, &["--unmap", "lan"])
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            next_mappings(&now, &["--unmap", "nope"])
+                .unwrap_err()
+                .contains("nope")
+        );
+        for bad in ["uplink", "=gxbr-up", "uplink="] {
+            assert!(next_mappings(&now, &["--map", bad]).is_err(), "{bad}");
+        }
+    }
+
+    fn settings() -> OvnSettings {
+        OvnSettings {
+            enabled: true,
+            underlay_mtu: Some(1500),
+            nat_supernet: Some("10.200.0.0/16".into()),
+            edge: Edge {
+                physnet: "uplink".into(),
+                external_cidr: "192.0.2.0/24".into(),
+                gateway: "192.0.2.1".into(),
+                external_ip: "192.0.2.50".into(),
+                external_pool: Some("192.0.2.64/26".into()),
+                gateway_nodes: vec!["node-a".into()],
+                ..Default::default()
+            }
+            .into(),
+            snat_ct_zones: vec![64000, 64999],
+            dns_servers: vec!["192.0.2.53".into()],
+            updated_by: "someone".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_edge_change_keeps_every_other_setting() {
+        let now = settings();
+        let r = edge_request(&now, &["--gateway-nodes", "node-a, node-b"]).unwrap();
+        let e = r.edge.as_option().unwrap();
+        assert_eq!(e.gateway_nodes, ["node-a", "node-b"]);
+        assert_eq!(e.physnet, "uplink");
+        assert_eq!(e.external_ip, "192.0.2.50");
+        assert_eq!(e.external_pool.as_deref(), Some("192.0.2.64/26"));
+        assert!(r.enabled);
+        assert_eq!(r.underlay_mtu, Some(1500));
+        assert_eq!(r.nat_supernet.as_deref(), Some("10.200.0.0/16"));
+        assert_eq!(r.snat_ct_zones, [64000, 64999]);
+        assert_eq!(r.dns_servers, ["192.0.2.53"]);
+
+        let r = edge_request(&now, &["--external-ip", "192.0.2.51", "--no-external-pool"]).unwrap();
+        let e = r.edge.as_option().unwrap();
+        assert_eq!(e.external_ip, "192.0.2.51");
+        assert_eq!(e.external_pool, None);
+        assert_eq!(e.gateway_nodes, ["node-a"]);
+        // Nothing to change is a usage error, not a PUT of the same.
+        assert!(edge_request(&now, &[]).is_err());
+    }
+
+    #[test]
+    fn the_ovn_settings_show_the_edge_by_priority() {
+        let v = GetOvnSettingsResponse {
+            enabled: Some(true),
+            source: OvnSettingsSource::OVN_SETTINGS_SOURCE_CLUSTER.into(),
+            settings: settings().into(),
+            ..Default::default()
+        };
+        let text = ovn_settings_lines(&v).join("\n");
+        assert!(text.contains("settings from the cluster"), "{text}");
+        assert!(
+            text.contains("gateway nodes:    node-a (by priority)"),
+            "{text}"
+        );
+        assert!(text.contains("VPC router pool:  192.0.2.64/26"), "{text}");
+        let lines = node_ovn_lines(
+            "node-b",
+            &BrIntDatapath::BR_INT_DATAPATH_UNSPECIFIED.into(),
+            Some("system"),
+            &mapping_words(&own(&[("uplink", "gxbr-up"), ("lan", "gxbr-lan")])),
+            "-",
+        );
+        assert!(lines[1].contains("auto (runs system)"), "{lines:?}");
+        assert!(
+            lines[2].ends_with("lan=gxbr-lan, uplink=gxbr-up"),
+            "{lines:?}"
+        );
     }
 }

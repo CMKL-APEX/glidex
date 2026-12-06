@@ -159,6 +159,9 @@ api -X POST https://localhost:8841/ovs/bridges \
 
 (`api` is the `curl` wrapper from the [REST API](../api/rest.md) page.)
 
+Or with `gxctl` on the host: `gxctl bridge add gxbr-up` (kernel unless
+`--datapath netdev`); `gxctl bridge rm gxbr-up` deletes it.
+
 `gxctl bridges` lists glidex's bridges with their datapath and port
 count; one marked `MISSING on host` exists in netd's records but not in
 OVS. Glidex only touches bridges it owns, never ones you made with
@@ -393,7 +396,10 @@ On the host's page, **Physical networks** → **Change…**, add rows of
 *physical network* → *bridge*. It applies within half a minute, without
 a restart. You can also set them in the host's
 `/etc/glidex/control-plane.json` (read when the control plane starts);
-a mapping set in the UI wins over the file's:
+a mapping set in the UI wins over the file's. From the command line,
+`gxctl node ovn <node> --map uplink=gxbr-up` adds one mapping and keeps
+the others (`--unmap uplink` removes it; `gxctl node ovn <node>` shows
+them):
 
 ```json
 {
