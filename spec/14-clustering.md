@@ -1251,6 +1251,7 @@ OVS profile (kernel or DPDK) is unchanged.
   "detach_freeze_secs": 600,
   "import_plan_ttl_secs": 86400,
   "ca_rotation_grace_secs": 604800,
+  "evacuate_parallel": 1,
   "ui_relay": true,
   "ovn": {
     "underlay_mtu": 1500,
@@ -1279,6 +1280,8 @@ them; off, the agent's UI answers `421` with the servers to use
 `detach_freeze_secs`, `import_plan_ttl_secs` and `ca_rotation_grace_secs`
 are the defaults; `gxctl node detach --timeout`, `join-token
 --plan-ttl` and `cluster rotate-ca --grace` override them per operation.
+`evacuate_parallel` is how many live migrations a node's evacuation
+(`gxctl node evacuate`) runs at once (34-operations.md O17).
 `external_ip` is the shared edge's address; `external_pool` holds the
 addresses given to VPC routers (§11.2a). Neither may overlap the other or
 the gateway. The

@@ -364,6 +364,7 @@ See [Authentication](../operator-guide/authentication.md),
 | `nodes`, `node` | List nodes |
 | `node <node>` | One node in detail |
 | `node drain <node>`, `node undrain <node>` | Stop or resume placing VMs on a node |
+| `node evacuate <node> [--no-wait]` | Drain a node and move its running VMs off it, one live migration at a time, through an `evacuate` [long operation](#long-operations): it prints the operation's id, follows it (a line per change: the VMs migrating and how many are dealt with), then each VM's outcome (`moved`, `left (<why>)`, …) and `Evacuated: …`, exiting non-zero when a VM is left or it is cancelled. A VM that can't move is left running, never stopped. `--no-wait` returns at once; `--cancel` cancels the node's running evacuation |
 | `node prepare-device <node> <address> [--rescan]`, `node release-device <node> <address>` | Bind a device's IOMMU group to vfio-pci on its node, or put it back on its drivers. `--rescan` first removes and rescans a device already on vfio-pci, so the IOMMU sees ATS turned on in its firmware since boot |
 | `node sriov <node> <pf-address> <vfs>` | Give a physical function that many SR-IOV virtual functions (0 removes them) |
 | `node cordon-device <node> <address>`, `node uncordon-device <node> <address>` | Stop or resume giving a device to new VMs |

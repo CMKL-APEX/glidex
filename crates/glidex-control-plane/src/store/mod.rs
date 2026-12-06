@@ -698,6 +698,23 @@ pub fn stored_vm(db: &Db, id: &str) -> Result<Option<Vm>, StoreError> {
     Ok(vm)
 }
 
+/// Every VM as the store has it now, in one read: what an `evacuate` step
+/// lists a node's VMs from (spec/34-operations.md D33).
+pub fn stored_vms(db: &Db) -> Result<Vec<Vm>, StoreError> {
+    let txn = db.begin_read()?;
+    let Ok(table) = txn.open_table(VMS_TABLE) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for r in table.iter()? {
+        let (_, v) = r?;
+        if let Ok(vm) = serde_json::from_slice::<Vm>(v.value()) {
+            out.push(vm);
+        }
+    }
+    Ok(out)
+}
+
 /// Disk `id` as the store has it (`None`: no such record), and the message
 /// of its last `MoveFailed` event at or after Unix ms `since_ms`, in one
 /// read: what a disk move's operation follows (spec/34-operations.md D24).

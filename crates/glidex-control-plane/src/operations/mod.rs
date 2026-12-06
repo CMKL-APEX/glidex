@@ -22,10 +22,13 @@
 //! [`import_image`]), which follows a pulled image's `status` (D29);
 //! `detach` (OP4, [`detach`]), which follows a node's departure plan (D36);
 //! `rotate-ca` (OP4, [`rotate_ca`]), which follows the CA state (D37);
+//! `evacuate` (OP4, [`evacuate`]), which moves a node's running VMs off it,
+//! one `migrate` operation per VM (D33–D35);
 //! and `sleep`, which only steps and waits, when the `test-kinds` feature
 //! is on (D16), for tests.
 
 pub mod detach;
+pub mod evacuate;
 pub mod import_image;
 pub mod migrate;
 pub mod move_disk;
@@ -147,6 +150,10 @@ pub enum Work {
     /// Its step follows the CA state, and a newer rotation that replaces
     /// this one (D37). Never cancelled (D38).
     RotateCa { signing_fp: String, grace_secs: u64 },
+    /// An evacuation of node `node` (an id): its running VMs moved off it,
+    /// one `migrate` operation per VM, its children, whose list is in the
+    /// cursor (D33, D35): `POST /nodes/{id}/evacuate`'s (O15).
+    Evacuate { node: String },
     /// Test only (D16): `steps` steps, `ms` apart. The first `fail` tries
     /// fail (retried with backoff, D4).
     #[cfg(feature = "test-kinds")]
@@ -203,6 +210,7 @@ impl Work {
             Work::ImportImage { .. } => "import-image",
             Work::Detach { .. } => "detach",
             Work::RotateCa { .. } => "rotate-ca",
+            Work::Evacuate { .. } => "evacuate",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "sleep",
         }
@@ -223,6 +231,8 @@ impl Work {
             Work::Detach { .. } => "",
             // The nodes whose certificate the new CA issued (D37).
             Work::RotateCa { .. } => "nodes",
+            // The VMs dealt with, of those it set out to move (D33).
+            Work::Evacuate { .. } => "vms",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "steps",
         }
@@ -236,6 +246,7 @@ impl Work {
             Work::ImportImage { .. } => "image-import",
             Work::Detach { .. } => "departure",
             Work::RotateCa { .. } => "ca",
+            Work::Evacuate { .. } => "evacuate",
             _ => self.kind(),
         }
     }
@@ -251,6 +262,7 @@ impl Work {
             Work::ImportImage { .. } => "pullImage",
             Work::Detach { .. } => "detachNode",
             Work::RotateCa { .. } => "rotateCa",
+            Work::Evacuate { .. } => "drainNode",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "snapshotCluster",
         }
@@ -294,8 +306,8 @@ impl Work {
                 es.image(image);
                 ("readImage", Ent::Image(image.clone()), es)
             }
-            // A node's: reading it is `readNode` on its host (D36).
-            Work::Detach { node, .. } => {
+            // A node's: reading it is `readNode` on its host (D36, D33).
+            Work::Detach { node, .. } | Work::Evacuate { node } => {
                 let mut es = EntitySet::new();
                 es.host(node);
                 ("readNode", Ent::host_of(node), es)
@@ -323,7 +335,8 @@ impl Work {
     /// a move that waits for its image (`MovePending`) more than an hour
     /// (O10). Nor has a pull: the download's own tries end it. Nor has a
     /// detach: its plan's deadline (`detach_freeze_secs`) ends it (D36).
-    /// Nor has a CA rotation: its grace (`retire_at`) ends it (D37).
+    /// Nor has a CA rotation: its grace (`retire_at`) ends it (D37). Nor
+    /// has an evacuation: its children have theirs (D33).
     pub fn default_deadline(&self) -> Option<Duration> {
         match *self {
             Work::None
@@ -331,7 +344,8 @@ impl Work {
             | Work::MoveDisk { .. }
             | Work::ImportImage { .. }
             | Work::Detach { .. }
-            | Work::RotateCa { .. } => None,
+            | Work::RotateCa { .. }
+            | Work::Evacuate { .. } => None,
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => Some(Duration::from_secs(600)),
         }
@@ -343,14 +357,16 @@ impl Work {
     /// runner follows the image to its end. A detach's is its plan's abort,
     /// refused past the commit (D36). A CA rotation's is refused
     /// (`CancelOperation` answers `409`, D38): with nothing to ask, the
-    /// runner would follow it to its end.
+    /// runner would follow it to its end. An evacuation's cancels its
+    /// running children, which its step asks of the runner (D34).
     pub fn on_cancel(&self) -> OnCancel {
         match *self {
             Work::Migrate { .. }
             | Work::MoveDisk { .. }
             | Work::ImportImage { .. }
             | Work::Detach { .. }
-            | Work::RotateCa { .. } => OnCancel::Follow,
+            | Work::RotateCa { .. }
+            | Work::Evacuate { .. } => OnCancel::Follow,
             _ => OnCancel::Undo,
         }
     }
@@ -384,6 +400,8 @@ impl glidex_ops::Work for Work {
             // One rotation runs at a time: a new start is followed by the
             // running one (O19).
             (Work::RotateCa { .. }, Work::RotateCa { .. }) => true,
+            // One evacuation runs per node (D33).
+            (Work::Evacuate { node: a }, Work::Evacuate { node: b }) => a == b,
             _ => self == other,
         }
     }
@@ -627,3 +645,6 @@ mod detach_tests;
 
 #[cfg(test)]
 mod rotate_ca_tests;
+
+#[cfg(test)]
+mod evacuate_tests;

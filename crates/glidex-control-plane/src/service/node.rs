@@ -514,6 +514,89 @@ pub async fn undrain(
     proto_of(set_drain(call, req.id, false).await?, PHASE)
 }
 
+/// `POST /nodes/{id}/evacuate` (spec/34-operations.md D33, O15): drains the
+/// node, unless it is already, and starts its `evacuate` operation, which
+/// moves its running VMs off it one live migration at a time. Takes
+/// `drainNode` on the node; each VM the caller may not migrate
+/// (`migrateVm`) is left, and listed. A start while one runs on the node
+/// answers it (D6). Below feature level 6, refused (D32): `node drain`
+/// marks the node as before.
+pub async fn evacuate(
+    call: &Call,
+    req: pb::EvacuateNodeRequest,
+) -> ServiceResult<pb::EvacuateNodeResponse> {
+    Ok(evacuate_started(call, req).await?.0)
+}
+
+/// [`evacuate`], and whether its operation is new (`202` over REST) or the
+/// running one answered (`200`, D6).
+pub async fn evacuate_started(
+    call: &Call,
+    req: pb::EvacuateNodeRequest,
+) -> ServiceResult<(pb::EvacuateNodeResponse, bool)> {
+    use crate::operations::evacuate::{DEFAULT_PARALLEL, Entry};
+    let id = node_key(call, req.id)?;
+    let mut es = EntitySet::new();
+    es.host(&id);
+    call.require(Ent::host_of(&id), es)?;
+    call.set_target(format!("node:{id}"));
+    let m = call.manager();
+    let Some(c) = m.cluster() else {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "a standalone host has no other node to move its VMs to",
+        ));
+    };
+    if !m.op4_operations_supported() {
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "operations_unavailable",
+            format!(
+                "every server must run a release with evacuations (feature level {}) first; `gxctl node drain` marks the node meanwhile",
+                crate::operations::OP4_OPERATIONS_FEATURE_LEVEL
+            ),
+        ));
+    }
+    if m.nodes().get(&id).map_err(store_err)?.is_none() {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("node {id} not found"),
+        ));
+    }
+    let plan = m
+        .evacuation_plan(&id)
+        .iter()
+        .map(|vm| {
+            let (e, es) = crate::api::vm_entities(vm);
+            if call.allowed("migrateVm", e, es) {
+                Entry::waiting(vm)
+            } else {
+                Entry::left(
+                    vm,
+                    "the person who started the evacuation may not migrate it (migrateVm)".into(),
+                )
+            }
+        })
+        .collect();
+    let parallel = match c.config.evacuate_parallel {
+        0 => DEFAULT_PARALLEL,
+        n => n,
+    };
+    let s = m
+        .begin_evacuation(&id, plan, parallel, &call.actor())
+        .map_err(member_err)?;
+    super::operation::started(call, &s.operation, s.new);
+    let mut r: pb::EvacuateNodeResponse = proto_of(
+        json!({ "node": s.node.spec.name, "phase": s.node.status.phase }),
+        PHASE,
+    )?;
+    r.operation = super::operation::op_pb(&s.operation).into();
+    r.children = super::operation::children_pb(&s.operation);
+    Ok((r, s.new))
+}
+
 fn member_err(e: crate::cluster::membership::MemberError) -> ApiErr {
     use crate::cluster::membership::MemberError as M;
     match e {

@@ -816,6 +816,12 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
     )
     .add("POST", "/nodes/{id}/drain", "drainNode", post(nodes::drain))
     .add(
+        "POST",
+        "/nodes/{id}/evacuate",
+        "drainNode",
+        post(nodes::evacuate),
+    )
+    .add(
         "PUT",
         "/nodes/{id}/ovn",
         "configureNode",

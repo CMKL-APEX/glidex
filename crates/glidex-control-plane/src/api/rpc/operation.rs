@@ -50,15 +50,7 @@ impl OperationService for Svc {
             let c = c.expect("authenticated operation");
             let rx = svc::open_watch(c, req.id).await?;
             let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-                rx.recv().await.map(|o| {
-                    (
-                        Ok(WatchOperationResponse {
-                            operation: o.into(),
-                            ..Default::default()
-                        }),
-                        rx,
-                    )
-                })
+                rx.recv().await.map(|r| (Ok(r), rx))
             });
             Ok(Box::pin(stream) as ServiceStream<WatchOperationResponse>)
         })

@@ -10799,6 +10799,378 @@ async fn begin_sleep(
     .unwrap()
 }
 
+/// A node's evacuation (spec/34-operations.md D33–D35, O15–O17), with
+/// stand-in migrations as the migration tests have: `POST
+/// /nodes/{id}/evacuate` drains the node and starts the operation, its
+/// plan in `children`; a repeat answers it (D6); below OP4's level it is
+/// refused (D32). A VM already migrating is followed as its child (D35) and
+/// moves at the stand-ins' commit; one the check refuses is left, and the
+/// evacuation ends `failed`, listing it (O16), the node still draining. A
+/// second evacuation, cancelled while its child copies, cancels the child
+/// through its own operation as the asker (D34), and ends `cancelled`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_is_evacuated_by_one_migration_per_vm() {
+    use glidex_control_plane::models::{InstanceRef, Migration, MigrationPhase};
+    use glidex_control_plane::operations::State;
+    let _one = serial().await;
+    let (server, _other) = server_and_agent().await;
+    let agent = idle_agent(&server, "agent2").await;
+    let server_id = server.manager.local_node_id();
+    let agent_id = agent.manager.local_node_id();
+    wait_for("OP4's feature level", || async {
+        server.manager.op4_operations_supported()
+    })
+    .await;
+    let mut ids = Vec::new();
+    // Asked to run: what an evacuation moves.
+    let running = |name: &str| {
+        let mut b = vm_body(name, &server_id);
+        b["power"] = json!("POWER_STATE_RUNNING");
+        b
+    };
+    for name in ["moved", "refused"] {
+        let (s, v) = call(&server, "POST", "/vms", Some(running(name)), &[]).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        ids.push(vm_of(&v)["id"].as_str().unwrap().to_string());
+    }
+    for id in &ids {
+        wait_for("the VMs placed", || async {
+            server
+                .manager
+                .get_vm(id)
+                .await
+                .unwrap()
+                .status
+                .placement
+                .is_some()
+        })
+        .await;
+    }
+    let (moved, refused) = (ids[0].clone(), ids[1].clone());
+    let record = |placement: glidex_control_plane::models::Placement| {
+        let mut p = placement;
+        p.node = agent_id.clone();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        Migration {
+            target: agent_id.clone(),
+            phase: MigrationPhase::Preparing,
+            started_at: now,
+            updated_at: now,
+            downtime_ms: 300,
+            placement: Some(p),
+            ..Default::default()
+        }
+    };
+    let start = |id: String| {
+        let (mgr, node) = (server.manager.clone(), agent_id.clone());
+        let record = &record;
+        async move {
+            let p = mgr.get_vm(&id).await.unwrap().status.placement.unwrap();
+            mgr.__start_migration_for_tests(&id, Some(&node), record(p), "user:test")
+                .await
+                .unwrap()
+                .operation
+                .unwrap()
+                .0
+                .meta
+                .id
+        }
+    };
+    let received: InstanceRef = serde_json::from_value(json!({
+        "instance_id": "received-1", "runner": { "kind": "detached" }, "boot_id": "b",
+        "launched_generation": 1, "launched_at": 5,
+    }))
+    .unwrap();
+    let seen_by_target = |id: String| {
+        let agent = agent.manager.clone();
+        async move {
+            wait_for("the target to see the record", || async {
+                agent
+                    .get_vm(&id)
+                    .await
+                    .ok()
+                    .and_then(|v| v.status.migration)
+                    .is_some()
+            })
+            .await;
+        }
+    };
+    let ended = |id: String| {
+        let server = &server;
+        async move {
+            wait_for("the operation's end", || async {
+                !operation(server, &id).running()
+            })
+            .await;
+            operation(server, &id)
+        }
+    };
+
+    // Below OP4's level: refused, and nothing drained.
+    set_feature_level(&server, 5).await;
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/nodes/{server_id}/evacuate"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["error"], "operations_unavailable", "{v}");
+    set_feature_level(&server, glidex_control_plane::node::FEATURE_LEVEL).await;
+    wait_for("OP4's feature level again", || async {
+        server.manager.op4_operations_supported()
+    })
+    .await;
+
+    // A VM already migrating, by a person.
+    let theirs = start(moved.clone()).await;
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/nodes/{server_id}/evacuate"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    assert_eq!(v["phase"], "NODE_PHASE_DRAINING", "{v}");
+    let op = v["operation"]["id"].as_str().unwrap().to_string();
+    assert_eq!(v["operation"]["kind"], "evacuate", "{v}");
+    assert_eq!(v["operation"]["target"], format!("node:{server_id}"), "{v}");
+    assert_eq!(v["operation"]["unit"], "vms", "{v}");
+    let names: Vec<&str> = v["children"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no children: {v}"))
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["moved", "refused"], "{v}");
+    // A repeat answers it (D6).
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/nodes/{server_id}/evacuate"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["operation"]["id"], op.as_str(), "{v}");
+    let node = server.manager.nodes().get(&server_id).unwrap().unwrap();
+    assert!(node.spec.unschedulable, "drained");
+
+    // The migration running is followed as its child.
+    wait_for("the running migration followed as its child", || async {
+        let (_, v) = call(&server, "GET", &format!("/operations/{op}"), None, &[]).await;
+        v["children"][0]["operation"] == theirs.as_str()
+    })
+    .await;
+    seen_by_target(moved.clone()).await;
+    agent
+        .manager
+        .write_migration(&moved, |m| m.phase = MigrationPhase::Copying)
+        .await
+        .expect("the target's ready");
+    server
+        .manager
+        .write_migration(&moved, |m| {
+            m.sent = true;
+            m.phase = MigrationPhase::Switching;
+        })
+        .await
+        .unwrap();
+    wait_for("the target to see Switching", || async {
+        agent
+            .manager
+            .get_vm(&moved)
+            .await
+            .ok()
+            .and_then(|v| v.status.migration)
+            .is_some_and(|m| m.phase == MigrationPhase::Switching)
+    })
+    .await;
+    agent
+        .manager
+        .write_migration(&moved, |m| m.received = Some(received.clone()))
+        .await
+        .expect("the target's received");
+    server
+        .manager
+        .write_migration(&moved, |m| m.source_released = true)
+        .await
+        .unwrap();
+    // Then the next VM, which the check refuses: left, and it fails.
+    let o = ended(op.clone()).await;
+    assert_eq!(o.status.state, State::Failed, "{o:?}");
+    assert_eq!(o.status.phase, "left", "{o:?}");
+    assert!(
+        o.status.message.starts_with("1 VM still running on ")
+            && o.status.message.contains("refused (it can't migrate: ")
+            && o.status.message.ends_with("; 1 VM moved"),
+        "{}",
+        o.status.message
+    );
+    assert_eq!((o.status.done, o.status.total), (2, 2));
+    let (s, v) = call(&server, "GET", &format!("/operations/{op}"), None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let ch = v["children"].as_array().unwrap();
+    assert_eq!(ch[0]["outcome"], "moved", "{v}");
+    assert_eq!(ch[0]["operation"], theirs.as_str(), "{v}");
+    assert_eq!(ch[1]["outcome"], "left", "{v}");
+    assert!(
+        ch[1]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("it can't migrate: "),
+        "{v}"
+    );
+    assert_eq!(
+        operation(&server, &theirs).status.state,
+        State::Done,
+        "the child moved it"
+    );
+    assert_eq!(
+        server
+            .manager
+            .get_vm(&moved)
+            .await
+            .unwrap()
+            .status
+            .placement
+            .unwrap()
+            .node,
+        agent_id
+    );
+    // The refused VM stays where it was, running: nothing is stopped.
+    let r = server.manager.get_vm(&refused).await.unwrap();
+    assert_eq!(r.status.placement.unwrap().node, server_id);
+    assert_eq!(
+        r.spec.power,
+        glidex_control_plane::models::PowerState::Running
+    );
+    // The node stays draining (D33); the end audited as the evacuation's.
+    let node = server.manager.nodes().get(&server_id).unwrap().unwrap();
+    assert!(node.spec.unschedulable);
+    wait_for("the end's audit line", || async {
+        !op_ends(&server, &op).is_empty()
+    })
+    .await;
+    let ends = op_ends(&server, &op);
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert_eq!(ends[0]["principal"], json!({ "system": "evacuate" }));
+    assert_eq!(ends[0]["action"], "drainNode", "{ends:?}");
+
+    // A second evacuation, cancelled while its child copies.
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/nodes/{server_id}/undrain"),
+        None,
+        &[],
+    )
+    .await;
+    assert!(s.is_success(), "{s} {v}");
+    let (s, v) = call(&server, "POST", "/vms", Some(running("cancelled")), &[]).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let cancelled = vm_of(&v)["id"].as_str().unwrap().to_string();
+    wait_for("the VM placed", || async {
+        server
+            .manager
+            .get_vm(&cancelled)
+            .await
+            .unwrap()
+            .status
+            .placement
+            .is_some()
+    })
+    .await;
+    let child = start(cancelled.clone()).await;
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/nodes/{server_id}/evacuate"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let op2 = v["operation"]["id"].as_str().unwrap().to_string();
+    assert_ne!(op2, op);
+    wait_for("its child followed", || async {
+        let (_, v) = call(&server, "GET", &format!("/operations/{op2}"), None, &[]).await;
+        v["children"][0]["operation"] == child.as_str()
+    })
+    .await;
+    seen_by_target(cancelled.clone()).await;
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/operations/{op2}/cancel"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let asker = operation(&server, &op2).spec.cancel.unwrap().by;
+    wait_for("the child's cancel, asked as the asker", || async {
+        operation(&server, &child)
+            .spec
+            .cancel
+            .is_some_and(|c| c.by == asker)
+    })
+    .await;
+    wait_for("the migration to cancel", || async {
+        agent
+            .manager
+            .get_vm(&cancelled)
+            .await
+            .ok()
+            .and_then(|v| v.status.migration)
+            .is_some_and(|m| m.phase == MigrationPhase::Cancelling)
+    })
+    .await;
+    agent
+        .manager
+        .write_migration(&cancelled, |m| m.target_released = true)
+        .await
+        .expect("the target's release");
+    server
+        .manager
+        .write_migration(&cancelled, |m| m.phase = MigrationPhase::Failed)
+        .await
+        .unwrap();
+    let o = ended(op2.clone()).await;
+    assert_eq!(o.status.state, State::Cancelled, "{o:?}");
+    assert_eq!(o.status.phase, "cancelled", "{o:?}");
+    assert!(
+        o.status.message.starts_with("cancelled; 0 VMs moved off ")
+            && o.status
+                .message
+                .ends_with(", 1 VM left there, 1 VM not reached"),
+        "{}",
+        o.status.message
+    );
+    assert_eq!(operation(&server, &child).status.state, State::Cancelled);
+    assert_eq!(
+        server
+            .manager
+            .get_vm(&cancelled)
+            .await
+            .unwrap()
+            .status
+            .placement
+            .unwrap()
+            .node,
+        server_id,
+        "it stays where it was"
+    );
+}
+
 fn operation(cp: &Cp, id: &str) -> glidex_control_plane::operations::Op {
     cp.manager
         .operations()

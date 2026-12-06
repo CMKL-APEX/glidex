@@ -101,6 +101,26 @@ pub fn op_pb(o: &Op) -> pb::Operation {
     }
 }
 
+/// An `evacuate` operation's VMs and their children, from its cursor
+/// (D35); none for other kinds.
+pub fn children_pb(o: &Op) -> Vec<pb::OperationChild> {
+    if !matches!(o.spec.work, Work::Evacuate { .. }) {
+        return Vec::new();
+    }
+    crate::operations::evacuate::Cursor::read(&o.status.cursor)
+        .vms
+        .into_iter()
+        .map(|e| pb::OperationChild {
+            vm: e.vm,
+            name: e.name,
+            operation: e.child,
+            outcome: e.outcome.as_str().into(),
+            reason: e.reason,
+            ..Default::default()
+        })
+        .collect()
+}
+
 /// Whether the caller may see `op`: read on its target (D17).
 fn visible(call: &Call, op: &Op) -> bool {
     let (action, ent, es) = op.spec.work.read_on(&op.meta.scope);
@@ -149,6 +169,7 @@ pub async fn get_operation(
     }
     Ok(pb::GetOperationResponse {
         operation: op_pb(&op).into(),
+        children: children_pb(&op),
         ..Default::default()
     })
 }
@@ -193,23 +214,28 @@ pub fn list_operations(
 
 /// Opens `WatchOperation`: the operation now, then each change, until it
 /// has ended (that one sent last), it is gone, or the caller may no longer
-/// see it. A refusal is the call's error.
+/// see it; an evacuation's with its children (D35). A refusal is the
+/// call's error.
 pub async fn open_watch(
     call: Call,
     id: String,
-) -> ServiceResult<tokio::sync::mpsc::Receiver<pb::Operation>> {
+) -> ServiceResult<tokio::sync::mpsc::Receiver<pb::WatchOperationResponse>> {
     let slot = super::watch::Slot::take()?;
     // Subscribed before each read is due, as in `get_operation`: a change
     // between a read and the wait wakes it at once.
     let mut bell = call.manager().changed.subscribe();
     let first = find(&call, &id)?;
-    let (tx, rx) = tokio::sync::mpsc::channel::<pb::Operation>(16);
+    let (tx, rx) = tokio::sync::mpsc::channel::<pb::WatchOperationResponse>(16);
     tokio::spawn(async move {
         let _slot = slot;
         let mut op = first;
-        let mut sent: Option<pb::Operation> = None;
+        let mut sent: Option<pb::WatchOperationResponse> = None;
         loop {
-            let now = op_pb(&op);
+            let now = pb::WatchOperationResponse {
+                operation: op_pb(&op).into(),
+                children: children_pb(&op),
+                ..Default::default()
+            };
             if sent.as_ref() != Some(&now) {
                 if tx.send(now.clone()).await.is_err() {
                     return;
