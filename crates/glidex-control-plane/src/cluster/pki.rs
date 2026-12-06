@@ -107,12 +107,11 @@ impl Ca {
     /// Sign `msg` with the CA key (ECDSA P-256, ASN.1): a departure receipt
     /// (§5.8.2) proves to the node that the cluster committed.
     pub fn sign_bytes(&self, msg: &[u8]) -> Result<String, PkiError> {
-        use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
+        use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
         let key = KeyPair::from_pem(&self.key_pem)?;
-        let rng = ring::rand::SystemRandom::new();
-        let pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &key.serialize_der(), &rng)
-                .map_err(|e| PkiError::Invalid(e.to_string()))?;
+        let rng = aws_lc_rs::rand::SystemRandom::new();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &key.serialize_der())
+            .map_err(|e| PkiError::Invalid(e.to_string()))?;
         let sig = pair
             .sign(&rng, msg)
             .map_err(|e| PkiError::Invalid(e.to_string()))?;
@@ -568,7 +567,7 @@ pub fn issuer_of(leaf_der: &[u8], trust_pem: &str) -> Option<String> {
 
 /// Whether `sig_hex` is a signature of `msg` by one of the CAs of `trust_pem`.
 pub fn verify_bytes(trust_pem: &str, msg: &[u8], sig_hex: &str) -> bool {
-    use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
+    use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
     let Some(sig) = (0..sig_hex.len() / 2)
         .map(|i| u8::from_str_radix(&sig_hex[2 * i..2 * i + 2], 16).ok())
         .collect::<Option<Vec<u8>>>()
