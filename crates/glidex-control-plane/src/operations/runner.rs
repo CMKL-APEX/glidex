@@ -55,6 +55,10 @@ pub enum Step {
     Fail(String),
     /// What it follows ended after a cancel asked for (D21).
     Cancelled(String),
+    /// Do this outside the store, then step again: an evacuation's start of
+    /// a child, or its cancel of its children (D34, D35). The act records
+    /// what it did in the record itself.
+    Act(Act),
 }
 
 /// What a kind's step reads besides its record, read after it (so never
@@ -90,6 +94,8 @@ pub enum Seen {
     ),
     /// A `rotate-ca` operation's CA state, nodes and renewals (D37).
     Rotation(Box<super::rotate_ca::Rotation>),
+    /// An `evacuate` operation's VMs, children and starts (D33, D35).
+    Evacuation(Box<super::evacuate::Evacuation>),
 }
 
 /// What a step asks the runner to do outside the store, before it steps
@@ -120,6 +126,23 @@ pub enum Act {
         plan: String,
         by: String,
         operation: String,
+    },
+    /// Start VM `vm`'s migration as a child of evacuation `parent`, as `by`,
+    /// its start marked at `at_ms` (D33, D35): `POST /vms/{id}/migrate`'s
+    /// path with no node, the scheduler choosing. What it gave is recorded
+    /// in the parent's cursor ([`super::evacuate::record_start`]).
+    StartMigration {
+        parent: String,
+        vm: String,
+        by: String,
+        at_ms: u64,
+    },
+    /// Cancel evacuation `parent`'s running children through their own
+    /// operations, as `by` (D34), then record that in its cursor.
+    CancelChildren {
+        parent: String,
+        children: Vec<String>,
+        by: String,
     },
 }
 
@@ -229,6 +252,7 @@ pub fn advance(ops: &Operations, id: &str, now: u64) -> Result<Next, super::Erro
         Step::Done(m) => finish(ops, id, State::Done, m, now),
         Step::Fail(e) => finish(ops, id, State::Failed, e, now),
         Step::Cancelled(m) => finish(ops, id, State::Cancelled, m, now),
+        Step::Act(a) => Ok(Next::Act(a)),
     }
 }
 
@@ -294,6 +318,7 @@ fn look(ops: &Operations, op: &Op) -> Result<Seen, super::Error> {
             )
         }
         Work::RotateCa { .. } => Seen::Rotation(Box::new(ops.rotation())),
+        Work::Evacuate { node } => Seen::Evacuation(Box::new(ops.evacuation(op, node)?)),
         _ => Seen::Nothing,
     })
 }
@@ -348,6 +373,9 @@ fn finish(
                 Work::RotateCa { .. } => {
                     o.status.phase = super::rotate_ca::end_phase(state).to_string()
                 }
+                Work::Evacuate { .. } => {
+                    o.status.phase = super::evacuate::end_phase(state).to_string()
+                }
                 _ => {}
             }
         }
@@ -395,6 +423,10 @@ fn step(op: &Op, seen: &Seen, now: u64) -> Step {
             Seen::Rotation(r) => super::rotate_ca::step(op, r, now),
             _ => Step::Fail("the CA state wasn't read".into()),
         },
+        Work::Evacuate { .. } => match seen {
+            Seen::Evacuation(e) => super::evacuate::step(op, e, now),
+            _ => Step::Fail("the node's VMs weren't read".into()),
+        },
         #[cfg(feature = "test-kinds")]
         Work::Sleep { ms, steps, fail } => {
             // The cursor is when the next step is due.
@@ -430,6 +462,7 @@ fn undo(op: &Op) -> String {
         Work::ImportImage { .. } => "the pull runs to its end".into(),
         Work::Detach { .. } => "the departure plan was asked to abort".into(),
         Work::RotateCa { .. } => "a CA rotation runs to its end".into(),
+        Work::Evacuate { .. } => "its running migrations were asked to cancel".into(),
         #[cfg(feature = "test-kinds")]
         Work::Sleep { steps, .. } => {
             format!("stopped after step {} of {steps}", op.status.done)
@@ -555,6 +588,17 @@ async fn follow(m: Arc<VmManager>, id: String, _f: Followed) {
 /// leader's, carries on).
 async fn perform(m: &Arc<VmManager>, id: &str, act: Act) -> bool {
     let details = match &act {
+        Act::StartMigration {
+            parent,
+            vm,
+            by,
+            at_ms,
+        } => return start_child(m, parent, vm, by, *at_ms).await,
+        Act::CancelChildren {
+            parent,
+            children,
+            by,
+        } => return cancel_children(m, parent, children, by).await,
         Act::CancelMigration { vm, by, operation } => {
             match m.cancel_migration_of(vm, by, Some(operation)).await {
                 // Ended, gone, or another's: the step sees which.
@@ -607,6 +651,102 @@ async fn perform(m: &Arc<VmManager>, id: &str, act: Act) -> bool {
         Ok(Err(e)) => {
             if !super::not_leader(&e) {
                 tracing::warn!(operation = %id, "operation step: {e}");
+            }
+            false
+        }
+        Err(_) => false,
+    }
+}
+
+/// An evacuation's start of VM `vm`'s migration, as `by` (D33, D35): the
+/// path `POST /vms/{id}/migrate` takes with no node. A new child's start is
+/// audited under `migrateVm` with `details.parent`. What it gave is
+/// recorded in the parent's cursor. `false`: it couldn't be told (a store
+/// error, the VM's last migration's operation still ending), and the task
+/// lets the operation go; the next scan starts it again.
+async fn start_child(m: &Arc<VmManager>, parent: &str, vm: &str, by: &str, at_ms: u64) -> bool {
+    use super::evacuate::Started;
+    use crate::hypervisor::HypervisorError;
+    let started = match m.start_migration(vm, None, None, by).await {
+        Ok(s) => match s.operation {
+            Some((child, new)) => {
+                if new {
+                    let (m2, c, p) = (m.clone(), child.clone(), parent.to_string());
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::store::audit_system(
+                            &m2.database(),
+                            "evacuate",
+                            c.spec.work.start_action(),
+                            c.meta.scope.project.as_deref(),
+                            &c.spec.target,
+                            serde_json::json!({
+                                "operation": c.meta.id,
+                                "parent": p,
+                                "started_by": c.meta.created_by,
+                                "step": "start",
+                            }),
+                        )
+                    })
+                    .await;
+                }
+                Started::Child(child.meta.id)
+            }
+            None => Started::Untracked,
+        },
+        Err(VmManagerError::HypervisorError(HypervisorError::InvalidConfig(why))) => {
+            Started::Left(why)
+        }
+        Err(VmManagerError::VmNotFound(_)) => Started::Gone,
+        Err(e) => {
+            tracing::warn!(operation = %parent, vm = %vm, "starting a migration: {e}");
+            return false;
+        }
+    };
+    let (ops, p, v) = (m.operations().clone(), parent.to_string(), vm.to_string());
+    match tokio::task::spawn_blocking(move || {
+        super::evacuate::record_start(&ops, &p, &v, at_ms, &started)
+    })
+    .await
+    {
+        Ok(Ok(_)) => true,
+        Ok(Err(e)) => {
+            if !super::not_leader(&e) {
+                tracing::warn!(operation = %parent, "operation step: {e}");
+            }
+            false
+        }
+        Err(_) => false,
+    }
+}
+
+/// An evacuation's cancel (D34): each running child's cancel, through its
+/// own operation, as `by`; then recorded in the parent's cursor, and the
+/// step audited.
+async fn cancel_children(m: &Arc<VmManager>, parent: &str, children: &[String], by: &str) -> bool {
+    let (ops, cs, b) = (m.operations().clone(), children.to_vec(), by.to_string());
+    let p = parent.to_string();
+    let r = tokio::task::spawn_blocking(move || -> Result<Option<Op>, super::Error> {
+        let now = glidex_ops::now_ms();
+        for c in &cs {
+            // One that has ended is answered as it is.
+            ops.cancel(c, &b, now)?;
+        }
+        super::evacuate::record_cancels(&ops, &p, &cs)
+    })
+    .await;
+    match r {
+        Ok(Ok(Some(op))) => {
+            let (m2, d) = (
+                m.clone(),
+                serde_json::json!({ "cancelled_by": by, "children": children }),
+            );
+            let _ = tokio::task::spawn_blocking(move || audit(&m2, &op, "cancel", d)).await;
+            true
+        }
+        Ok(Ok(None)) => true,
+        Ok(Err(e)) => {
+            if !super::not_leader(&e) {
+                tracing::warn!(operation = %parent, "cancelling its children: {e}");
             }
             false
         }

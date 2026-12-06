@@ -101,8 +101,27 @@ message GetOperationRequest {
   optional uint32 wait_secs = 2 [json_name = "wait_secs"];
 }
 
+// One VM an evacuation means to move, with its child, the `migrate`
+// operation that moves it (spec/34-operations.md D35). Computed from the
+// evacuation's own record, never stored apart from it.
+message OperationChild {
+  // The VM's id and name.
+  string vm = 1;
+  string name = 2;
+  // Its `migrate` operation, once started.
+  optional string operation = 3;
+  // `waiting`, `starting`, `migrating`, `moved`, `left`, `cancelled`,
+  // `stopped` or `gone`.
+  string outcome = 4;
+  // Why it was left (`left`, `cancelled`), or how it moved.
+  string reason = 5;
+}
+
 message GetOperationResponse {
   Operation operation = 1;
+  // An `evacuate` operation's VMs and their children (D35); empty for
+  // other kinds.
+  repeated OperationChild children = 2;
 }
 
 message ListOperationsRequest {
@@ -127,6 +146,8 @@ message WatchOperationRequest {
 message WatchOperationResponse {
   // The operation now; the stream ends after the one that has ended.
   Operation operation = 1;
+  // An `evacuate` operation's VMs and their children (D35).
+  repeated OperationChild children = 2;
 }
 
 message CancelOperationRequest {

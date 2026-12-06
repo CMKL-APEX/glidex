@@ -427,6 +427,28 @@ command prints what is still on the node. Stop, delete or move them
 before removing it: a stopped VM whose disks are on shared datastores
 can be [placed on another node](datastores.md#placing-a-stopped-or-lost-vm-again).
 
+### Evacuate
+
+```bash
+gxctl node evacuate node3
+```
+
+Drains the node, if it isn't already, then moves its running VMs off it
+by live migration (`gxctl migrate`, under [Placement](#placement)), one
+at a time (set `cluster.evacuate_parallel` for more), the scheduler
+choosing each target. It follows the evacuation to its end and lists what happened to
+each VM. A VM that can't migrate (its disks aren't on hyperstor, it
+passes through a device, no node fits its CPU, …) is left running, never
+stopped, and the evacuation ends failed, saying why for each. Stopped VMs
+still placed on the node are listed, not moved: place them yourself.
+The node stays draining afterwards; `gxctl node undrain` when you are
+done with it. `gxctl node evacuate node3 --cancel` stops it: the
+migration under way is cancelled (unless its VM has already switched,
+when it finishes), and the VMs not reached stay where they are. Each
+migration is a `migrate` operation of its own: `gxctl op list --kind
+migrate` shows them, and cancelling one alone leaves that VM and carries
+on with the rest.
+
 ### Remove an empty node
 
 1. `gxctl node drain node3`, then delete its VMs, disks and node

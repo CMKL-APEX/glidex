@@ -20,7 +20,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file glidex/operation/v1/operation.proto.
  */
 export const file_glidex_operation_v1_operation: GenFile = /*@__PURE__*/
-  fileDesc("CiNnbGlkZXgvb3BlcmF0aW9uL3YxL29wZXJhdGlvbi5wcm90bxITZ2xpZGV4Lm9wZXJhdGlvbi52MSLjBAoJT3BlcmF0aW9uEgoKAmlkGAEgASgJEgwKBGtpbmQYAiABKAkSDgoGdGFyZ2V0GAMgASgJEjIKBXN0YXRlGAQgASgOMiMuZ2xpZGV4Lm9wZXJhdGlvbi52MS5PcGVyYXRpb25TdGF0ZRIMCgRkb25lGAUgASgEEg0KBXRvdGFsGAYgASgEEg8KB21lc3NhZ2UYByABKAkSIgoMc3RhcnRlZF91bml4GAggASgEUgxzdGFydGVkX3VuaXgSJAoNZmluaXNoZWRfdW5peBgJIAEoBFINZmluaXNoZWRfdW5peBIeCgpjcmVhdGVkX2J5GAogASgJUgpjcmVhdGVkX2J5Eg0KBXBoYXNlGAsgASgJEgwKBHVuaXQYDCABKAkSEAoIYXR0ZW1wdHMYDSABKA0SHgoKbGFzdF9lcnJvchgOIAEoCVIKbGFzdF9lcnJvchIkCg1uZXh0X3RyeV91bml4GA8gASgEUg1uZXh0X3RyeV91bml4EiQKDWRlYWRsaW5lX3VuaXgYECABKARSDWRlYWRsaW5lX3VuaXgSFAoHcHJvamVjdBgRIAEoCUgAiAEBEhMKBnRlbmFudBgSIAEoCUgBiAEBEjUKE2NhbmNlbF9yZXF1ZXN0ZWRfYnkYEyABKAlIAlITY2FuY2VsX3JlcXVlc3RlZF9ieYgBARI0ChVjYW5jZWxfcmVxdWVzdGVkX3VuaXgYFCABKARSFWNhbmNlbF9yZXF1ZXN0ZWRfdW5peEIKCghfcHJvamVjdEIJCgdfdGVuYW50QhYKFF9jYW5jZWxfcmVxdWVzdGVkX2J5IlIKE0dldE9wZXJhdGlvblJlcXVlc3QSCgoCaWQYASABKAkSIQoJd2FpdF9zZWNzGAIgASgNSABSCXdhaXRfc2Vjc4gBAUIMCgpfd2FpdF9zZWNzIkkKFEdldE9wZXJhdGlvblJlc3BvbnNlEjEKCW9wZXJhdGlvbhgBIAEoCzIeLmdsaWRleC5vcGVyYXRpb24udjEuT3BlcmF0aW9uIqkBChVMaXN0T3BlcmF0aW9uc1JlcXVlc3QSEQoEa2luZBgBIAEoCUgAiAEBEhMKBnRhcmdldBgCIAEoCUgBiAEBEjIKBXN0YXRlGAMgASgOMiMuZ2xpZGV4Lm9wZXJhdGlvbi52MS5PcGVyYXRpb25TdGF0ZRIUCgdwcm9qZWN0GAQgASgJSAKIAQFCBwoFX2tpbmRCCQoHX3RhcmdldEIKCghfcHJvamVjdCJMChZMaXN0T3BlcmF0aW9uc1Jlc3BvbnNlEjIKCm9wZXJhdGlvbnMYASADKAsyHi5nbGlkZXgub3BlcmF0aW9uLnYxLk9wZXJhdGlvbiIjChVXYXRjaE9wZXJhdGlvblJlcXVlc3QSCgoCaWQYASABKAkiSwoWV2F0Y2hPcGVyYXRpb25SZXNwb25zZRIxCglvcGVyYXRpb24YASABKAsyHi5nbGlkZXgub3BlcmF0aW9uLnYxLk9wZXJhdGlvbiIkChZDYW5jZWxPcGVyYXRpb25SZXF1ZXN0EgoKAmlkGAEgASgJIkwKF0NhbmNlbE9wZXJhdGlvblJlc3BvbnNlEjEKCW9wZXJhdGlvbhgBIAEoCzIeLmdsaWRleC5vcGVyYXRpb24udjEuT3BlcmF0aW9uKqMBCg5PcGVyYXRpb25TdGF0ZRIfChtPUEVSQVRJT05fU1RBVEVfVU5TUEVDSUZJRUQQABIbChdPUEVSQVRJT05fU1RBVEVfUlVOTklORxABEhgKFE9QRVJBVElPTl9TVEFURV9ET05FEAISGgoWT1BFUkFUSU9OX1NUQVRFX0ZBSUxFRBADEh0KGU9QRVJBVElPTl9TVEFURV9DQU5DRUxMRUQQBDLiBAoQT3BlcmF0aW9uU2VydmljZRKQAQoMR2V0T3BlcmF0aW9uEiguZ2xpZGV4Lm9wZXJhdGlvbi52MS5HZXRPcGVyYXRpb25SZXF1ZXN0GikuZ2xpZGV4Lm9wZXJhdGlvbi52MS5HZXRPcGVyYXRpb25SZXNwb25zZSIryukYJwoNYXV0aGVudGljYXRlZBABGhRHRVQgL29wZXJhdGlvbnMve2lkfRKRAQoOTGlzdE9wZXJhdGlvbnMSKi5nbGlkZXgub3BlcmF0aW9uLnYxLkxpc3RPcGVyYXRpb25zUmVxdWVzdBorLmdsaWRleC5vcGVyYXRpb24udjEuTGlzdE9wZXJhdGlvbnNSZXNwb25zZSImyukYIgoNYXV0aGVudGljYXRlZBABGg9HRVQgL29wZXJhdGlvbnMSggEKDldhdGNoT3BlcmF0aW9uEiouZ2xpZGV4Lm9wZXJhdGlvbi52MS5XYXRjaE9wZXJhdGlvblJlcXVlc3QaKy5nbGlkZXgub3BlcmF0aW9uLnYxLldhdGNoT3BlcmF0aW9uUmVzcG9uc2UiFcrpGBEKDWF1dGhlbnRpY2F0ZWQQATABEqEBCg9DYW5jZWxPcGVyYXRpb24SKy5nbGlkZXgub3BlcmF0aW9uLnYxLkNhbmNlbE9wZXJhdGlvblJlcXVlc3QaLC5nbGlkZXgub3BlcmF0aW9uLnYxLkNhbmNlbE9wZXJhdGlvblJlc3BvbnNlIjPK6RgvCg1hdXRoZW50aWNhdGVkEAIaHFBPU1QgL29wZXJhdGlvbnMve2lkfS9jYW5jZWxiBnByb3RvMw", [file_glidex_api_v1_options]);
+  fileDesc("CiNnbGlkZXgvb3BlcmF0aW9uL3YxL29wZXJhdGlvbi5wcm90bxITZ2xpZGV4Lm9wZXJhdGlvbi52MSLjBAoJT3BlcmF0aW9uEgoKAmlkGAEgASgJEgwKBGtpbmQYAiABKAkSDgoGdGFyZ2V0GAMgASgJEjIKBXN0YXRlGAQgASgOMiMuZ2xpZGV4Lm9wZXJhdGlvbi52MS5PcGVyYXRpb25TdGF0ZRIMCgRkb25lGAUgASgEEg0KBXRvdGFsGAYgASgEEg8KB21lc3NhZ2UYByABKAkSIgoMc3RhcnRlZF91bml4GAggASgEUgxzdGFydGVkX3VuaXgSJAoNZmluaXNoZWRfdW5peBgJIAEoBFINZmluaXNoZWRfdW5peBIeCgpjcmVhdGVkX2J5GAogASgJUgpjcmVhdGVkX2J5Eg0KBXBoYXNlGAsgASgJEgwKBHVuaXQYDCABKAkSEAoIYXR0ZW1wdHMYDSABKA0SHgoKbGFzdF9lcnJvchgOIAEoCVIKbGFzdF9lcnJvchIkCg1uZXh0X3RyeV91bml4GA8gASgEUg1uZXh0X3RyeV91bml4EiQKDWRlYWRsaW5lX3VuaXgYECABKARSDWRlYWRsaW5lX3VuaXgSFAoHcHJvamVjdBgRIAEoCUgAiAEBEhMKBnRlbmFudBgSIAEoCUgBiAEBEjUKE2NhbmNlbF9yZXF1ZXN0ZWRfYnkYEyABKAlIAlITY2FuY2VsX3JlcXVlc3RlZF9ieYgBARI0ChVjYW5jZWxfcmVxdWVzdGVkX3VuaXgYFCABKARSFWNhbmNlbF9yZXF1ZXN0ZWRfdW5peEIKCghfcHJvamVjdEIJCgdfdGVuYW50QhYKFF9jYW5jZWxfcmVxdWVzdGVkX2J5IlIKE0dldE9wZXJhdGlvblJlcXVlc3QSCgoCaWQYASABKAkSIQoJd2FpdF9zZWNzGAIgASgNSABSCXdhaXRfc2Vjc4gBAUIMCgpfd2FpdF9zZWNzInEKDk9wZXJhdGlvbkNoaWxkEgoKAnZtGAEgASgJEgwKBG5hbWUYAiABKAkSFgoJb3BlcmF0aW9uGAMgASgJSACIAQESDwoHb3V0Y29tZRgEIAEoCRIOCgZyZWFzb24YBSABKAlCDAoKX29wZXJhdGlvbiKAAQoUR2V0T3BlcmF0aW9uUmVzcG9uc2USMQoJb3BlcmF0aW9uGAEgASgLMh4uZ2xpZGV4Lm9wZXJhdGlvbi52MS5PcGVyYXRpb24SNQoIY2hpbGRyZW4YAiADKAsyIy5nbGlkZXgub3BlcmF0aW9uLnYxLk9wZXJhdGlvbkNoaWxkIqkBChVMaXN0T3BlcmF0aW9uc1JlcXVlc3QSEQoEa2luZBgBIAEoCUgAiAEBEhMKBnRhcmdldBgCIAEoCUgBiAEBEjIKBXN0YXRlGAMgASgOMiMuZ2xpZGV4Lm9wZXJhdGlvbi52MS5PcGVyYXRpb25TdGF0ZRIUCgdwcm9qZWN0GAQgASgJSAKIAQFCBwoFX2tpbmRCCQoHX3RhcmdldEIKCghfcHJvamVjdCJMChZMaXN0T3BlcmF0aW9uc1Jlc3BvbnNlEjIKCm9wZXJhdGlvbnMYASADKAsyHi5nbGlkZXgub3BlcmF0aW9uLnYxLk9wZXJhdGlvbiIjChVXYXRjaE9wZXJhdGlvblJlcXVlc3QSCgoCaWQYASABKAkiggEKFldhdGNoT3BlcmF0aW9uUmVzcG9uc2USMQoJb3BlcmF0aW9uGAEgASgLMh4uZ2xpZGV4Lm9wZXJhdGlvbi52MS5PcGVyYXRpb24SNQoIY2hpbGRyZW4YAiADKAsyIy5nbGlkZXgub3BlcmF0aW9uLnYxLk9wZXJhdGlvbkNoaWxkIiQKFkNhbmNlbE9wZXJhdGlvblJlcXVlc3QSCgoCaWQYASABKAkiTAoXQ2FuY2VsT3BlcmF0aW9uUmVzcG9uc2USMQoJb3BlcmF0aW9uGAEgASgLMh4uZ2xpZGV4Lm9wZXJhdGlvbi52MS5PcGVyYXRpb24qowEKDk9wZXJhdGlvblN0YXRlEh8KG09QRVJBVElPTl9TVEFURV9VTlNQRUNJRklFRBAAEhsKF09QRVJBVElPTl9TVEFURV9SVU5OSU5HEAESGAoUT1BFUkFUSU9OX1NUQVRFX0RPTkUQAhIaChZPUEVSQVRJT05fU1RBVEVfRkFJTEVEEAMSHQoZT1BFUkFUSU9OX1NUQVRFX0NBTkNFTExFRBAEMuIEChBPcGVyYXRpb25TZXJ2aWNlEpABCgxHZXRPcGVyYXRpb24SKC5nbGlkZXgub3BlcmF0aW9uLnYxLkdldE9wZXJhdGlvblJlcXVlc3QaKS5nbGlkZXgub3BlcmF0aW9uLnYxLkdldE9wZXJhdGlvblJlc3BvbnNlIivK6RgnCg1hdXRoZW50aWNhdGVkEAEaFEdFVCAvb3BlcmF0aW9ucy97aWR9EpEBCg5MaXN0T3BlcmF0aW9ucxIqLmdsaWRleC5vcGVyYXRpb24udjEuTGlzdE9wZXJhdGlvbnNSZXF1ZXN0GisuZ2xpZGV4Lm9wZXJhdGlvbi52MS5MaXN0T3BlcmF0aW9uc1Jlc3BvbnNlIibK6RgiCg1hdXRoZW50aWNhdGVkEAEaD0dFVCAvb3BlcmF0aW9ucxKCAQoOV2F0Y2hPcGVyYXRpb24SKi5nbGlkZXgub3BlcmF0aW9uLnYxLldhdGNoT3BlcmF0aW9uUmVxdWVzdBorLmdsaWRleC5vcGVyYXRpb24udjEuV2F0Y2hPcGVyYXRpb25SZXNwb25zZSIVyukYEQoNYXV0aGVudGljYXRlZBABMAESoQEKD0NhbmNlbE9wZXJhdGlvbhIrLmdsaWRleC5vcGVyYXRpb24udjEuQ2FuY2VsT3BlcmF0aW9uUmVxdWVzdBosLmdsaWRleC5vcGVyYXRpb24udjEuQ2FuY2VsT3BlcmF0aW9uUmVzcG9uc2UiM8rpGC8KDWF1dGhlbnRpY2F0ZWQQAhocUE9TVCAvb3BlcmF0aW9ucy97aWR9L2NhbmNlbGIGcHJvdG8z", [file_glidex_api_v1_options]);
 
 /**
  * @generated from message glidex.operation.v1.Operation
@@ -339,6 +339,99 @@ export const GetOperationRequestSchema: GenMessage<GetOperationRequest, {jsonTyp
   messageDesc(file_glidex_operation_v1_operation, 1);
 
 /**
+ * One VM an evacuation means to move, with its child, the `migrate`
+ * operation that moves it (spec/34-operations.md D35). Computed from the
+ * evacuation's own record, never stored apart from it.
+ *
+ * @generated from message glidex.operation.v1.OperationChild
+ */
+export type OperationChild = Message<"glidex.operation.v1.OperationChild"> & {
+  /**
+   * The VM's id and name.
+   *
+   * @generated from field: string vm = 1;
+   */
+  vm: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * Its `migrate` operation, once started.
+   *
+   * @generated from field: optional string operation = 3;
+   */
+  operation?: string | undefined;
+
+  /**
+   * `waiting`, `starting`, `migrating`, `moved`, `left`, `cancelled`,
+   * `stopped` or `gone`.
+   *
+   * @generated from field: string outcome = 4;
+   */
+  outcome: string;
+
+  /**
+   * Why it was left (`left`, `cancelled`), or how it moved.
+   *
+   * @generated from field: string reason = 5;
+   */
+  reason: string;
+};
+
+/**
+ * One VM an evacuation means to move, with its child, the `migrate`
+ * operation that moves it (spec/34-operations.md D35). Computed from the
+ * evacuation's own record, never stored apart from it.
+ *
+ * @generated from message glidex.operation.v1.OperationChild
+ */
+export type OperationChildJson = {
+  /**
+   * The VM's id and name.
+   *
+   * @generated from field: string vm = 1;
+   */
+  vm?: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name?: string;
+
+  /**
+   * Its `migrate` operation, once started.
+   *
+   * @generated from field: optional string operation = 3;
+   */
+  operation?: string;
+
+  /**
+   * `waiting`, `starting`, `migrating`, `moved`, `left`, `cancelled`,
+   * `stopped` or `gone`.
+   *
+   * @generated from field: string outcome = 4;
+   */
+  outcome?: string;
+
+  /**
+   * Why it was left (`left`, `cancelled`), or how it moved.
+   *
+   * @generated from field: string reason = 5;
+   */
+  reason?: string;
+};
+
+/**
+ * Describes the message glidex.operation.v1.OperationChild.
+ * Use `create(OperationChildSchema)` to create a new message.
+ */
+export const OperationChildSchema: GenMessage<OperationChild, {jsonType: OperationChildJson}> = /*@__PURE__*/
+  messageDesc(file_glidex_operation_v1_operation, 2);
+
+/**
  * @generated from message glidex.operation.v1.GetOperationResponse
  */
 export type GetOperationResponse = Message<"glidex.operation.v1.GetOperationResponse"> & {
@@ -346,6 +439,14 @@ export type GetOperationResponse = Message<"glidex.operation.v1.GetOperationResp
    * @generated from field: glidex.operation.v1.Operation operation = 1;
    */
   operation?: Operation | undefined;
+
+  /**
+   * An `evacuate` operation's VMs and their children (D35); empty for
+   * other kinds.
+   *
+   * @generated from field: repeated glidex.operation.v1.OperationChild children = 2;
+   */
+  children: OperationChild[];
 };
 
 /**
@@ -356,6 +457,14 @@ export type GetOperationResponseJson = {
    * @generated from field: glidex.operation.v1.Operation operation = 1;
    */
   operation?: OperationJson;
+
+  /**
+   * An `evacuate` operation's VMs and their children (D35); empty for
+   * other kinds.
+   *
+   * @generated from field: repeated glidex.operation.v1.OperationChild children = 2;
+   */
+  children?: OperationChildJson[];
 };
 
 /**
@@ -363,7 +472,7 @@ export type GetOperationResponseJson = {
  * Use `create(GetOperationResponseSchema)` to create a new message.
  */
 export const GetOperationResponseSchema: GenMessage<GetOperationResponse, {jsonType: GetOperationResponseJson}> = /*@__PURE__*/
-  messageDesc(file_glidex_operation_v1_operation, 2);
+  messageDesc(file_glidex_operation_v1_operation, 3);
 
 /**
  * @generated from message glidex.operation.v1.ListOperationsRequest
@@ -436,7 +545,7 @@ export type ListOperationsRequestJson = {
  * Use `create(ListOperationsRequestSchema)` to create a new message.
  */
 export const ListOperationsRequestSchema: GenMessage<ListOperationsRequest, {jsonType: ListOperationsRequestJson}> = /*@__PURE__*/
-  messageDesc(file_glidex_operation_v1_operation, 3);
+  messageDesc(file_glidex_operation_v1_operation, 4);
 
 /**
  * @generated from message glidex.operation.v1.ListOperationsResponse
@@ -463,7 +572,7 @@ export type ListOperationsResponseJson = {
  * Use `create(ListOperationsResponseSchema)` to create a new message.
  */
 export const ListOperationsResponseSchema: GenMessage<ListOperationsResponse, {jsonType: ListOperationsResponseJson}> = /*@__PURE__*/
-  messageDesc(file_glidex_operation_v1_operation, 4);
+  messageDesc(file_glidex_operation_v1_operation, 5);
 
 /**
  * @generated from message glidex.operation.v1.WatchOperationRequest
@@ -490,7 +599,7 @@ export type WatchOperationRequestJson = {
  * Use `create(WatchOperationRequestSchema)` to create a new message.
  */
 export const WatchOperationRequestSchema: GenMessage<WatchOperationRequest, {jsonType: WatchOperationRequestJson}> = /*@__PURE__*/
-  messageDesc(file_glidex_operation_v1_operation, 5);
+  messageDesc(file_glidex_operation_v1_operation, 6);
 
 /**
  * @generated from message glidex.operation.v1.WatchOperationResponse
@@ -502,6 +611,13 @@ export type WatchOperationResponse = Message<"glidex.operation.v1.WatchOperation
    * @generated from field: glidex.operation.v1.Operation operation = 1;
    */
   operation?: Operation | undefined;
+
+  /**
+   * An `evacuate` operation's VMs and their children (D35).
+   *
+   * @generated from field: repeated glidex.operation.v1.OperationChild children = 2;
+   */
+  children: OperationChild[];
 };
 
 /**
@@ -514,6 +630,13 @@ export type WatchOperationResponseJson = {
    * @generated from field: glidex.operation.v1.Operation operation = 1;
    */
   operation?: OperationJson;
+
+  /**
+   * An `evacuate` operation's VMs and their children (D35).
+   *
+   * @generated from field: repeated glidex.operation.v1.OperationChild children = 2;
+   */
+  children?: OperationChildJson[];
 };
 
 /**
@@ -521,7 +644,7 @@ export type WatchOperationResponseJson = {
  * Use `create(WatchOperationResponseSchema)` to create a new message.
  */
 export const WatchOperationResponseSchema: GenMessage<WatchOperationResponse, {jsonType: WatchOperationResponseJson}> = /*@__PURE__*/
-  messageDesc(file_glidex_operation_v1_operation, 6);
+  messageDesc(file_glidex_operation_v1_operation, 7);
 
 /**
  * @generated from message glidex.operation.v1.CancelOperationRequest
@@ -548,7 +671,7 @@ export type CancelOperationRequestJson = {
  * Use `create(CancelOperationRequestSchema)` to create a new message.
  */
 export const CancelOperationRequestSchema: GenMessage<CancelOperationRequest, {jsonType: CancelOperationRequestJson}> = /*@__PURE__*/
-  messageDesc(file_glidex_operation_v1_operation, 7);
+  messageDesc(file_glidex_operation_v1_operation, 8);
 
 /**
  * @generated from message glidex.operation.v1.CancelOperationResponse
@@ -575,7 +698,7 @@ export type CancelOperationResponseJson = {
  * Use `create(CancelOperationResponseSchema)` to create a new message.
  */
 export const CancelOperationResponseSchema: GenMessage<CancelOperationResponse, {jsonType: CancelOperationResponseJson}> = /*@__PURE__*/
-  messageDesc(file_glidex_operation_v1_operation, 8);
+  messageDesc(file_glidex_operation_v1_operation, 9);
 
 /**
  * @generated from enum glidex.operation.v1.OperationState

@@ -688,6 +688,10 @@ fn help_text() -> String {
         "nodes".cyan()
     );
     line!(
+        "  {} - Move a node's running VMs off it, one live migration at a time",
+        "node evacuate <node> [--no-wait] [--cancel]".cyan()
+    );
+    line!(
         "  {} - Long operations: list, show, follow until they end, cancel",
         "op list [--kind K] [--target T] [--state S] [--project P] | op get <id> | op watch <id> | op cancel <id>".cyan()
     );
@@ -1361,6 +1365,7 @@ const SUBCOMMANDS: &[(&str, &[&str])] = &[
         &[
             "drain",
             "undrain",
+            "evacuate",
             "remove",
             "forget",
             "purge",

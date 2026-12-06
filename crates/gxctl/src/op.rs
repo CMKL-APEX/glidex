@@ -250,6 +250,38 @@ async fn get(client: &ApiClient, id: &str) -> Result<Operation, String> {
         .map_err(rpc_err)
 }
 
+/// An `evacuate` operation's VMs and their children (D35).
+pub(crate) async fn children(client: &ApiClient, id: &str) -> Result<Vec<OperationChild>, String> {
+    let c = rpc(client).await?;
+    let req = GetOperationRequest {
+        id: id.into(),
+        ..Default::default()
+    };
+    c.get_operation(req)
+        .await
+        .map(|r| r.into_owned().children)
+        .map_err(rpc_err)
+}
+
+/// The id of the running operation of `kind` on `target`, if any.
+pub(crate) async fn running_on(
+    client: &ApiClient,
+    kind: &str,
+    target: &str,
+) -> Result<Option<String>, String> {
+    let c = rpc(client).await?;
+    let req = ListOperationsRequest {
+        kind: Some(kind.into()),
+        target: Some(target.into()),
+        state: OperationState::OPERATION_STATE_RUNNING.into(),
+        ..Default::default()
+    };
+    c.list_operations(req)
+        .await
+        .map(|r| r.into_owned().operations.first().map(|o| o.id.clone()))
+        .map_err(rpc_err)
+}
+
 pub(crate) async fn cancel(client: &ApiClient, id: &str) -> Result<Operation, String> {
     let c = rpc(client).await?;
     let req = CancelOperationRequest {

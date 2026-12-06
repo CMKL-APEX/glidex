@@ -139,6 +139,22 @@ pub async fn drain(c: Caller, Path(id): Path<String>) -> Result<impl IntoRespons
     Ok(Proto(StatusCode::OK, svc::drain(&c, req).await?))
 }
 
+/// `POST /nodes/{id}/evacuate` (spec/34-operations.md O15): `202` with a
+/// new `evacuate` operation, `200` with the running one (D6).
+pub async fn evacuate(c: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, ApiErr> {
+    let req = pb::EvacuateNodeRequest {
+        id,
+        ..Default::default()
+    };
+    let (r, new) = svc::evacuate_started(&c, req).await?;
+    let status = if new {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok(Proto(status, r))
+}
+
 pub async fn undrain(c: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, ApiErr> {
     let req = pb::UndrainNodeRequest {
         id,

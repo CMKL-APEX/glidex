@@ -286,6 +286,14 @@ impl NodeService for Svc {
         op_async!(self, ctx, req, node::undrain)
     }
 
+    async fn evacuate_node(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, EvacuateNodeRequest>,
+    ) -> ServiceResult<EvacuateNodeResponse> {
+        op_async!(self, ctx, req, node::evacuate)
+    }
+
     async fn configure_node_ovn(
         &self,
         ctx: RequestContext,

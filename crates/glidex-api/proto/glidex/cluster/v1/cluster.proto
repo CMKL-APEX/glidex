@@ -828,6 +828,18 @@ service NodeService {
       rest: "POST /nodes/{id}/undrain"
     };
   }
+  // Moves the node's running VMs off it, one live migration at a time,
+  // draining it first (spec/34-operations.md D33, O15): an `evacuate`
+  // operation, whose children are the migrations. A VM that can't move is
+  // left running and listed, never stopped. A start while one runs on the
+  // node answers it (D6). Needs feature level 6 on every server (D32).
+  rpc EvacuateNode(EvacuateNodeRequest) returns (EvacuateNodeResponse) {
+    option (glidex.api.v1.op) = {
+      action: "drainNode"
+      kind: KIND_WRITE
+      rest: "POST /nodes/{id}/evacuate"
+    };
+  }
   // A node's br-int datapath and physical networks.
   rpc ConfigureNodeOvn(ConfigureNodeOvnRequest) returns (ConfigureNodeOvnResponse) {
     option (glidex.api.v1.op) = {
@@ -1172,6 +1184,21 @@ message DrainNodeResponse {
 
 message UndrainNodeRequest {
   string id = 1;
+}
+
+message EvacuateNodeRequest {
+  string id = 1;
+}
+message EvacuateNodeResponse {
+  // The node's name.
+  string node = 1;
+  // `DRAINING`: the start drains it, if it wasn't.
+  NodePhase phase = 2;
+  // The `evacuate` operation: new, or the running one a repeated start
+  // answers (D6).
+  glidex.operation.v1.Operation operation = 3;
+  // The VMs it means to move (D35).
+  repeated glidex.operation.v1.OperationChild children = 4;
 }
 message UndrainNodeResponse {
   string node = 1;

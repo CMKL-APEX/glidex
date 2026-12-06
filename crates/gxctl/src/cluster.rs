@@ -817,6 +817,100 @@ fn detach_end_line(node: &str, o: &glidex_api::proto::glidex::operation::v1::Ope
     }
 }
 
+const EVACUATE_USAGE: &str = "Usage: node evacuate <node> [--no-wait] | node evacuate <node> --cancel\n  Drains the node and moves its running VMs off it, one live migration at a time. A VM that can't move is left running and listed, never stopped.";
+
+/// `node evacuate <node> [--no-wait] [--cancel]` (spec/34-operations.md
+/// O15): starts the node's `evacuate` operation and follows it to its end,
+/// then lists each VM's outcome; `--cancel` cancels the running one.
+async fn evacuate(client: &ApiClient, args: &[&str]) {
+    let Some(key) = args.first().filter(|a| !a.starts_with("--")) else {
+        return usage(EVACUATE_USAGE);
+    };
+    let nodes = match list_nodes(client).await {
+        Ok(n) => n,
+        Err(e) => return err(e),
+    };
+    let Some(id) = find_node(&nodes, key) else {
+        return err(format!("no node {key}"));
+    };
+    if has_flag(args, "--cancel") {
+        let op = match crate::op::running_on(client, "evacuate", &format!("node:{id}")).await {
+            Ok(Some(op)) => op,
+            Ok(None) => return err(format!("no evacuation of {key} is running")),
+            Err(e) => return err(e),
+        };
+        match crate::op::cancel(client, &op).await {
+            Ok(o) => println!(
+                "{} the evacuation of {key}: its running migration stops, unless the VM has moved already (operation {}; watch it with 'op watch {}')",
+                "Cancelling:".yellow(),
+                o.id,
+                o.id
+            ),
+            Err(e) => err(e),
+        }
+        return;
+    }
+    let s = svc!(node_rpc(client));
+    let v = answer!(s.evacuate_node(EvacuateNodeRequest {
+        id,
+        ..Default::default()
+    }));
+    let Some(op) = v.operation.as_option().cloned() else {
+        return err("the server answered no operation");
+    };
+    println!("{}", evacuate_start_line(&v, &op.id));
+    if has_flag(args, "--no-wait") {
+        return;
+    }
+    let Some(o) = crate::op::follow(client, &op.id, |o| format!("  {}", o.message)).await else {
+        return;
+    };
+    if let Ok(children) = crate::op::children(client, &o.id).await {
+        for c in &children {
+            println!("{}", child_line(c));
+        }
+    }
+    println!("{}", evacuate_end_line(&v.node, &o));
+    if crate::op::state(&o) != "done" {
+        crate::tenancy::set_failed();
+    }
+}
+
+/// What an evacuation's start prints.
+fn evacuate_start_line(v: &EvacuateNodeResponse, op: &str) -> String {
+    let n = v.children.iter().filter(|c| c.outcome != "left").count();
+    format!(
+        "{} {}: draining, {n} running VM(s) to move (operation {op}; watch it with 'op watch {op}')",
+        "Evacuating:".cyan(),
+        v.node,
+    )
+}
+
+/// One VM's outcome, after an evacuation.
+fn child_line(c: &glidex_api::proto::glidex::operation::v1::OperationChild) -> String {
+    if c.reason.is_empty() {
+        format!("  {}: {}", c.name, c.outcome)
+    } else {
+        format!("  {}: {} ({})", c.name, c.outcome, c.reason)
+    }
+}
+
+/// What an evacuation's end prints.
+fn evacuate_end_line(
+    node: &str,
+    o: &glidex_api::proto::glidex::operation::v1::Operation,
+) -> String {
+    match crate::op::state(o).as_str() {
+        "done" => format!("{} {}", "Evacuated:".green(), o.message),
+        "cancelled" => format!(
+            "{} the evacuation of {node}: {}",
+            "Cancelled:".yellow(),
+            o.message
+        ),
+        _ => format!("{} the evacuation of {node}: {}", "Error:".red(), o.message),
+    }
+}
+
 /// A PCI class code's word (spec/22-host-topology.md §3.3).
 fn class_word(class: &str) -> &'static str {
     let c = class.trim_start_matches("0x");
@@ -1012,7 +1106,7 @@ pub(crate) fn topology_lines(
     out
 }
 
-/// `nodes`, `node <id>`, `node drain|undrain|remove|forget|purge|rejoin-token|detach|import|topology …`
+/// `nodes`, `node <id>`, `node drain|undrain|evacuate|remove|forget|purge|rejoin-token|detach|import|topology …`
 pub async fn node(client: &ApiClient, args: &[&str]) {
     match args.first().copied() {
         Some(op @ ("drain" | "undrain")) => {
@@ -1045,6 +1139,7 @@ pub async fn node(client: &ApiClient, args: &[&str]) {
                 println!("{}", l);
             }
         }
+        Some("evacuate") => evacuate(client, &args[1..]).await,
         Some("import") => imports(client, &args[1..]).await,
         Some("sriov") => {
             let (Some(node), Some(address), Some(Ok(vfs))) = (
@@ -1704,6 +1799,69 @@ mod tests {
         assert_eq!(
             rotate_end_line(&o),
             "Error: the CA rotation: the cluster's CA state is gone"
+        );
+    }
+
+    /// `node evacuate` (spec/34-operations.md O15): the start's line counts
+    /// the VMs to move, not those left from the start; each VM's outcome,
+    /// with why; the end's line says how it ended.
+    #[test]
+    fn an_evacuation_prints_its_start_its_vms_and_its_end() {
+        use glidex_api::proto::glidex::operation::v1::{Operation, OperationChild, OperationState};
+        colored::control::set_override(false);
+        let child = |name: &str, outcome: &str, reason: &str| OperationChild {
+            vm: format!("id-{name}"),
+            name: name.into(),
+            outcome: outcome.into(),
+            reason: reason.into(),
+            ..Default::default()
+        };
+        let v = EvacuateNodeResponse {
+            node: "node-c".into(),
+            children: vec![
+                child("web", "waiting", ""),
+                child("db", "waiting", ""),
+                child(
+                    "gpu",
+                    "left",
+                    "the person who started the evacuation may not migrate it (migrateVm)",
+                ),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            evacuate_start_line(&v, "0123456789abcdef"),
+            "Evacuating: node-c: draining, 2 running VM(s) to move (operation 0123456789abcdef; watch it with 'op watch 0123456789abcdef')"
+        );
+        assert_eq!(child_line(&child("web", "moved", "")), "  web: moved");
+        assert_eq!(
+            child_line(&child(
+                "gpu",
+                "left",
+                "it can't migrate: it passes through PCI devices"
+            )),
+            "  gpu: left (it can't migrate: it passes through PCI devices)"
+        );
+        let mut o = Operation {
+            state: OperationState::OPERATION_STATE_DONE.into(),
+            message: "node-c has no running VMs left: 2 VMs moved".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            evacuate_end_line("node-c", &o),
+            "Evacuated: node-c has no running VMs left: 2 VMs moved"
+        );
+        o.state = OperationState::OPERATION_STATE_CANCELLED.into();
+        o.message = "cancelled; 1 VM moved off node-c, 0 VMs left there, 1 VM not reached".into();
+        assert_eq!(
+            evacuate_end_line("node-c", &o),
+            "Cancelled: the evacuation of node-c: cancelled; 1 VM moved off node-c, 0 VMs left there, 1 VM not reached"
+        );
+        o.state = OperationState::OPERATION_STATE_FAILED.into();
+        o.message = "1 VM still running on node-c: gpu (it can't migrate); 1 VM moved".into();
+        assert_eq!(
+            evacuate_end_line("node-c", &o),
+            "Error: the evacuation of node-c: 1 VM still running on node-c: gpu (it can't migrate); 1 VM moved"
         );
     }
 

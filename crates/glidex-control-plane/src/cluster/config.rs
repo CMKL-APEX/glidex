@@ -29,6 +29,10 @@ pub struct ClusterConfig {
     pub detach_freeze_secs: u64,
     pub import_plan_ttl_secs: u64,
     pub ca_rotation_grace_secs: u64,
+    /// How many live migrations a node's evacuation runs at once
+    /// (spec/34-operations.md O17): one already fills the link between two
+    /// nodes.
+    pub evacuate_parallel: u32,
     pub ovn: OvnConfig,
     /// Replaced: an agent's UI sends browsers to a server, and servers no
     /// longer take relayed UI requests (spec/28-host-page.md W5, W8).
@@ -117,6 +121,7 @@ impl Default for ClusterConfig {
             detach_freeze_secs: 600,
             import_plan_ttl_secs: 86400,
             ca_rotation_grace_secs: 604800,
+            evacuate_parallel: crate::operations::evacuate::DEFAULT_PARALLEL,
             ovn: OvnConfig::default(),
             ui_relay: true,
             ui_url: None,
