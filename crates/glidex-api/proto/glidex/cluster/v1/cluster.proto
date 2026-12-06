@@ -451,6 +451,10 @@ message RotateCaResponse {
   // How many CAs retire.
   uint32 retiring = 2;
   google.protobuf.Timestamp retire_at = 3 [json_name = "retire_at"];
+  // The `rotate-ca` operation that follows the rotation
+  // (spec/34-operations.md D37): new, or the one already running, which
+  // follows this new CA from now on (O19); unset below feature level 6.
+  glidex.operation.v1.Operation operation = 4;
 }
 
 message RotateSecretsKeyRequest {}

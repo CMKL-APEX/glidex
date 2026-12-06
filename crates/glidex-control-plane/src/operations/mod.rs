@@ -21,6 +21,7 @@
 //! which follows a disk's `moving` (D24); `import-image` (OP3,
 //! [`import_image`]), which follows a pulled image's `status` (D29);
 //! `detach` (OP4, [`detach`]), which follows a node's departure plan (D36);
+//! `rotate-ca` (OP4, [`rotate_ca`]), which follows the CA state (D37);
 //! and `sleep`, which only steps and waits, when the `test-kinds` feature
 //! is on (D16), for tests.
 
@@ -28,6 +29,7 @@ pub mod detach;
 pub mod import_image;
 pub mod migrate;
 pub mod move_disk;
+pub mod rotate_ca;
 pub mod runner;
 pub mod summary;
 
@@ -139,6 +141,12 @@ pub enum Work {
         #[serde(default)]
         images: u32,
     },
+    /// A rotation of the cluster's CA (spec/14-clustering.md §12.5) that
+    /// started signing with `signing_fp`, with `grace_secs` before the old
+    /// CAs retire: `POST /cluster/rotate-ca`'s, or the leader's own (O19).
+    /// Its step follows the CA state, and a newer rotation that replaces
+    /// this one (D37). Never cancelled (D38).
+    RotateCa { signing_fp: String, grace_secs: u64 },
     /// Test only (D16): `steps` steps, `ms` apart. The first `fail` tries
     /// fail (retried with backoff, D4).
     #[cfg(feature = "test-kinds")]
@@ -181,6 +189,10 @@ pub fn node_target(id: &str) -> String {
     format!("node:{id}")
 }
 
+/// The target of an operation on the cluster itself (a CA rotation's,
+/// D37): the target of the cluster's own requests' audit lines.
+pub const CLUSTER_TARGET: &str = "cluster";
+
 impl Work {
     /// The kind's name, as the API shows it.
     pub fn kind(&self) -> &'static str {
@@ -190,6 +202,7 @@ impl Work {
             Work::MoveDisk { .. } => "move-disk",
             Work::ImportImage { .. } => "import-image",
             Work::Detach { .. } => "detach",
+            Work::RotateCa { .. } => "rotate-ca",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "sleep",
         }
@@ -208,6 +221,8 @@ impl Work {
             Work::ImportImage { .. } => "bytes",
             // A plan has no measure of progress: frozen, then its end.
             Work::Detach { .. } => "",
+            // The nodes whose certificate the new CA issued (D37).
+            Work::RotateCa { .. } => "nodes",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "steps",
         }
@@ -220,6 +235,7 @@ impl Work {
             Work::MoveDisk { .. } => "disk-move",
             Work::ImportImage { .. } => "image-import",
             Work::Detach { .. } => "departure",
+            Work::RotateCa { .. } => "ca",
             _ => self.kind(),
         }
     }
@@ -234,6 +250,7 @@ impl Work {
             Work::MoveDisk { .. } => "moveDisk",
             Work::ImportImage { .. } => "pullImage",
             Work::Detach { .. } => "detachNode",
+            Work::RotateCa { .. } => "rotateCa",
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => "snapshotCluster",
         }
@@ -283,6 +300,8 @@ impl Work {
                 es.host(node);
                 ("readNode", Ent::host_of(node), es)
             }
+            // The cluster's: reading it is `readCluster` (D37).
+            Work::RotateCa { .. } => ("readCluster", Ent::Cluster, EntitySet::new()),
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => ("readCluster", Ent::Cluster, EntitySet::new()),
         }
@@ -304,13 +323,15 @@ impl Work {
     /// a move that waits for its image (`MovePending`) more than an hour
     /// (O10). Nor has a pull: the download's own tries end it. Nor has a
     /// detach: its plan's deadline (`detach_freeze_secs`) ends it (D36).
+    /// Nor has a CA rotation: its grace (`retire_at`) ends it (D37).
     pub fn default_deadline(&self) -> Option<Duration> {
         match *self {
             Work::None
             | Work::Migrate { .. }
             | Work::MoveDisk { .. }
             | Work::ImportImage { .. }
-            | Work::Detach { .. } => None,
+            | Work::Detach { .. }
+            | Work::RotateCa { .. } => None,
             #[cfg(feature = "test-kinds")]
             Work::Sleep { .. } => Some(Duration::from_secs(600)),
         }
@@ -320,13 +341,16 @@ impl Work {
     /// once of the work they follow (D21, D26). A pull's cancel is its
     /// image's delete, which the cancel's request makes itself (D29); the
     /// runner follows the image to its end. A detach's is its plan's abort,
-    /// refused past the commit (D36).
+    /// refused past the commit (D36). A CA rotation's is refused
+    /// (`CancelOperation` answers `409`, D38): with nothing to ask, the
+    /// runner would follow it to its end.
     pub fn on_cancel(&self) -> OnCancel {
         match *self {
             Work::Migrate { .. }
             | Work::MoveDisk { .. }
             | Work::ImportImage { .. }
-            | Work::Detach { .. } => OnCancel::Follow,
+            | Work::Detach { .. }
+            | Work::RotateCa { .. } => OnCancel::Follow,
             _ => OnCancel::Undo,
         }
     }
@@ -335,7 +359,7 @@ impl Work {
     /// back, except for a pull, whose download a new leader restarts from
     /// zero: it shows that rather than pretending (O12).
     pub fn progress_may_go_back(&self) -> bool {
-        matches!(self, Work::ImportImage { .. })
+        matches!(self, Work::ImportImage { .. } | Work::RotateCa { .. })
     }
 }
 
@@ -357,6 +381,9 @@ impl glidex_ops::Work for Work {
             (Work::ImportImage { image: a, .. }, Work::ImportImage { image: b, .. }) => a == b,
             // One detach runs per node (D36).
             (Work::Detach { node: a, .. }, Work::Detach { node: b, .. }) => a == b,
+            // One rotation runs at a time: a new start is followed by the
+            // running one (O19).
+            (Work::RotateCa { .. }, Work::RotateCa { .. }) => true,
             _ => self == other,
         }
     }
@@ -480,6 +507,13 @@ impl Operations {
             .is_some_and(|n| crate::cluster::departure::is_server(&n))
     }
 
+    /// The CA state, the nodes and which of them the signing CA issued a
+    /// certificate to, as the store has them now, read after the
+    /// operation's record: what a `rotate-ca` step follows (D37).
+    pub fn rotation(&self) -> rotate_ca::Rotation {
+        rotate_ca::Rotation::read(&self.db)
+    }
+
     /// The member this runner runs on (a node id), which a pull's step
     /// records with its progress, so that a new leader's restart of the
     /// download says so (O12). Set by the runner.
@@ -590,3 +624,6 @@ mod import_image_tests;
 
 #[cfg(test)]
 mod detach_tests;
+
+#[cfg(test)]
+mod rotate_ca_tests;

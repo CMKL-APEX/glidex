@@ -1396,6 +1396,29 @@ async fn report_after_joining(manager: &Arc<VmManager>) {
         tracing::warn!("this node's cache is not ready yet; it reports itself at the next refresh");
         return;
     }
+    // A server reports through its replica, which may not hold the record
+    // the leader wrote at the join yet: a report then writes nothing (a
+    // member never makes its own record), and the node stays unreported
+    // (its feature level 0, holding the cluster's down) until the next
+    // refresh. Wait for it.
+    if manager.node_link().is_none() {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while manager
+            .nodes()
+            .get(&manager.local_node_id())
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            if tokio::time::Instant::now() >= deadline {
+                tracing::warn!(
+                    "this node's record hasn't reached its replica yet; it reports itself at the next refresh"
+                );
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
     let m = manager.clone();
     match tokio::task::spawn_blocking(move || m.report_self()).await {
         Ok(Ok(())) => {}

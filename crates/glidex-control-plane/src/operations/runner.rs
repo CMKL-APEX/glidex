@@ -88,6 +88,8 @@ pub enum Seen {
         Option<Box<crate::cluster::departure::Plan>>,
         super::detach::Names,
     ),
+    /// A `rotate-ca` operation's CA state, nodes and renewals (D37).
+    Rotation(Box<super::rotate_ca::Rotation>),
 }
 
 /// What a step asks the runner to do outside the store, before it steps
@@ -291,6 +293,7 @@ fn look(ops: &Operations, op: &Op) -> Result<Seen, super::Error> {
                 },
             )
         }
+        Work::RotateCa { .. } => Seen::Rotation(Box::new(ops.rotation())),
         _ => Seen::Nothing,
     })
 }
@@ -342,6 +345,9 @@ fn finish(
                     o.status.phase = super::import_image::end_phase(state).to_string()
                 }
                 Work::Detach { .. } => o.status.phase = super::detach::end_phase(state).to_string(),
+                Work::RotateCa { .. } => {
+                    o.status.phase = super::rotate_ca::end_phase(state).to_string()
+                }
                 _ => {}
             }
         }
@@ -385,6 +391,10 @@ fn step(op: &Op, seen: &Seen, now: u64) -> Step {
             Seen::Plan(p, names) => super::detach::step(op, p.as_deref(), names, now),
             _ => Step::Fail("the departure plan wasn't read".into()),
         },
+        Work::RotateCa { .. } => match seen {
+            Seen::Rotation(r) => super::rotate_ca::step(op, r, now),
+            _ => Step::Fail("the CA state wasn't read".into()),
+        },
         #[cfg(feature = "test-kinds")]
         Work::Sleep { ms, steps, fail } => {
             // The cursor is when the next step is due.
@@ -419,6 +429,7 @@ fn undo(op: &Op) -> String {
         Work::MoveDisk { .. } => "the move runs to its end".into(),
         Work::ImportImage { .. } => "the pull runs to its end".into(),
         Work::Detach { .. } => "the departure plan was asked to abort".into(),
+        Work::RotateCa { .. } => "a CA rotation runs to its end".into(),
         #[cfg(feature = "test-kinds")]
         Work::Sleep { steps, .. } => {
             format!("stopped after step {} of {steps}", op.status.done)

@@ -472,13 +472,25 @@ pub async fn cluster(client: &ApiClient, args: &[&str]) {
                 ..Default::default()
             };
             let v = answer!(svc!(rpc(client)).rotate_ca(req));
-            println!(
-                "{} new CA {}; {} old CA(s) retire when every node renewed (or at {})",
-                "Rotating".green(),
-                v.signing_ca,
-                v.retiring,
-                when(v.retire_at.as_option())
-            );
+            match v.operation.as_option().cloned() {
+                // Followed (spec/34-operations.md D37): a line per change,
+                // then how it ended. It can't be cancelled (D38): Ctrl-C
+                // stops following, not the rotation.
+                Some(o) => {
+                    println!("{}", rotate_start_line(&v, &o));
+                    if !has_flag(args, "--no-wait") {
+                        follow_rotation(client, &o.id).await;
+                    }
+                }
+                // A server without OP4's operations: as before.
+                None => println!(
+                    "{} new CA {}; {} old CA(s) retire when every node renewed (or at {})",
+                    "Rotating".green(),
+                    v.signing_ca,
+                    v.retiring,
+                    when(v.retire_at.as_option())
+                ),
+            }
         }
         // A new key for the connector secrets' data keys (spec/19-tenancy.md §13).
         Some("rotate-secrets-key") => {
@@ -713,6 +725,44 @@ async fn run_member_op(client: &ApiClient, op: MemberOp) {
         }
     };
     println!("{} {}", "OK".green(), out);
+}
+
+/// What a CA rotation's start prints: the new CA, when the old ones retire
+/// at the latest, and the operation that follows it, new or the running one
+/// (which follows this new CA from now on, O19).
+fn rotate_start_line(
+    v: &RotateCaResponse,
+    o: &glidex_api::proto::glidex::operation::v1::Operation,
+) -> String {
+    let fp = v.signing_ca.get(..12).unwrap_or(&v.signing_ca);
+    format!(
+        "{} new CA {fp}; {} old CA(s) retire when every node renewed, or at {} (operation {}; watch it with 'op watch {}')",
+        "Rotating:".cyan(),
+        v.retiring,
+        when(v.retire_at.as_option()),
+        o.id,
+        o.id
+    )
+}
+
+/// Follows a CA rotation through its `rotate-ca` operation
+/// (`WatchOperation`) to its end; anything but done fails the command.
+async fn follow_rotation(client: &ApiClient, op: &str) {
+    let Some(o) = crate::op::follow(client, op, |o| format!("  {}", o.message)).await else {
+        return;
+    };
+    println!("{}", rotate_end_line(&o));
+    if crate::op::state(&o) != "done" {
+        crate::tenancy::set_failed();
+    }
+}
+
+/// What a CA rotation's end prints.
+fn rotate_end_line(o: &glidex_api::proto::glidex::operation::v1::Operation) -> String {
+    match crate::op::state(o).as_str() {
+        "done" => format!("{} {}", "Rotated:".green(), o.message),
+        _ => format!("{} the CA rotation: {}", "Error:".red(), o.message),
+    }
 }
 
 /// What a detach's start prints: the node frozen, what its bundle holds,
@@ -1616,6 +1666,45 @@ mod tests {
             Some(MemberOp::ForgetDeparted(_))
         ));
         assert_eq!(member_op("drain", "alpha", &[]), None);
+    }
+
+    /// `cluster rotate-ca` follows its operation (spec/34-operations.md
+    /// D37): the start names the new CA, when the old retire at the latest
+    /// and the operation; the end says how it ended.
+    #[test]
+    fn a_rotation_prints_its_start_and_its_end() {
+        use glidex_api::proto::glidex::operation::v1::{Operation, OperationState};
+        colored::control::set_override(false);
+        let mut o = Operation {
+            id: "0123456789abcdef".into(),
+            ..Default::default()
+        };
+        let v = RotateCaResponse {
+            signing_ca: "aaaaaaaaaaaabbbb".into(),
+            retiring: 1,
+            retire_at: Timestamp {
+                seconds: 0,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            rotate_start_line(&v, &o),
+            "Rotating: new CA aaaaaaaaaaaa; 1 old CA(s) retire when every node renewed, or at 1970-01-01 00:00 UTC (operation 0123456789abcdef; watch it with 'op watch 0123456789abcdef')"
+        );
+        o.state = OperationState::OPERATION_STATE_DONE.into();
+        o.message = "every node renewed from CA aaaaaaaaaaaa; the old CA is retired".into();
+        assert_eq!(
+            rotate_end_line(&o),
+            "Rotated: every node renewed from CA aaaaaaaaaaaa; the old CA is retired"
+        );
+        o.state = OperationState::OPERATION_STATE_FAILED.into();
+        o.message = "the cluster's CA state is gone".into();
+        assert_eq!(
+            rotate_end_line(&o),
+            "Error: the CA rotation: the cluster's CA state is gone"
+        );
     }
 
     /// `node detach` follows its operation (spec/34-operations.md D36): the

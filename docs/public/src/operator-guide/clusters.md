@@ -579,6 +579,15 @@ needs a rejoin token. The **Certificate authority** card on the Cluster
 page shows the signing CA, its expiry, a rotation in progress, and
 nodes not yet renewed; **Rotate** starts one (grace in days there).
 
+`cluster rotate-ca` follows the rotation as a [long operation](../reference/gxctl.md#long-operations)
+of kind `rotate-ca` on target `cluster`, with the nodes renewed so far,
+until the old CA retires (`Rotated: …`, naming any node still on the old CA).
+The rotations the CA starts by itself are operations too, started by
+`system:ca`. A rotation started while one runs replaces it, and the running
+operation follows the new CA. A rotation can't be cancelled: Ctrl-C stops
+following it, not the rotation, and `--no-wait` returns at once. `gxctl op
+list --target cluster` finds the operation later.
+
 Join tokens pin the CA. A token issued before a rotation fails with
 "the server's CA … is not the one the token names": issue a new one.
 

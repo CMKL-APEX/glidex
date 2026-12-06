@@ -44,6 +44,18 @@ pub struct CaState {
     pub covers: Vec<String>,
 }
 
+/// Who the leader's own rotations are started as (after a server left, or
+/// before the CA expires; spec/34-operations.md O19).
+pub const SYSTEM_CA: &str = "system:ca";
+
+/// A rotation started: its answer, and the `rotate-ca` operation that
+/// follows it (new, or the running one, `false`), below feature level 6
+/// none.
+pub struct Rotated {
+    pub answer: Value,
+    pub operation: Option<(crate::operations::Op, bool)>,
+}
+
 fn other(e: impl std::fmt::Display) -> ClusterError {
     ClusterError::Other(e.to_string())
 }
@@ -79,12 +91,90 @@ fn normalize(pem: &str) -> String {
         .join("\n")
 }
 
+/// The `rotate-ca` operation a rotation to `fp` goes with (D37): the
+/// running one, which follows the newer CA from now on (O19), and `false`;
+/// or a new one as `actor`, to write with the state, and `true`.
+pub fn rotation_operation(
+    db: &Arc<crate::store::Db>,
+    fp: &str,
+    grace_secs: u64,
+    actor: &str,
+) -> Result<(crate::operations::Op, bool), ClusterError> {
+    use crate::operations::{CLUSTER_TARGET, Operations, Work};
+    let running = Operations::new(db.clone())
+        .running_on(CLUSTER_TARGET)
+        .map_err(other)?
+        .filter(|o| matches!(o.spec.work, Work::RotateCa { .. }));
+    if let Some(o) = running {
+        return Ok((o, false));
+    }
+    let op = crate::operations::new_op(
+        Work::RotateCa {
+            signing_fp: fp.to_string(),
+            grace_secs,
+        },
+        CLUSTER_TARGET.to_string(),
+        actor.to_string(),
+        crate::operations::Scope::default(),
+        None,
+        glidex_ops::now_ms(),
+    );
+    Ok((op, true))
+}
+
+/// Writes CA state `st`, and operation `op` with it in the same write (a
+/// rotation's start, D37), so neither is stored without the other.
+pub fn write_ca_state(
+    db: &crate::store::Db,
+    st: &CaState,
+    op: Option<&crate::operations::Op>,
+) -> Result<(), ClusterError> {
+    let io =
+        |e: serde_json::Error| crate::store::StoreError::Io(std::io::Error::other(e.to_string()));
+    db.write(Origin::Api, |tx| -> Result<(), crate::store::StoreError> {
+        tx.open_table(TableId::CaBundle.definition())?
+            .insert(STATE_KEY, serde_json::to_vec(st).map_err(io)?.as_slice())?;
+        if let Some(op) = op {
+            tx.open_table(TableId::Operations.definition())?.insert(
+                op.meta.id.as_str(),
+                crate::operations::row(op).map_err(io)?.as_slice(),
+            )?;
+        }
+        Ok(())
+    })
+    .map_err(other)
+}
+
+/// The CA state as the store has it (`None` before the first rotation).
+pub fn read_ca_state(db: &crate::store::Db) -> Option<CaState> {
+    let txn = db.begin_read().ok()?;
+    let t = txn.open_table(TableId::CaBundle.definition()).ok()?;
+    let v = t.get(STATE_KEY).ok()??;
+    serde_json::from_slice(v.value()).ok()
+}
+
+/// The nodes CA `fp` issued a node certificate to (`issued_certs`; a DPU
+/// chassis's certificate isn't one): how far a rotation's step 3 is.
+pub fn issued_by(db: &crate::store::Db, fp: &str) -> std::collections::BTreeSet<String> {
+    let Ok(txn) = db.begin_read() else {
+        return Default::default();
+    };
+    let Ok(t) = txn.open_table(TableId::IssuedCerts.definition()) else {
+        return Default::default();
+    };
+    t.iter()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|(_, v)| serde_json::from_slice::<Value>(v.value()).ok())
+        .filter(|v| v["issuer"] == fp && v["kind"].as_str().is_none_or(|k| k == "node"))
+        .filter_map(|v| v["node"].as_str().map(String::from))
+        .collect()
+}
+
 impl Cluster {
     pub fn ca_state(&self) -> Option<CaState> {
-        let txn = self.db.begin_read().ok()?;
-        let t = txn.open_table(TableId::CaBundle.definition()).ok()?;
-        let v = t.get(STATE_KEY).ok()??;
-        serde_json::from_slice(v.value()).ok()
+        read_ca_state(&self.db)
     }
 
     /// The fingerprint tokens pin and joiners expect: the signing CA.
@@ -94,20 +184,12 @@ impl Cluster {
             .unwrap_or_else(|| self.identity.ca_fingerprint.clone())
     }
 
-    fn write_state(&self, st: &CaState) -> Result<(), ClusterError> {
-        self.db
-            .write(Origin::Api, |tx| -> Result<(), crate::store::StoreError> {
-                tx.open_table(TableId::CaBundle.definition())?.insert(
-                    STATE_KEY,
-                    serde_json::to_vec(st)
-                        .map_err(|e| {
-                            crate::store::StoreError::Io(std::io::Error::other(e.to_string()))
-                        })?
-                        .as_slice(),
-                )?;
-                Ok(())
-            })
-            .map_err(other)
+    fn write_state_with(
+        &self,
+        st: &CaState,
+        op: Option<&crate::operations::Op>,
+    ) -> Result<(), ClusterError> {
+        write_ca_state(&self.db, st, op)
     }
 
     /// A server takes a new CA: its key becomes the signing key, the old key
@@ -260,15 +342,28 @@ impl Cluster {
         Ok(json!({ "kek_id": s.kek_id(), "servers": servers + 1, "rewrapped": rewrapped }))
     }
 
-    /// Steps 1–2 (leader): a new CA, its key to every server, then trust both.
-    pub async fn rotate_ca(&self, grace_secs: Option<u64>) -> Result<Value, ClusterError> {
+    /// Steps 1–2 (leader): a new CA, its key to every server, then trust
+    /// both, as `actor` (a person's request, or [`SYSTEM_CA`] for the
+    /// leader's own). With OP4's operations on (spec/34-operations.md D32),
+    /// the state's write also writes a `rotate-ca` operation (D37), unless
+    /// one runs already: that one follows the new CA from now on (O19).
+    /// Answers the rotation and the operation, with whether it is new.
+    pub async fn rotate_ca(
+        &self,
+        grace_secs: Option<u64>,
+        actor: &str,
+    ) -> Result<Rotated, ClusterError> {
         let mut last = self.ca_op.lock().await;
-        let r = self.rotate_ca_locked(grace_secs).await;
+        let r = self.rotate_ca_locked(grace_secs, actor).await;
         *last = r.is_err().then(std::time::Instant::now);
         r
     }
 
-    async fn rotate_ca_locked(&self, grace_secs: Option<u64>) -> Result<Value, ClusterError> {
+    async fn rotate_ca_locked(
+        &self,
+        grace_secs: Option<u64>,
+        actor: &str,
+    ) -> Result<Rotated, ClusterError> {
         let node = self
             .node
             .as_ref()
@@ -327,13 +422,29 @@ impl Cluster {
             retire_at: Some(now + grace),
             covers: self.retired_servers(),
         };
-        self.write_state(&st)?;
+        let op = self.rotation_operation(&new_fp, grace, actor)?;
+        self.write_state_with(&st, op.as_ref().filter(|(_, new)| *new).map(|(o, _)| o))?;
         // Every server (this one first) switches once it sees the state.
         self.activate_next(&st);
         tracing::warn!(new_ca = %&new_fp[..12], "CA rotation started");
-        Ok(
-            json!({ "signing_ca": new_fp, "retiring": st.retiring.len(), "retire_at": st.retire_at }),
-        )
+        Ok(Rotated {
+            answer: json!({ "signing_ca": new_fp, "retiring": st.retiring.len(), "retire_at": st.retire_at }),
+            operation: op,
+        })
+    }
+
+    /// The `rotate-ca` operation a rotation goes with; none below feature
+    /// level 6 (D32).
+    fn rotation_operation(
+        &self,
+        fp: &str,
+        grace_secs: u64,
+        actor: &str,
+    ) -> Result<Option<(crate::operations::Op, bool)>, ClusterError> {
+        if self.feature_level() < crate::operations::OP4_OPERATIONS_FEATURE_LEVEL {
+            return Ok(None);
+        }
+        rotation_operation(&self.db, fp, grace_secs, actor).map(Some)
     }
 
     /// Install the replicated trust bundle on this node (step 2), and let
@@ -566,7 +677,7 @@ impl Cluster {
                 .await
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
             if !recent {
-                match self.rotate_ca(None).await {
+                match self.rotate_ca(None, SYSTEM_CA).await {
                     Ok(_) => tracing::warn!("rotated the CA after a server left"),
                     Err(e) => {
                         tracing::warn!("rotating the CA after a server left (will retry): {}", e)
@@ -586,22 +697,9 @@ impl Cluster {
         }
         let now = crate::tenancy::now();
         let nodes = NodeStore::new(self.db.clone()).list().unwrap_or_default();
-        let current: std::collections::BTreeSet<String> = {
-            let Ok(txn) = self.db.begin_read() else {
-                return;
-            };
-            let Ok(t) = txn.open_table(TableId::IssuedCerts.definition()) else {
-                return;
-            };
-            t.iter()
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|(_, v)| serde_json::from_slice::<Value>(v.value()).ok())
-                .filter(|v| v["issuer"] == st.signing_fp.as_str())
-                .filter_map(|v| v["node"].as_str().map(String::from))
-                .collect()
-        };
+        // A node's own certificate only: a DPU chassis's from the new CA
+        // isn't the node renewing.
+        let current = issued_by(&self.db, &st.signing_fp);
         let pending = nodes
             .iter()
             .filter(|n| !n.status.phase.is_tombstone())
@@ -732,7 +830,7 @@ impl Cluster {
     pub async fn settle_ca(&self) -> String {
         let mut last = self.ca_op.lock().await;
         if self.rotation_due() {
-            let r = self.rotate_ca_locked(None).await;
+            let r = self.rotate_ca_locked(None, SYSTEM_CA).await;
             match &r {
                 Ok(_) => tracing::warn!("rotated the CA before issuing a token: a server left"),
                 Err(e) => tracing::warn!(
@@ -768,7 +866,7 @@ impl Cluster {
             return;
         };
         if c.validity().not_after.timestamp() - (crate::tenancy::now() as i64) < ROTATE_BEFORE_SECS
-            && let Err(e) = self.rotate_ca(None).await
+            && let Err(e) = self.rotate_ca(None, SYSTEM_CA).await
         {
             tracing::warn!("rotating the CA before it expires: {}", e);
         }
