@@ -134,6 +134,26 @@ fn lines(o: &Operation) -> Vec<String> {
     out
 }
 
+/// What `op get` adds for an `evacuate` operation: each VM it means to
+/// move, its outcome, why it was left, and its `migrate` child (D35).
+fn child_lines(children: &[OperationChild]) -> Vec<String> {
+    if children.is_empty() {
+        return vec![];
+    }
+    let mut out = vec!["VMs:".to_string()];
+    for c in children {
+        let mut l = format!("  {}: {}", c.name, c.outcome);
+        if !c.reason.is_empty() {
+            l.push_str(&format!(" ({})", c.reason));
+        }
+        if let Some(op) = &c.operation {
+            l.push_str(&format!("; operation {op}"));
+        }
+        out.push(l);
+    }
+    out
+}
+
 /// One line per change `op watch` prints.
 fn watch_line(o: &Operation) -> String {
     let mut l = format!("{}  {}  {}", state(o), progress(o), o.message);
@@ -161,7 +181,8 @@ pub(crate) async fn op(client: &ApiClient, args: &[&str]) {
             match c.get_operation(req).await {
                 Ok(r) => {
                     let r = r.into_owned();
-                    for l in lines(r.operation.as_option().unwrap_or(&Default::default())) {
+                    let o = r.operation.as_option().cloned().unwrap_or_default();
+                    for l in lines(&o).into_iter().chain(child_lines(&r.children)) {
                         println!("{l}");
                     }
                 }
@@ -419,6 +440,35 @@ mod tests {
         assert_eq!(
             watch_line(&o),
             "running  3/10 GiB  copying memory  (retrying: target busy)"
+        );
+    }
+
+    #[test]
+    fn an_evacuation_lists_its_vms_and_their_migrations() {
+        assert!(child_lines(&[]).is_empty());
+        let children = [
+            OperationChild {
+                vm: "id-web".into(),
+                name: "web".into(),
+                operation: Some("1111222233334444".into()),
+                outcome: "moved".into(),
+                ..Default::default()
+            },
+            OperationChild {
+                vm: "id-db".into(),
+                name: "db".into(),
+                outcome: "left".into(),
+                reason: "it can't migrate: disk db-root is on datastore local".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            child_lines(&children),
+            [
+                "VMs:",
+                "  web: moved; operation 1111222233334444",
+                "  db: left (it can't migrate: disk db-root is on datastore local)",
+            ]
         );
     }
 

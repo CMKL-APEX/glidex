@@ -417,7 +417,7 @@ node; after that it finishes, and the operation ends done. A CA
 rotation is one, of kind `rotate-ca` on target `cluster`, counting the
 nodes renewed from the new CA; `op cancel` refuses it. A node's
 evacuation is one, of kind `evacuate` on target `node:<id>`, counting the
-VMs dealt with: `op get` and `op watch` list each VM with its outcome and
+VMs dealt with: `op get` lists each VM with its outcome and
 its own `migrate` operation, `op cancel` cancels it as `node evacuate
 <node> --cancel` does, and cancelling one of its migrations leaves that VM
 and the evacuation carries on. The web UI shows a node's evacuation and
@@ -426,7 +426,7 @@ detach on its page, and a CA rotation on the Cluster page.
 | Command | Effect |
 |---|---|
 | `op list [--kind <kind>] [--target <target>] [--state running\|done\|failed\|cancelled] [--project <project>]`, `op` | Operations, newest first: id, kind, target, state (`cancelling` once a cancel is asked), progress, start and message |
-| `op get <id>` | One operation in detail: phase, progress, failed tries and the next, deadline, who started it, a cancel asked |
+| `op get <id>` | One operation in detail: phase, progress, failed tries and the next, deadline, who started it, a cancel asked; for an evacuation, each VM with its outcome and its `migrate` operation |
 | `op watch <id>` | Follow it until it ends, a line per change; exits non-zero unless it ends done. Ctrl-C stops following, not the operation |
 | `op cancel <id>` | Ask it to stop; it ends cancelled at its next step, after undoing what its kind can. Takes the action that starts its kind |
 
