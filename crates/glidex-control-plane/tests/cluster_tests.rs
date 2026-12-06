@@ -10825,10 +10825,45 @@ fn run_operations(cps: &[Cp]) -> Vec<AbortOnDrop> {
 /// leader raises it only once every server has reported its own, a few
 /// seconds after they joined (longer on a loaded host).
 async fn wait_for_op4_level(cps: &[Cp]) {
-    wait_for("the cluster to reach OP4's feature level", || async {
-        cps.iter().all(|cp| cp.manager.op4_operations_supported())
-    })
-    .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while !cps.iter().all(|cp| cp.manager.op4_operations_supported()) {
+        if tokio::time::Instant::now() >= deadline {
+            // Why not: what each server records of every node, and of the
+            // cluster.
+            let seen: Vec<String> = cps
+                .iter()
+                .map(|cp| {
+                    let nodes: Vec<String> = cp
+                        .manager
+                        .nodes()
+                        .list()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|n| {
+                            format!(
+                                "{} {:?} {:?} level {}",
+                                n.spec.name,
+                                n.spec.role,
+                                n.status.phase,
+                                n.status.features.feature_level
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "{}: cluster level {}, nodes [{}]",
+                        cluster(cp).identity.name,
+                        cluster(cp).feature_level(),
+                        nodes.join("; ")
+                    )
+                })
+                .collect();
+            panic!(
+                "timed out waiting for the cluster to reach OP4's feature level:\n{}",
+                seen.join("\n")
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 /// A task aborted when this drops.
