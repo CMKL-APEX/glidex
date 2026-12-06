@@ -431,6 +431,8 @@ can be [placed on another node](datastores.md#placing-a-stopped-or-lost-vm-again
 
 ```bash
 gxctl node evacuate node3
+gxctl node evacuate node3 --no-wait     # start it and return
+gxctl node evacuate node3 --cancel      # cancel the node's running evacuation
 ```
 
 Drains the node, if it isn't already, then moves its running VMs off it
@@ -447,7 +449,21 @@ migration under way is cancelled (unless its VM has already switched,
 when it finishes), and the VMs not reached stay where they are. Each
 migration is a `migrate` operation of its own: `gxctl op list --kind
 migrate` shows them, and cancelling one alone leaves that VM and carries
-on with the rest.
+on with the rest. `--no-wait` returns once it has started; `gxctl op
+list --target node:<id>` finds it later, and `gxctl op watch <id>`
+follows it. Evacuating takes `drainNode` on the node, as cancelling one
+does, and every server at feature level 6: below it the command is
+refused and `node drain` only marks the node.
+
+In the web UI, **Evacuate…** in a node's **Operations…** menu (from
+feature level 6, for those with `drainNode`) starts it and opens the
+node's page. The page shows the evacuation while it runs: its phase and
+message, the VMs dealt with out of those it set out to move, and each
+VM with its outcome (`waiting`, `migrating`, `moved`, `left`,
+`cancelled`, `stopped` or `gone`), why it was left or where it went, and
+its migration's operation id. **Cancel evacuation** cancels it. After it
+ends, the page keeps it for an hour (or until **Dismiss**): the VMs left
+behind and why, and the stopped VMs still placed on the node.
 
 ### Remove an empty node
 
@@ -488,6 +504,13 @@ aborted (`--abort`, or `gxctl op cancel <id>`) or the node doesn't take its
 bundle in time: the node is then `Active` again. Once the cluster has let go,
 an abort is refused. `--no-wait` returns once the node is frozen; `gxctl op
 list --target node:<id>` finds the operation later.
+
+In the web UI, from feature level 6, **Detach with its VMs…** starts it
+and opens the node's page, which shows the detach while it runs (`frozen`, waiting for the
+node to take its bundle) with **Abort the detach**, and how it ended for
+an hour afterwards. Below feature level 6 a detach has no operation:
+the Cluster page's **Detaches** card shows it, and **Abort the detach**
+in the node's menu aborts it.
 
 If no server can be reached at all, a node can leave on its own:
 
@@ -609,6 +632,14 @@ The rotations the CA starts by itself are operations too, started by
 operation follows the new CA. A rotation can't be cancelled: Ctrl-C stops
 following it, not the rotation, and `--no-wait` returns at once. `gxctl op
 list --target cluster` finds the operation later.
+
+The **Certificate authority** card shows the rotation's operation while
+it runs, rotations the cluster starts by itself (`system:ca`) included:
+the nodes renewed under the new CA out of the nodes, and when the old CA
+retires. It has no Cancel. After it ends, the card keeps its end for an
+hour (or until **Dismiss**), naming any node still on the old CA. This
+needs feature level 6; below it, the card shows the rotation from the
+CA's state only.
 
 Join tokens pin the CA. A token issued before a rotation fails with
 "the server's CA … is not the one the token names": issue a new one.
@@ -1050,7 +1081,8 @@ The web UI's **Cluster** page (in the side menu) shows, on a cluster:
   with its id, kind, target and why
   ([REST](../api/rest.md#get-systemoperations));
 - **OVN**: on/off, tunnels, settings;
-- **Certificate authority**, and the **Danger zone**.
+- **Certificate authority**, with a CA rotation's progress (from
+  feature level 6), and the **Danger zone**.
 
 On a standalone host it shows **This host** (name, phase, readiness,
 CPUs, memory and VM count, with a link to the host's own page),
@@ -1071,7 +1103,10 @@ and every link to a node leads there. A host's page shows:
   [Host networking](host-networking.md)), shown once the host is ready;
 - its VMs and disks, the **Roles on this host** card (see [On one host
   of a cluster](access-control.md#on-one-host-of-a-cluster)), and the
-  **Operations…** menu.
+  **Operations…** menu;
+- from feature level 6, the node's [evacuation](#evacuate) and
+  [detach](#detach-a-node-with-its-vms) while they run, with their
+  progress and Cancel, and for an hour after they end.
 
 The server whose web UI you use runs a host's requests on that host, so
 every host, agents included, is managed from any server's web UI. What

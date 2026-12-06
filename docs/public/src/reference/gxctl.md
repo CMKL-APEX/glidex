@@ -364,7 +364,7 @@ See [Authentication](../operator-guide/authentication.md),
 | `nodes`, `node` | List nodes |
 | `node <node>` | One node in detail |
 | `node drain <node>`, `node undrain <node>` | Stop or resume placing VMs on a node |
-| `node evacuate <node> [--no-wait]` | Drain a node and move its running VMs off it, one live migration at a time, through an `evacuate` [long operation](#long-operations): it prints the operation's id, follows it (a line per change: the VMs migrating and how many are dealt with), then each VM's outcome (`moved`, `left (<why>)`, …) and `Evacuated: …`, exiting non-zero when a VM is left or it is cancelled. A VM that can't move is left running, never stopped. `--no-wait` returns at once; `--cancel` cancels the node's running evacuation |
+| `node evacuate <node> [--no-wait]`, `node evacuate <node> --cancel` | Drain a node and move its running VMs off it, one live migration at a time, through an `evacuate` [long operation](#long-operations): it prints the operation's id, follows it (a line per change: the VMs migrating and how many are dealt with), then each VM's outcome (`moved`, `left (<why>)`, …) and `Evacuated: …`, exiting non-zero when a VM is left or it is cancelled. A VM that can't move is left running, never stopped. `--no-wait` returns at once, printing the operation's id; `--cancel` cancels the node's running evacuation: the migration under way is cancelled (unless its VM has already switched) and the VMs not reached stay. Takes `drainNode` on the node, and feature level 6 |
 | `node prepare-device <node> <address> [--rescan]`, `node release-device <node> <address>` | Bind a device's IOMMU group to vfio-pci on its node, or put it back on its drivers. `--rescan` first removes and rescans a device already on vfio-pci, so the IOMMU sees ATS turned on in its firmware since boot |
 | `node sriov <node> <pf-address> <vfs>` | Give a physical function that many SR-IOV virtual functions (0 removes them) |
 | `node cordon-device <node> <address>`, `node uncordon-device <node> <address>` | Stop or resume giving a device to new VMs |
@@ -407,7 +407,13 @@ shows it frozen until the node takes its bundle, and `op cancel` aborts it,
 as `node detach <node> --abort` does, until the cluster has let go of the
 node; after that it finishes, and the operation ends done. A CA
 rotation is one, of kind `rotate-ca` on target `cluster`, counting the
-nodes renewed from the new CA; `op cancel` refuses it.
+nodes renewed from the new CA; `op cancel` refuses it. A node's
+evacuation is one, of kind `evacuate` on target `node:<id>`, counting the
+VMs dealt with: `op get` and `op watch` list each VM with its outcome and
+its own `migrate` operation, `op cancel` cancels it as `node evacuate
+<node> --cancel` does, and cancelling one of its migrations leaves that VM
+and the evacuation carries on. The web UI shows a node's evacuation and
+detach on its page, and a CA rotation on the Cluster page.
 
 | Command | Effect |
 |---|---|

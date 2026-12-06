@@ -6,6 +6,7 @@ import { formatTimestamp, isTombstone, tsSecs } from "../types";
 import { useSession } from "../session";
 import { useNodes } from "../nodes";
 import ConfirmDialog from "./ConfirmDialog";
+import { RotationStatus } from "./OperationPanels";
 import { Card, inputClass, primaryButton, secondaryButton } from "./ui";
 
 const DAY = 86400;
@@ -77,6 +78,8 @@ export function ClusterCa({ status, nodes, onDone }: { status: ClusterStatus; no
   const [rotating, setRotating] = useState(false);
   const [snapshot, setSnapshot] = useState(false);
   const [grace, setGrace] = useState("");
+  // Bumped after a start here: the rotation's operation is listed again.
+  const [rotationTick, setRotationTick] = useState(0);
   const ca = status.ca;
   const rows: ClusterNodeRow[] = status.nodes ?? [];
   const live = new Set(nodes.map((n) => n.meta.id));
@@ -100,6 +103,7 @@ export function ClusterCa({ status, nodes, onDone }: { status: ClusterStatus; no
         </>
       }
     >
+      <RotationStatus tick={rotationTick} />
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
         <dt className="text-gray-500">Signing CA</dt>
         <dd className="font-mono text-xs break-all">{ca?.signing ?? status.ca_fingerprint ?? "—"}</dd>
@@ -135,12 +139,14 @@ export function ClusterCa({ status, nodes, onDone }: { status: ClusterStatus; no
               <li>A new CA is made and added to every node's trust next to the old one.</li>
               <li>The new CA signs from now on; every node renews its certificate under it.</li>
               <li>Once every node has renewed (or the grace period ends), the old CA is retired and certificates it signed stop working.</li>
+              <li>A rotation can't be cancelled once it has started.</li>
             </ol>
           }
           typeToConfirm={status.cluster_id}
           actionLabel="Rotate"
           onConfirm={async () => {
             await api.rotateCa(grace ? Number(grace) * DAY : undefined);
+            setRotationTick((x) => x + 1);
             onDone();
           }}
           onClose={() => setRotating(false)}

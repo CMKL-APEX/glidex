@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import * as api from "../api";
 import type { IssuedToken, NodeRecord } from "../types";
 import { isClusterNetwork, isTombstone, nodeLabel, nodePhaseLabel, nodeReady } from "../types";
@@ -8,9 +9,10 @@ import { useLive } from "../live";
 import ConfirmDialog from "./ConfirmDialog";
 import Modal from "./Modal";
 import TokenReveal from "./TokenReveal";
+import { useOp4Operations } from "./OperationPanels";
 import { ErrorBanner, errorMessage, inputClass, primaryButton, secondaryButton, selectClass } from "./ui";
 
-type Op = "drain" | "remove" | "forget" | "purge" | "rejoin" | "promote" | "detach" | "abort";
+type Op = "drain" | "evacuate" | "remove" | "forget" | "purge" | "rejoin" | "promote" | "detach" | "abort";
 
 /** The refusals `gxctl` lets through with `--force`. */
 const asksForForce = (m: string) => m.includes("--force");
@@ -31,13 +33,24 @@ export default function NodeActions({ node, onDone }: { node: NodeRecord; onDone
   const phase = nodePhaseLabel(node.status.phase);
   const ready = nodeReady(node);
   const tombstone = isTombstone(node.status.phase);
+  // Evacuations and detaches as operations: feature level 6 (spec/34-operations.md D32).
+  const op4 = useOp4Operations();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const page = `/hosts/${encodeURIComponent(id)}`;
   const done = () => {
     setOp(null);
     onDone();
   };
+  /** Started from another page (the Cluster page's row): the node's own
+   * page follows the operation. */
+  const follow = () => {
+    if (location.pathname !== page) navigate(page);
+  };
 
   const items: { op: Op; label: string; show: boolean }[] = [
     { op: "drain", label: "Drain", show: phase === "Active" && !!can?.(host, "drainNode") },
+    { op: "evacuate", label: "Evacuate…", show: (phase === "Active" || phase === "Draining") && op4 && !!can?.(host, "drainNode") },
     { op: "promote", label: "Promote to server", show: phase === "Active" && node.spec.role === "NODE_ROLE_AGENT" && caps.promoteNode },
     { op: "detach", label: "Detach with its VMs…", show: (phase === "Active" || phase === "Draining") && dir.self !== id && caps.detachNode },
     { op: "abort", label: "Abort the detach", show: phase === "Departing" && caps.detachNode },
@@ -83,11 +96,34 @@ export default function NodeActions({ node, onDone }: { node: NodeRecord; onDone
       {op === "drain" && (
         <ConfirmDialog
           title={`Drain ${label}`}
-          consequence="No new VMs are placed on this node. VMs already on it keep running; move or stop them before removing the node."
+          consequence={
+            op4
+              ? "No new VMs are placed on this node. VMs already on it keep running; move or stop them before removing the node, or evacuate it to move its running VMs."
+              : "No new VMs are placed on this node. VMs already on it keep running; move or stop them before removing the node."
+          }
           actionLabel="Drain"
           danger={false}
           onConfirm={async () => {
             await api.drainNode(id, true);
+          }}
+          onClose={done}
+        />
+      )}
+      {op === "evacuate" && (
+        <ConfirmDialog
+          title={`Evacuate ${label}`}
+          consequence={
+            <>
+              The node is drained, if it isn't already, and its <strong>running VMs move off it by live migration</strong>, one at a time, each
+              to the node the scheduler chooses. A VM that can't migrate is left running here, never stopped, and listed with why. Stopped VMs
+              stay placed here. The node stays draining afterwards.
+            </>
+          }
+          actionLabel="Evacuate"
+          danger={false}
+          onConfirm={async () => {
+            await api.evacuateNode(id);
+            follow();
           }}
           onClose={done}
         />
@@ -132,7 +168,7 @@ export default function NodeActions({ node, onDone }: { node: NodeRecord; onDone
         />
       )}
       {op === "rejoin" && <RejoinDialog node={node} onClose={done} />}
-      {op === "detach" && <DetachDialog node={node} onClose={done} />}
+      {op === "detach" && <DetachDialog node={node} onStarted={op4 ? follow : undefined} onClose={done} />}
       {op === "abort" && (
         <ConfirmDialog
           title={`Abort the detach of ${label}`}
@@ -239,7 +275,7 @@ function RejoinDialog({ node, onClose }: { node: NodeRecord; onClose: () => void
   );
 }
 
-function DetachDialog({ node, onClose }: { node: NodeRecord; onClose: () => void }) {
+function DetachDialog({ node, onStarted, onClose }: { node: NodeRecord; onStarted?: () => void; onClose: () => void }) {
   const live = useLive();
   // Cluster networks its VMs use need a node network to land on.
   // Keyed by id (names repeat across tenants); the target may be a name or an id.
@@ -261,6 +297,7 @@ function DetachDialog({ node, onClose }: { node: NodeRecord; onClose: () => void
       onConfirm={async () => {
         const m = Object.fromEntries(Object.entries(map).filter(([, v]) => v.trim()));
         await api.detachNode(node.meta.id, { map_networks: m, with_access: withAccess });
+        onStarted?.();
       }}
       onClose={onClose}
     >

@@ -9,6 +9,7 @@ import { hostOf, useAllowed } from "../nodes";
 import { useLive, useLiveRefresh } from "../live";
 import { useNodes } from "../nodes";
 import NodeActions from "../components/NodeActions";
+import { NodeOperations } from "../components/OperationPanels";
 import SystemRoles from "../components/SystemRoles";
 import TopologyCard from "../components/TopologyCard";
 import HostNetworking from "../components/HostNetworking";
@@ -65,6 +66,8 @@ export default function HostDetail() {
   const [error, setError] = useState<string | null>(null);
   const [brIntOpen, setBrIntOpen] = useState(false);
   const [mapsOpen, setMapsOpen] = useState(false);
+  // Bumped after an action from the menu: the node's operations are listed again.
+  const [opsTick, setOpsTick] = useState(0);
   const nodeHost = hostOf(id, dir.self);
   const canConf = useAllowed(["configureNode", "readHostTopology", "prepareDevice"], [nodeHost]);
   const canConfigure = !!canConf?.(nodeHost, "configureNode");
@@ -129,9 +132,16 @@ export default function HostDetail() {
           </span>
         }
       >
-        <NodeActions node={node} onDone={load} />
+        <NodeActions
+          node={node}
+          onDone={() => {
+            load();
+            setOpsTick((x) => x + 1);
+          }}
+        />
       </PageHeader>
       <ErrorBanner error={error} onDismiss={() => setError(null)} />
+      <NodeOperations node={node} tick={opsTick} />
       {ready !== "True" && s.ready_reason && (
         <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
           {ready === "Unknown"
