@@ -40,7 +40,7 @@ See [11-security.md](11-security.md) §5.1, §5.2, §5.5.
   exists, the credential comes from the selected profile and
   `~/.config/glidex/token` is the legacy fallback — the credential of
   the implicit `localhost` profile.
-- **TLS** (`https://`): rustls with the `ring` provider, trusting the
+- **TLS** (`https://`): rustls with the `aws-lc-rs` provider, trusting the
   system store (`rustls-native-certs`), plus `GLIDEX_CA_CERT` (a PEM
   file: a copy of a remote control plane's self-signed certificate),
   plus the local control plane's published certificate

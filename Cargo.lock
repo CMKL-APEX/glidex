@@ -1484,7 +1484,6 @@ dependencies = [
  "rcgen",
  "redb",
  "reqwest",
- "ring",
  "rustls-native-certs",
  "rustls-pki-types",
  "serde",
@@ -1993,7 +1992,7 @@ dependencies = [
 [[package]]
 name = "hyperstor-api"
 version = "0.1.0"
-source = "git+https://github.com/CMKL-APEX/hyperstor?rev=bbf869c395d22c1e33fddf10efe5c12e61b5834d#bbf869c395d22c1e33fddf10efe5c12e61b5834d"
+source = "git+https://github.com/CMKL-APEX/hyperstor?rev=2d438d81a4fb6288fcf8df5ede16aad56386a0aa#2d438d81a4fb6288fcf8df5ede16aad56386a0aa"
 dependencies = [
  "buffa",
  "buffa-types",
@@ -2006,10 +2005,10 @@ dependencies = [
 [[package]]
 name = "hyperstor-pki"
 version = "0.1.0"
-source = "git+https://github.com/CMKL-APEX/hyperstor?rev=bbf869c395d22c1e33fddf10efe5c12e61b5834d#bbf869c395d22c1e33fddf10efe5c12e61b5834d"
+source = "git+https://github.com/CMKL-APEX/hyperstor?rev=2d438d81a4fb6288fcf8df5ede16aad56386a0aa#2d438d81a4fb6288fcf8df5ede16aad56386a0aa"
 dependencies = [
+ "aws-lc-rs",
  "rcgen",
- "ring",
  "rustls",
  "rustls-native-certs",
  "time",
@@ -3270,7 +3269,6 @@ checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
 dependencies = [
  "aws-lc-rs",
  "pem",
- "ring",
  "rustls-pki-types",
  "time",
  "x509-parser",
@@ -3481,7 +3479,6 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -5015,7 +5012,6 @@ dependencies = [
  "lazy_static",
  "nom",
  "oid-registry",
- "ring",
  "rusticata-macros",
  "thiserror 2.0.21",
  "time",
