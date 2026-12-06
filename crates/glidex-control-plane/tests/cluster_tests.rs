@@ -1108,6 +1108,31 @@ async fn wait_for<F: std::future::Future<Output = bool>>(what: &str, mut f: impl
     }
 }
 
+/// A migration target's write of the VM's `status.migration`, as the
+/// target's controller makes it: the source's own writes of the VM go on
+/// during a migration, so a write from a replica that hasn't caught up with
+/// one is refused as a conflict, and made again on a later round.
+async fn target_writes(
+    agent: &Cp,
+    id: &str,
+    what: &str,
+    f: impl Fn(&mut glidex_control_plane::models::Migration),
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match agent.manager.write_migration(id, &f).await {
+            Ok(_) => return,
+            Err(e)
+                if format!("{e:?}").contains("conflict: the VM changed")
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await
+            }
+            Err(e) => panic!("{what}: {e:?}"),
+        }
+    }
+}
+
 /// Waits out a new disk's create: the disk controller makes it after
 /// `POST /disks` returns, and until then a VM that claims it is refused
 /// as busy.
@@ -10986,11 +11011,18 @@ async fn a_node_is_evacuated_by_one_migration_per_vm() {
     })
     .await;
     seen_by_target(moved.clone()).await;
-    agent
+    // A write of the source's after the target saw the record, as the
+    // source's own status writes may be (#793): the target's write meets
+    // a newer record than its replica has, and is made again.
+    server
         .manager
-        .write_migration(&moved, |m| m.phase = MigrationPhase::Copying)
+        .write_migration(&moved, |m| m.bytes = 1)
         .await
-        .expect("the target's ready");
+        .unwrap();
+    target_writes(&agent, &moved, "the target's ready", |m| {
+        m.phase = MigrationPhase::Copying
+    })
+    .await;
     server
         .manager
         .write_migration(&moved, |m| {
@@ -11009,11 +11041,10 @@ async fn a_node_is_evacuated_by_one_migration_per_vm() {
             .is_some_and(|m| m.phase == MigrationPhase::Switching)
     })
     .await;
-    agent
-        .manager
-        .write_migration(&moved, |m| m.received = Some(received.clone()))
-        .await
-        .expect("the target's received");
+    target_writes(&agent, &moved, "the target's received", |m| {
+        m.received = Some(received.clone())
+    })
+    .await;
     server
         .manager
         .write_migration(&moved, |m| m.source_released = true)
@@ -11149,11 +11180,10 @@ async fn a_node_is_evacuated_by_one_migration_per_vm() {
             .is_some_and(|m| m.phase == MigrationPhase::Cancelling)
     })
     .await;
-    agent
-        .manager
-        .write_migration(&cancelled, |m| m.target_released = true)
-        .await
-        .expect("the target's release");
+    target_writes(&agent, &cancelled, "the target's release", |m| {
+        m.target_released = true
+    })
+    .await;
     server
         .manager
         .write_migration(&cancelled, |m| m.phase = MigrationPhase::Failed)
