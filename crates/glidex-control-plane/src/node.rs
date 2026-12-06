@@ -414,9 +414,10 @@ pub struct NodeStatus {
     pub heartbeat: Option<u64>,
     /// `Draining` only until the node confirms its import (§5.9 step 6):
     /// the leader makes it `Active` when it takes the node's first report.
-    /// A drain, an undrain or an evacuation clears it, so a person's drain
-    /// stands. A server of an older version drops it when it rewrites the
-    /// record, which leaves the node `Draining` until an undrain.
+    /// Every other phase change (drain, undrain, evacuation, detach and
+    /// its abort, forget, rejoin) clears it, so a person's drain stands.
+    /// A server of an older version drops it when it rewrites the record,
+    /// which leaves the node `Draining` until an undrain.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_confirmation: bool,
 }

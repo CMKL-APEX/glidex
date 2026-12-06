@@ -647,8 +647,18 @@ fn awaiting(rec: &Value) -> bool {
 /// and schedulable. A drain by a person cleared the mark, so it stands. The
 /// mark is replicated with the record, so whichever leader takes the report
 /// confirms it, and in the same write as the report.
-fn confirm_import(cur: &Value, report: &[u8]) -> Option<Vec<u8>> {
-    if !(awaiting(cur) && cur["status"]["phase"] == "Draining") {
+///
+/// Only the first report confirms: the record must show none yet (feature
+/// level 0, as the commit wrote it). Every phase change clears the mark
+/// too, but a mark left behind on a node that has reported, by a path that
+/// missed it or a server of another version, then can't undo a drain.
+pub(crate) fn confirm_import(cur: &Value, report: &[u8]) -> Option<Vec<u8>> {
+    let unreported = cur
+        .pointer("/status/features/feature_level")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        == 0;
+    if !(awaiting(cur) && cur["status"]["phase"] == "Draining" && unreported) {
         return None;
     }
     let mut new: Value = serde_json::from_slice(report).ok()?;
@@ -1502,6 +1512,14 @@ mod tests {
         let n = stored();
         assert_eq!(n.status.phase, NodePhase::Draining);
         assert!(n.spec.unschedulable);
+
+        // A mark on a node that has reported already is not the import's:
+        // only the first report confirms.
+        let mut cur = committed(NodePhase::Draining, true);
+        cur["status"]["features"]["feature_level"] = crate::node::FEATURE_LEVEL.into();
+        store(&cur);
+        assert_eq!(apply(&report(&cur)), Ok(false));
+        assert_eq!(stored().status.phase, NodePhase::Draining);
 
         // A detach started before the report: the node stays Departing.
         let cur = committed(NodePhase::Departing, true);

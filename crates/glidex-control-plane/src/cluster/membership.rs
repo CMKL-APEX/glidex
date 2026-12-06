@@ -299,6 +299,7 @@ impl VmManager {
                     let Some(mut cur): Option<Node> = nodes.get(id)?.and_then(|v| serde_json::from_slice(v.value()).ok()) else { return Ok(0) };
                     cur.status.phase = phase;
                     cur.spec.unschedulable = true;
+                    cur.status.awaiting_confirmation = false;
                     cur.status.ready = Tristate::Unknown;
                     cur.status.ready_reason = Some(format!("{phase:?}"));
                     cur.meta.resource_version += 1;
@@ -440,6 +441,7 @@ impl VmManager {
                     return Ok(());
                 };
                 cur.status.phase = NodePhase::Removed;
+                cur.status.awaiting_confirmation = false;
                 cur.status.ready_reason = Some("Purged".into());
                 cur.meta.resource_version += 1;
                 nodes.insert(
