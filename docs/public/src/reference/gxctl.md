@@ -364,6 +364,8 @@ See [Authentication](../operator-guide/authentication.md),
 | `cluster rotate-secrets-key` | Rotate the key that protects connector secrets |
 | `cluster ovn` | OVN settings: on or off, where they come from, and the shared edge with its gateway nodes by priority |
 | `cluster ovn edge [--gateway-nodes N1,N2…] [--physnet P] [--external-cidr C] [--gateway IP] [--external-ip IP] [--external-pool C \| --no-external-pool]` | Change only the named fields of the shared edge; every other OVN setting is kept. `--gateway-nodes` is the whole list, highest priority first |
+| `cluster ovn edge --clear` | Remove the shared edge; every other OVN setting is kept |
+| `cluster ovn on` / `cluster ovn off` | Turn OVN on or off for the cluster, keeping every other setting. On needs OVN on every node; off needs no cluster network left |
 | `cluster snapshot <file>` | Save a snapshot of the replicated store (written `0600`; store it like the database) |
 | `nodes`, `node` | List nodes |
 | `node <node>` | One node in detail |

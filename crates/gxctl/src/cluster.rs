@@ -752,7 +752,7 @@ async fn node_ovn(client: &ApiClient, args: &[&str]) {
     }
 }
 
-const CLUSTER_OVN_USAGE: &str = "Usage: cluster ovn | cluster ovn edge [--gateway-nodes N1,N2,...] [--physnet P] [--external-cidr CIDR] [--gateway IP] [--external-ip IP] [--external-pool CIDR | --no-external-pool]";
+const CLUSTER_OVN_USAGE: &str = "Usage: cluster ovn | cluster ovn on|off | cluster ovn edge [--gateway-nodes N1,N2,...] [--physnet P] [--external-cidr CIDR] [--gateway IP] [--external-ip IP] [--external-pool CIDR | --no-external-pool] | cluster ovn edge --clear";
 
 /// What `cluster ovn` prints.
 fn ovn_settings_lines(v: &GetOvnSettingsResponse) -> Vec<String> {
@@ -802,9 +802,35 @@ fn ovn_settings_lines(v: &GetOvnSettingsResponse) -> Vec<String> {
     out
 }
 
+/// The settings as they are now, to put back with one thing changed (the
+/// PUT replaces all of them).
+fn kept(now: &OvnSettings) -> PutOvnSettingsRequest {
+    PutOvnSettingsRequest {
+        enabled: now.enabled,
+        underlay_mtu: now.underlay_mtu,
+        nat_supernet: now.nat_supernet.clone(),
+        edge: now.edge.clone(),
+        snat_ct_zones: now.snat_ct_zones.clone(),
+        dns_servers: now.dns_servers.clone(),
+        ..Default::default()
+    }
+}
+
 /// The settings `cluster ovn edge …` puts: what is there now, with only
-/// the fields given changed.
+/// the fields given changed, or with no shared edge for `--clear`.
 fn edge_request(now: &OvnSettings, args: &[&str]) -> Result<PutOvnSettingsRequest, String> {
+    if has_flag(args, "--clear") {
+        if args.len() > 1 {
+            return Err("--clear takes no other flags".into());
+        }
+        if now.edge.as_option().is_none() {
+            return Err("there is no shared edge to clear".into());
+        }
+        return Ok(PutOvnSettingsRequest {
+            edge: Default::default(),
+            ..kept(now)
+        });
+    }
     let mut e = now.edge.as_option().cloned().unwrap_or_default();
     let mut changed = false;
     let mut set = |flag: &str, field: &mut String| {
@@ -838,19 +864,26 @@ fn edge_request(now: &OvnSettings, args: &[&str]) -> Result<PutOvnSettingsReques
         return Err(CLUSTER_OVN_USAGE.into());
     }
     Ok(PutOvnSettingsRequest {
-        enabled: now.enabled,
-        underlay_mtu: now.underlay_mtu,
-        nat_supernet: now.nat_supernet.clone(),
         edge: e.into(),
-        snat_ct_zones: now.snat_ct_zones.clone(),
-        dns_servers: now.dns_servers.clone(),
-        ..Default::default()
+        ..kept(now)
     })
 }
 
-/// `cluster ovn` / `cluster ovn edge …`: show the OVN settings, or change
-/// the shared edge's named fields and keep everything else (the PUT
-/// replaces all of the settings, so they are read first).
+/// The settings `cluster ovn on|off` puts: everything else kept.
+fn switch_request(now: &OvnSettings, on: bool) -> Result<PutOvnSettingsRequest, String> {
+    if now.enabled == on {
+        return Err(format!("OVN is already {}", if on { "on" } else { "off" }));
+    }
+    Ok(PutOvnSettingsRequest {
+        enabled: on,
+        ..kept(now)
+    })
+}
+
+/// `cluster ovn` / `cluster ovn on|off` / `cluster ovn edge …`: show the
+/// OVN settings, or turn OVN on or off, or change or clear the shared edge,
+/// and keep everything else (the PUT replaces all of the settings, so they
+/// are read first).
 async fn cluster_ovn(client: &ApiClient, args: &[&str]) {
     let s = svc!(rpc(client));
     let now = answer!(s.get_ovn_settings(GetOvnSettingsRequest::default()));
@@ -860,9 +893,14 @@ async fn cluster_ovn(client: &ApiClient, args: &[&str]) {
                 println!("{l}");
             }
         }
-        Some("edge") => {
+        Some(word @ ("edge" | "on" | "off")) => {
             let current = now.settings.as_option().cloned().unwrap_or_default();
-            let req = match edge_request(&current, &args[1..]) {
+            let req = match word {
+                "edge" => edge_request(&current, &args[1..]),
+                _ if args.len() > 1 => Err(CLUSTER_OVN_USAGE.into()),
+                w => switch_request(&current, w == "on"),
+            };
+            let req = match req {
                 Ok(r) => r,
                 Err(e) => return usage(&e),
             };
@@ -2495,6 +2533,37 @@ mod ovn_tests {
         assert_eq!(e.gateway_nodes, ["node-a"]);
         // Nothing to change is a usage error, not a PUT of the same.
         assert!(edge_request(&now, &[]).is_err());
+    }
+
+    #[test]
+    fn clearing_the_edge_or_switching_ovn_keeps_the_rest() {
+        let now = settings();
+        let r = edge_request(&now, &["--clear"]).unwrap();
+        assert!(r.edge.as_option().is_none());
+        assert!(r.enabled);
+        assert_eq!(r.snat_ct_zones, [64000, 64999]);
+        assert_eq!(r.dns_servers, ["192.0.2.53"]);
+        assert!(edge_request(&now, &["--clear", "--physnet", "x"]).is_err());
+        let none = OvnSettings {
+            edge: Default::default(),
+            ..settings()
+        };
+        assert!(
+            edge_request(&none, &["--clear"])
+                .unwrap_err()
+                .contains("no shared edge")
+        );
+
+        let r = switch_request(&now, false).unwrap();
+        assert!(!r.enabled);
+        assert_eq!(r.edge.as_option().unwrap().gateway_nodes, ["node-a"]);
+        assert_eq!(r.underlay_mtu, Some(1500));
+        assert_eq!(r.nat_supernet.as_deref(), Some("10.200.0.0/16"));
+        assert!(
+            switch_request(&now, true)
+                .unwrap_err()
+                .contains("already on")
+        );
     }
 
     #[test]
