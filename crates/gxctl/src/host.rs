@@ -761,6 +761,71 @@ pub async fn bridges(client: &ApiClient) {
     }
 }
 
+const BRIDGE_USAGE: &str = "Usage: bridge add <name> [--datapath system|netdev] [--mtu N] | bridge rm <name> | bridge list";
+
+/// The body of `bridge add <name> …`; `Err` with what to print.
+fn bridge_request(args: &[&str]) -> Result<CreateBridgeRequest, String> {
+    let Some(name) = crate::admin::positional(args, &["--datapath", "--mtu"])
+        .first()
+        .copied()
+    else {
+        return Err(BRIDGE_USAGE.into());
+    };
+    let word = flag_value(args, "--datapath").unwrap_or("system");
+    let datapath: Datapath = from_word(word, "DATAPATH_")
+        .ok_or_else(|| format!("unknown --datapath {word}: use system or netdev"))?;
+    let mtu = flag_value(args, "--mtu")
+        .map(|m| {
+            m.parse::<u32>()
+                .map_err(|_| format!("--mtu {m} is not a number"))
+        })
+        .transpose()?;
+    Ok(CreateBridgeRequest {
+        name: name.to_string(),
+        datapath: datapath.into(),
+        mtu,
+        ..Default::default()
+    })
+}
+
+/// `bridge add|rm|list`: glidex's bridges on this host (an uplink needs
+/// one first, spec/09-networking.md §8.2).
+pub async fn bridge(client: &ApiClient, args: &[&str]) {
+    match args.first().copied() {
+        Some("list" | "ls") | None => bridges(client).await,
+        Some("add" | "create") => {
+            let req = match bridge_request(&args[1..]) {
+                Ok(r) => r,
+                Err(e) => return usage(&e),
+            };
+            let name = req.name.clone();
+            match svc!(rpc(client)).create_bridge(req).await {
+                Ok(r) => match r.into_owned().bridge.as_option() {
+                    Some(b) => println!("{} {}", "Bridge created:".green(), bridge_line(b).trim()),
+                    None => println!("{} {}", "Bridge created:".green(), name.cyan()),
+                },
+                Err(e) => err(rpc_err(e)),
+            }
+        }
+        Some("rm" | "delete") => {
+            let Some(name) = args.get(1) else {
+                return usage(BRIDGE_USAGE);
+            };
+            match svc!(rpc(client))
+                .delete_bridge(DeleteBridgeRequest {
+                    name: name.to_string(),
+                    ..Default::default()
+                })
+                .await
+            {
+                Ok(_) => println!("{} {}", "Bridge deleted:".green(), name.cyan()),
+                Err(e) => err(rpc_err(e)),
+            }
+        }
+        Some(_) => usage(BRIDGE_USAGE),
+    }
+}
+
 // ---- uplinks ------------------------------------------------------------------
 
 fn uplink_name(u: &Uplink) -> String {
@@ -1012,6 +1077,26 @@ pub async fn uplink_rm(client: &ApiClient, args: &[&str]) {
 mod tests {
     use super::*;
     use buffa_types::google::protobuf::Timestamp;
+
+    #[test]
+    fn a_bridge_is_kernel_unless_asked_and_wants_a_name() {
+        let r = bridge_request(&["gxbr-up"]).unwrap();
+        assert_eq!(r.name, "gxbr-up");
+        assert_eq!(r.datapath.as_known(), Some(Datapath::DATAPATH_SYSTEM));
+        assert_eq!(r.mtu, None);
+        let r = bridge_request(&["--datapath", "netdev", "gxbr-fast", "--mtu", "9000"]).unwrap();
+        assert_eq!(r.name, "gxbr-fast");
+        assert_eq!(r.datapath.as_known(), Some(Datapath::DATAPATH_NETDEV));
+        assert_eq!(r.mtu, Some(9000));
+        assert!(bridge_request(&[]).is_err());
+        assert!(bridge_request(&["--datapath", "system"]).is_err());
+        assert!(
+            bridge_request(&["b", "--datapath", "fast"])
+                .unwrap_err()
+                .contains("system or netdev")
+        );
+        assert!(bridge_request(&["b", "--mtu", "big"]).is_err());
+    }
 
     /// A line without its ANSI colours.
     fn plain(s: &str) -> String {

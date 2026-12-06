@@ -197,7 +197,9 @@ Routers have no `gxctl` command yet: use the web UI or the
 | `ovs status`, `ovs` | Open vSwitch and networking helper status |
 | `ovs install [--profile kernel\|dpdk] [--source] [--force]` | Install Open vSwitch (`--source`: build it from source) |
 | `ovs dpdk-init [--socket-mem M] [--pmd-cpu-mask MASK] [--force]` | Initialize DPDK (`--socket-mem` default `1024`) |
-| `bridges` | List glidex bridges |
+| `bridges`, `bridge list` | List glidex bridges |
+| `bridge add <name> [--datapath system\|netdev] [--mtu N]` | Create a glidex bridge on this host; kernel (`system`) unless `--datapath netdev` |
+| `bridge rm <name>` | Delete a glidex bridge |
 | `uplinks <bridge>` | List a bridge's uplinks |
 | `uplink-add <bridge> --kernel <if> [--migrate-ip] [--force] [--accept-dhcp]` | Add a NIC as an uplink. `--migrate-ip` moves the NIC's address to the bridge, rolled back unless confirmed in time |
 | `uplink-add <bridge> --afxdp <if> [--xdp-mode best_effort\|native\|native_with_zerocopy\|generic] [--rxq N]` | Add an AF_XDP uplink |
@@ -360,9 +362,13 @@ See [Authentication](../operator-guide/authentication.md),
 | `cluster dissolve --force` | The last node ends the cluster, keeping everything |
 | `cluster rotate-ca [--grace <secs>] [--no-wait]` | Rotate the cluster CA. With a [long operation](#long-operations), it prints the new CA and the operation's id, then follows it until the old CA retires: `Rotated: …`, naming any node still on the old CA; `--no-wait` returns at once. A rotation can't be cancelled |
 | `cluster rotate-secrets-key` | Rotate the key that protects connector secrets |
+| `cluster ovn` | OVN settings: on or off, where they come from, and the shared edge with its gateway nodes by priority |
+| `cluster ovn edge [--gateway-nodes N1,N2…] [--physnet P] [--external-cidr C] [--gateway IP] [--external-ip IP] [--external-pool C \| --no-external-pool]` | Change only the named fields of the shared edge; every other OVN setting is kept. `--gateway-nodes` is the whole list, highest priority first |
 | `cluster snapshot <file>` | Save a snapshot of the replicated store (written `0600`; store it like the database) |
 | `nodes`, `node` | List nodes |
 | `node <node>` | One node in detail |
+| `node ovn <node>` | A node's `br-int` datapath (setting and what runs), its own physical network mappings, and all it maps (its `control-plane.json`'s too) |
+| `node ovn <node> [--map PHYSNET=BRIDGE]… [--unmap PHYSNET]… [--br-int auto\|system\|netdev]` | Change only what is named: other mappings and the datapath stay. Applies within half a minute |
 | `node drain <node>`, `node undrain <node>` | Stop or resume placing VMs on a node |
 | `node evacuate <node> [--no-wait]` | Drain a node and move its running VMs off it, one live migration at a time, through an `evacuate` [long operation](#long-operations): it prints the operation's id, follows it (a line per change: the VMs migrating and how many are dealt with), then each VM's outcome (`moved`, `left (<why>)`, …) and `Evacuated: …`, exiting non-zero when a VM is left or it is cancelled. A VM that can't move is left running, never stopped. `--no-wait` returns at once; `--cancel` cancels the node's running evacuation |
 | `node prepare-device <node> <address> [--rescan]`, `node release-device <node> <address>` | Bind a device's IOMMU group to vfio-pci on its node, or put it back on its drivers. `--rescan` first removes and rescans a device already on vfio-pci, so the IOMMU sees ATS turned on in its firmware since boot |
