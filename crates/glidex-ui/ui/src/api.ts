@@ -96,7 +96,7 @@ import { createGrpcWebTransport } from "@connectrpc/connect-web";
 import { ErrorDetailsSchema } from "./gen/glidex/api/v1/errors_pb";
 import { ErrorInfoSchema } from "./gen/google/rpc/error_details_pb";
 import { VmService, type CreateVmRequestJson } from "./gen/glidex/vm/v1/vm_pb";
-import { OperationService, type OperationJson } from "./gen/glidex/operation/v1/operation_pb";
+import { OperationService, type OperationChildJson, type OperationJson } from "./gen/glidex/operation/v1/operation_pb";
 import { WatchEventsResponseSchema, WatchKind, WatchService, type WatchEventsResponseJson } from "./gen/glidex/watch/v1/watch_pb";
 import {
   AuditService,
@@ -117,12 +117,16 @@ import {
   ClusterService,
   ImportService,
   NodeService,
+  type AbortDetachResponseJson,
+  type DetachNodeResponseJson,
+  type EvacuateNodeResponseJson,
   type GetPciSettingsResponseJson,
   type PciGrantJson,
   type PciPoolJson,
   type PciPoolMatchJson,
   type PciPoolSpecJson,
   type PutOvnSettingsRequestJson,
+  type RotateCaResponseJson,
 } from "./gen/glidex/cluster/v1/cluster_pb";
 import {
   AdmissionService,
@@ -788,6 +792,19 @@ export const cancelMigration = (id: string) =>
 export const getOperation = (id: string) =>
   rpc(OperationService.method.getOperation, { id }).then((r) => r.operation ?? ({ id } as OperationJson));
 
+/** One long operation with an `evacuate` operation's VMs and their
+ * `migrate` children (D35; empty for other kinds). */
+export const getOperationView = (id: string) =>
+  rpc(OperationService.method.getOperation, { id }).then((r) => ({
+    operation: r.operation ?? ({ id } as OperationJson),
+    children: (r.children ?? []) as OperationChildJson[],
+  }));
+
+/** The operations the caller may see (read on their target, D17), newest
+ * first, by kind and target as `target` shows it (`node:<id>`, `cluster`). */
+export const listOperations = (filter: { kind?: string; target?: string }) =>
+  rpc(OperationService.method.listOperations, filter).then((r) => (r.operations ?? []) as OperationJson[]);
+
 /** Ask an operation to stop; it ends when its runner has stopped it (D5). A
  * `migrate` operation's cancel is the migration's, needing `migrateVm` on the
  * VM (D21). */
@@ -1400,9 +1417,17 @@ export const rejoinToken = (id: string, req: { raft_intact: boolean; ttl_secs: n
   rpc(NodeService.method.createRejoinToken, { ...req, id, ttl_secs: u64(req.ttl_secs) }).then((r) => r as unknown as IssuedToken);
 export const promoteNodes = (nodes: string[], force = false) =>
   rpc(ClusterService.method.promoteNodes, { nodes, force }).then((r) => r as Record<string, unknown>);
+/** Freezes the node and writes its departure plan; from feature level 6
+ * the answer has the `detach` operation that follows it
+ * (spec/34-operations.md D36). */
 export const detachNode = (id: string, req: { map_networks: Record<string, string>; with_access: boolean }) =>
-  rpc(NodeService.method.detachNode, { ...req, id }).then((r) => r as Record<string, unknown>);
-export const abortDetach = (id: string) => rpc(NodeService.method.abortDetach, { id }).then((r) => r as Record<string, unknown>);
+  rpc(NodeService.method.detachNode, { ...req, id }).then((r) => r as DetachNodeResponseJson);
+/** Aborts the node's detach, through its operation when it has one (D21's alias rule). */
+export const abortDetach = (id: string) => rpc(NodeService.method.abortDetach, { id }).then((r) => r as AbortDetachResponseJson);
+/** Drains the node, if it isn't, and starts moving its running VMs off it:
+ * the `evacuate` operation, new or the running one (spec/34-operations.md
+ * D33, O15; feature level 6). */
+export const evacuateNode = (id: string) => rpc(NodeService.method.evacuateNode, { id }).then((r) => r as EvacuateNodeResponseJson);
 export const listDepartures = () => rpc(NodeService.method.listDepartures).then((r) => (r.departures ?? []) as unknown as Departure[]);
 export const clusterOvn = () => rpc(ClusterService.method.getOvnOverview).then((r) => r as unknown as OvnOverview);
 export const clusterTunnels = () =>
@@ -1427,7 +1452,7 @@ export const networkOvn = (id: string) => rpc(NetworkService.method.getNetworkOv
 export const initCluster = (req: { advertise?: string; tunnel_ip?: string }) =>
   rpc(ClusterService.method.initCluster, { ...req, force: true }).then((r) => r as Record<string, unknown>);
 export const rotateCa = (grace_secs?: number) =>
-  rpc(ClusterService.method.rotateCa, { grace_secs: grace_secs ? String(grace_secs) : undefined }).then((r) => r as Record<string, unknown>);
+  rpc(ClusterService.method.rotateCa, { grace_secs: grace_secs ? String(grace_secs) : undefined }).then((r) => r as RotateCaResponseJson);
 export const dissolveCluster = () => rpc(ClusterService.method.dissolveCluster, { force: true }).then((r) => r as Record<string, unknown>);
 export const leaveCluster = () => rpc(ClusterService.method.leaveCluster).then((r) => r as Record<string, unknown>);
 /** A same-origin link that downloads the cluster snapshot (with the session cookie; REST only). */

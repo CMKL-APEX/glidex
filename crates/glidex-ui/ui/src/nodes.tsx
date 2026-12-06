@@ -20,6 +20,41 @@ export interface NodeDirectory {
 /** How often to look again while the live stream is down. */
 const POLL_MS = 10_000;
 
+/** One question for every component that asks within a minute (each row
+ * of the Cluster page's node list asks). */
+let levelAsked: { at: number; level: Promise<number> } | null = null;
+const LEVEL_FRESH_MS = 60_000;
+function askFeatureLevel(): Promise<number> {
+  if (!levelAsked || Date.now() - levelAsked.at > LEVEL_FRESH_MS) {
+    const level = api.clusterSummary().then((s) => s.feature_level ?? 1);
+    levelAsked = { at: Date.now(), level };
+    level.catch(() => (levelAsked = null));
+  }
+  return levelAsked.level;
+}
+
+/** The cluster's feature level (every server's lowest, spec/14-clustering.md):
+ * from the stream's summary, else asked; `null` while unknown or without
+ * `readCluster`. */
+export function useFeatureLevel(): number | null {
+  const { host } = useSession();
+  const live = useLive();
+  const cluster = useLiveCluster();
+  const [polled, setPolled] = useState<number | null>(null);
+  useEffect(() => {
+    if (live.live || !host.readCluster) return;
+    let stop = false;
+    askFeatureLevel()
+      .then((l) => !stop && setPolled(l))
+      .catch(() => {});
+    return () => {
+      stop = true;
+    };
+  }, [live.live, host.readCluster]);
+  if (cluster) return cluster.feature_level ?? 1;
+  return live.live ? null : polled;
+}
+
 export function useNodes(): NodeDirectory {
   const { host } = useSession();
   const live = useLive();
