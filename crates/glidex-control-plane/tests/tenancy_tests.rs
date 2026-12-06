@@ -1475,8 +1475,23 @@ async fn a_device_grant_slug_is_the_local_directorys() {
         .rest("PUT", "/cluster/settings/pci", Some(body), &at)
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(pools(beta_gpu, &b).await, ["a100", "t4"]);
+    assert_eq!(pools(beta_gpu.clone(), &b).await, ["a100", "t4"]);
     assert!(pools(local_gpu, &a).await.is_empty());
+
+    // What a GET returns goes back as it is, updated_by and updated_at too.
+    let (s, v) = h.rest("GET", "/cluster/settings/pci", None, &at).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["settings"]["updated_at"].is_string(), "{v}");
+    let (s, w) = h
+        .rest(
+            "PUT",
+            "/cluster/settings/pci",
+            Some(v["settings"].clone()),
+            &at,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert_eq!(pools(beta_gpu, &b).await, ["a100", "t4"]);
 }
 
 #[tokio::test]

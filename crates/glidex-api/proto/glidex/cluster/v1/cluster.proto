@@ -539,6 +539,10 @@ message PutOvnSettingsRequest {
   Edge edge = 4;
   repeated uint32 snat_ct_zones = 5 [json_name = "snat_ct_zones"];
   repeated string dns_servers = 6 [json_name = "dns_servers"];
+  // Accepted and ignored, so the `settings` a GET returns can be sent back
+  // as they are: the server sets both.
+  optional string updated_by = 7 [json_name = "updated_by"];
+  optional google.protobuf.Timestamp updated_at = 8 [json_name = "updated_at"];
 }
 // The settings view as `GetOvnSettings` answers it.
 message PutOvnSettingsResponse {
@@ -629,6 +633,9 @@ message GetPciSettingsResponse {
 message PutPciSettingsRequest {
   repeated PciPoolSpec pools = 1;
   repeated PciGrant allow = 2;
+  // Accepted and ignored, as in `PutOvnSettingsRequest`.
+  optional string updated_by = 3 [json_name = "updated_by"];
+  optional google.protobuf.Timestamp updated_at = 4 [json_name = "updated_at"];
 }
 message PutPciSettingsResponse {
   PciSettingsSource source = 1;
