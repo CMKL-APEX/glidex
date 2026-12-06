@@ -6702,8 +6702,10 @@ where
 async fn the_ca_rotates_and_every_node_renews_before_the_old_one_is_retired() {
     let _one = serial().await;
     let cps = form(3).await;
-    // Long operations follow the rotation (no controllers run here).
+    // Long operations follow the rotation (no controllers run here), once
+    // the cluster is at OP4's level: below it a rotation has none (D32).
     let _runners = run_operations(&cps);
+    wait_for_op4_level(&cps).await;
     let lead = leader_index(&cps, &[0, 1, 2]).await;
     let old_fp = cluster(&cps[lead]).signing_fp();
     // Status shows the feature level and whether the ports answer.
@@ -10104,8 +10106,10 @@ async fn a_forgotten_server_rejoins_with_its_raft_state_while_running() {
     let _one = serial().await;
     let cps = form(3).await;
     // Long operations follow the rotation the forget starts (no controllers
-    // run here).
+    // run here), once the cluster is at OP4's level: below it a rotation has
+    // none (D32).
     let _runners = run_operations(&cps);
+    wait_for_op4_level(&cps).await;
     let lead = leader_index(&cps, &[0, 1, 2]).await;
     // A voter: alone, it stands for election.
     let learner = (0..3).find(|i| *i != lead).unwrap();
@@ -10814,6 +10818,17 @@ fn run_operations(cps: &[Cp]) -> Vec<AbortOnDrop> {
             )))
         })
         .collect()
+}
+
+/// Waits until every one of `cps` sees the cluster at OP4's feature level
+/// (spec/34-operations.md D32). A new cluster starts at level 1, and the
+/// leader raises it only once every server has reported its own, a few
+/// seconds after they joined (longer on a loaded host).
+async fn wait_for_op4_level(cps: &[Cp]) {
+    wait_for("the cluster to reach OP4's feature level", || async {
+        cps.iter().all(|cp| cp.manager.op4_operations_supported())
+    })
+    .await;
 }
 
 /// A task aborted when this drops.
