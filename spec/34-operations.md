@@ -278,7 +278,7 @@ The evacuations ran on a server with no other VMs, with three test VMs on it: on
 
 It found one thing, fixed with this record: `gxctl op get` didn't show an evacuation's `children`, which only `node evacuate`'s follower printed at the end, although the gxctl reference said `op get` and `op watch` listed them. `op get` now lists each VM, its outcome, why it was left, and its `migrate` child; the reference now says `op get` only, since `op watch` prints one line per change.
 
-Not checked here: the detach of a server (its voter guard refused it, above), so not the rotation the leader starts after a server leaves (O19), which the cluster tests cover; an evacuation across a change of leader; and more than one migration at a time (`cluster.evacuate_parallel`). The agent was left standalone after the check, to be rejoined.
+Not checked here: the detach of a server (its voter guard refused it, above), so not the rotation the leader starts after a server leaves (O19), which the cluster tests cover; an evacuation across a change of leader; and more than one migration at a time (`cluster.evacuate_parallel`). The agent rejoined afterwards by an import (14-clustering.md §5.9) as a new node, with its VMs; it stayed `Draining` after the import's commit until it was undrained by hand, which is §5.9's gap, not OP4's.
 
 ## 9. Open questions
 
