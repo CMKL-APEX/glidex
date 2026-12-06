@@ -752,6 +752,12 @@ impl crate::state::VmManager {
                         n.meta.resource_version += 1;
                         nodes.insert(node, serde_json::to_vec(&n).map_err(io)?.as_slice())?;
                     }
+                    // Drained by its import only: it stays drained now (§5.9).
+                    NodePhase::Draining if n.status.awaiting_confirmation => {
+                        n.status.awaiting_confirmation = false;
+                        n.meta.resource_version += 1;
+                        nodes.insert(node, serde_json::to_vec(&n).map_err(io)?.as_slice())?;
+                    }
                     NodePhase::Draining => {}
                     p => return Ok(Out::Phase(p)),
                 }

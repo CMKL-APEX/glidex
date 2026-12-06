@@ -617,12 +617,49 @@ pub fn check_status_write(
                             return Err(format!("a node may not change its own status.{f}"));
                         }
                     }
+                    // The leader's to clear (§5.9), never the node's to set: a
+                    // node could undrain itself. A node of an older version
+                    // leaves it out, which is no change: the leader decides
+                    // from its own record (`confirm_import`).
+                    if awaiting(&new) && !awaiting(&cur) {
+                        return Err(
+                            "a node may not change its own status.awaiting_confirmation".into()
+                        );
+                    }
                 }
             }
             (t, _) => return Err(format!("a node may not write {}", t.name())),
         }
     }
     Ok(())
+}
+
+/// A node record's `status.awaiting_confirmation` (§5.9 step 6).
+fn awaiting(rec: &Value) -> bool {
+    rec["status"]["awaiting_confirmation"] == true
+}
+
+/// §5.9 step 6: an imported node confirms with its first report, a write of
+/// its own record, which it can make only once it has switched to the
+/// cluster (its certificate is from the commit, and its cache must hold the
+/// record). `cur` is the leader's record before the write: while it is
+/// `Draining` only because of the import, the report is written `Active`
+/// and schedulable. A drain by a person cleared the mark, so it stands. The
+/// mark is replicated with the record, so whichever leader takes the report
+/// confirms it, and in the same write as the report.
+fn confirm_import(cur: &Value, report: &[u8]) -> Option<Vec<u8>> {
+    if !(awaiting(cur) && cur["status"]["phase"] == "Draining") {
+        return None;
+    }
+    let mut new: Value = serde_json::from_slice(report).ok()?;
+    new["status"]["phase"] = "Active".into();
+    new["status"]
+        .as_object_mut()?
+        .remove("awaiting_confirmation");
+    new["spec"]["unschedulable"] = false.into();
+    let generation = new["meta"]["generation"].as_u64().unwrap_or(0);
+    new["meta"]["generation"] = (generation + 1).into();
+    serde_json::to_vec(&new).ok()
 }
 
 /// `new` equals `cur` but for the listed top-level fields.
@@ -926,27 +963,52 @@ fn check_disk_status_only(cur: &Value, new: &Value, node: &str) -> Result<(), St
 impl Cluster {
     /// Apply a node's write set after checking it (§8.3). Returns the log index.
     pub fn apply_status_write(&self, node: &str, ws: WriteSet) -> Result<(), String> {
-        let wsc = ws.clone();
-        self.db
-            .write(Origin::Controller, |tx| -> Result<(), StatusWriteError> {
-                check_status_write(tx, node, &wsc).map_err(StatusWriteError::Refused)?;
-                for op in &wsc.ops {
-                    let key = std::str::from_utf8(op.key()).unwrap_or("");
-                    let mut t = tx.open_table(op.table().definition())?;
-                    match op {
-                        Op::Put { value, .. } => t.insert(key, value)?,
-                        Op::Delete { .. } => {
-                            t.remove(key)?;
-                        }
-                    }
-                }
-                Ok(())
-            })
+        let r = self
+            .db
+            .write(Origin::Controller, |tx| apply_checked(tx, node, &ws))
             .map_err(|e| match e {
                 StatusWriteError::Refused(m) => m,
                 StatusWriteError::Store(e) => e,
-            })
+            })?;
+        if r {
+            tracing::info!(node, "the node confirmed its import: it is Active");
+        }
+        Ok(())
     }
+}
+
+/// Check a node's write set and apply it, in the caller's write. True when
+/// it confirmed the node's import (§5.9 step 6).
+fn apply_checked(
+    tx: &crate::store::Tx<'_>,
+    node: &str,
+    ws: &WriteSet,
+) -> Result<bool, StatusWriteError> {
+    check_status_write(tx, node, ws).map_err(StatusWriteError::Refused)?;
+    // Decided on the record before the write: every report of the node's
+    // own record in this write set carries the confirmation.
+    let before: Option<Value> = tx
+        .open_table(TableId::Nodes.definition())?
+        .get(node)?
+        .and_then(|v| serde_json::from_slice(v.value()).ok());
+    let mut confirmed = false;
+    for op in &ws.ops {
+        let key = std::str::from_utf8(op.key()).unwrap_or("");
+        let mut t = tx.open_table(op.table().definition())?;
+        match op {
+            Op::Put { table, value, .. } => {
+                let active = (*table == TableId::Nodes && key == node)
+                    .then(|| before.as_ref().and_then(|b| confirm_import(b, value)))
+                    .flatten();
+                confirmed |= active.is_some();
+                t.insert(key, active.as_deref().unwrap_or(value))?;
+            }
+            Op::Delete { .. } => {
+                t.remove(key)?;
+            }
+        }
+    }
+    Ok(confirmed)
 }
 
 enum StatusWriteError {
@@ -1344,6 +1406,119 @@ mod tests {
             .unwrap()
             .remove("advertise");
         assert!(check(&dropped).is_err());
+    }
+
+    /// spec/14-clustering.md §5.9 step 6: an imported node is `Draining`
+    /// until its first report, which makes it `Active` and schedulable,
+    /// unless a person drained it in between.
+    #[test]
+    fn an_imported_node_confirms_with_its_first_report_unless_drained_since() {
+        use crate::node::{Node, NodePhase, NodeRole, NodeSpec};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::create(dir.path().join("db")).unwrap();
+        let committed = |phase: NodePhase, awaiting: bool| {
+            let mut n = Node::new(
+                "n1",
+                NodeSpec {
+                    name: "node-a".into(),
+                    role: NodeRole::Agent,
+                    unschedulable: true,
+                    labels: Default::default(),
+                    br_int_datapath: Default::default(),
+                    bridge_mappings: Default::default(),
+                    drop_spare_files_before: None,
+                    cordoned_devices: Default::default(),
+                },
+            );
+            n.status.phase = phase;
+            n.status.awaiting_confirmation = awaiting;
+            serde_json::to_value(&n).unwrap()
+        };
+        let store = |v: &Value| {
+            db.write(Origin::Api, |tx| -> Result<(), StoreError> {
+                tx.open_table(TableId::Nodes.definition())?
+                    .insert("n1", v.to_string().as_bytes())?;
+                Ok(())
+            })
+            .unwrap()
+        };
+        let stored = || -> Node {
+            let txn = db.begin_read().unwrap();
+            let t = txn.open_table(TableId::Nodes.definition()).unwrap();
+            serde_json::from_slice(t.get("n1").unwrap().unwrap().value()).unwrap()
+        };
+        // What the node writes: its own view of the record, with what it found.
+        let report = |cur: &Value| {
+            let mut r = cur.clone();
+            r["status"]["capacity"]["cpus"] = 8.into();
+            r["meta"]["resource_version"] = 2.into();
+            r
+        };
+        let apply = |v: &Value| {
+            let ws = WriteSet {
+                format: WRITE_SET_FORMAT,
+                origin: Origin::Controller,
+                ops: vec![put(TableId::Nodes, "n1", v)],
+            };
+            db.write(Origin::Controller, |tx| apply_checked(tx, "n1", &ws))
+                .map_err(|e| match e {
+                    StatusWriteError::Refused(m) => m,
+                    StatusWriteError::Store(e) => e,
+                })
+        };
+
+        // The commit's record; the node's first report makes it Active.
+        let cur = committed(NodePhase::Draining, true);
+        store(&cur);
+        assert_eq!(apply(&report(&cur)), Ok(true));
+        let n = stored();
+        assert_eq!(n.status.phase, NodePhase::Active);
+        assert!(!n.spec.unschedulable && !n.status.awaiting_confirmation);
+        assert_eq!(n.status.capacity.cpus, 8, "the report itself is kept");
+        assert_eq!(n.meta.generation, 2, "the spec changed");
+        // Its next report changes nothing more.
+        let now = serde_json::to_value(stored()).unwrap();
+        let mut next = now.clone();
+        next["status"]["capacity"]["cpus"] = 16.into();
+        assert_eq!(apply(&next), Ok(false));
+        assert_eq!(stored().status.phase, NodePhase::Active);
+
+        // A node of an older version leaves the mark out of its report: the
+        // leader's record decides.
+        let cur = committed(NodePhase::Draining, true);
+        store(&cur);
+        let mut old = report(&cur);
+        old["status"]
+            .as_object_mut()
+            .unwrap()
+            .remove("awaiting_confirmation");
+        assert_eq!(apply(&old), Ok(true));
+        assert_eq!(stored().status.phase, NodePhase::Active);
+
+        // Drained by a person before the report (the mark cleared): it stays.
+        let cur = committed(NodePhase::Draining, false);
+        store(&cur);
+        assert_eq!(apply(&report(&cur)), Ok(false));
+        let n = stored();
+        assert_eq!(n.status.phase, NodePhase::Draining);
+        assert!(n.spec.unschedulable);
+
+        // A detach started before the report: the node stays Departing.
+        let cur = committed(NodePhase::Departing, true);
+        store(&cur);
+        assert_eq!(apply(&report(&cur)), Ok(false));
+        assert_eq!(stored().status.phase, NodePhase::Departing);
+
+        // A node may not mark itself, which would undrain it at its next report.
+        let cur = committed(NodePhase::Draining, false);
+        store(&cur);
+        let mut marked = report(&cur);
+        marked["status"]["awaiting_confirmation"] = true.into();
+        assert_eq!(
+            apply(&marked),
+            Err("a node may not change its own status.awaiting_confirmation".into())
+        );
+        assert!(!stored().status.awaiting_confirmation);
     }
 
     /// A node creates the record of a kernel it extracts from one of its

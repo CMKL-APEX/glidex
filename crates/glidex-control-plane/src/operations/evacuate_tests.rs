@@ -196,6 +196,16 @@ async fn a_start_drains_the_node_and_records_its_plan() {
     let s = m.begin_evacuation("node-d", vec![], 1, "api:u1").unwrap();
     assert!(s.new);
     assert_eq!(node(&m, "node-d").status.phase, NodePhase::Draining);
+    // Draining only until its import is confirmed (spec/14-clustering.md
+    // §5.9): an evacuation keeps it drained, its report no longer undrains it.
+    put_node(&m, "node-e", NodePhase::Draining);
+    let mut n = node(&m, "node-e");
+    n.status.awaiting_confirmation = true;
+    NodeStore::new(m.database()).put(&n).unwrap();
+    m.begin_evacuation("node-e", vec![], 1, "api:u1").unwrap();
+    let n = node(&m, "node-e");
+    assert_eq!(n.status.phase, NodePhase::Draining);
+    assert!(!n.status.awaiting_confirmation);
 }
 
 /// A child started by the runner, as the leader's start writes it (the
