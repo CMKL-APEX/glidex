@@ -565,8 +565,8 @@ running throughout.
    that moment.
 5. **Commit.** Records are staged in chunks (`import_staging`, each
    write ≤ 4 MiB, §6.2), invisible to the API and controllers. Then
-   **one write** creates the node (`Active`, `Draining` until the node
-   confirms), signs its certificate, makes the staged records live with
+   **one write** creates the node (`Draining`, awaiting its
+   confirmation), signs its certificate, makes the staged records live with
    `status.placement` / `Disk.node` / image caches pointing at the new
    node, and allocates reservations for mapped networks. Membership and
    resources therefore appear together, or not at all.
@@ -575,7 +575,13 @@ running throughout.
    store, starts the node role, and adopts its running VMs. netd's
    `sync_vms` is sent only once the watch has delivered the imported VMs
    (the 09-networking.md §7.7 invariant), so no port is dropped in between.
-   Mapped NICs are moved. The node confirms and becomes `Active`.
+   Mapped NICs are moved. The node confirms with its first report (a
+   write of its own record): the leader that takes it writes the node
+   `Active` and schedulable, in the same write. The mark is in the
+   node's record, so any leader confirms; only a record with no report
+   yet is confirmed. Every other phase change (drain, undrain,
+   evacuation, detach, its abort, forget, rejoin) clears the mark: a
+   person's drain stands.
 
 `gxctl node import reject <plan>` (or expiry: `cluster.import_plan_ttl_secs`,
 default 86400, or `--plan-ttl` on `join-token --allow-import`) discards the
@@ -944,6 +950,7 @@ pub struct NodeStatus {
     pub features: NodeFeatures,       // kvm, hypervisors, br_int_datapath (system|netdev), dpdk, iommu, physnets
     pub pci_devices: Vec<PciDevice>,  // what GET /pci-devices reports today
     pub heartbeat: Option<u64>,       // last transition write only (D7)
+    pub awaiting_confirmation: bool,  // imported, Draining until its first report (§5.9 step 6)
 }
 ```
 
@@ -1806,6 +1813,7 @@ Findings from the OVN 26.03 documentation (`ovn-nb(5)`, `ovn-sb(5)`,
 | Agent host dead | VMs `Unknown`; nothing restarted elsewhere | Repair the host and rejoin it (§5.7), or `node forget --fenced` (§5.6) |
 | Node crashes during a detach | Before commit: node stays `Departing`, the plan times out back to `Active`. After commit: the node finishes the switch from its receipt (§5.8.2) | automatic |
 | Leader changes during an import | The plan and staged records are in the store; approval or commit is retried by the new leader; nothing is live until the commit write (D17) | automatic |
+| Leader changes before an imported node confirms | The mark is in the node's record; the leader that takes the node's first report makes it `Active` (§5.9 step 6). A leader of the release before doesn't confirm, and drops the mark when it rewrites the record: if it takes the first report, the node stays `Draining` | automatic; `gxctl node undrain` in a mixed-version cluster |
 | Host loses its Raft or OVN database file | It must not rejoin as the same voter (D18) | Rejoin as a learner (§5.7) |
 | A server leaves (any way) | CA rotation starts (§12.5); certificates still work throughout steps 1–3 | automatic; unreachable nodes rejoin after step 4 |
 | Leader changes during a CA rotation | `ca_bundle` records the step; the new leader resumes it | automatic |

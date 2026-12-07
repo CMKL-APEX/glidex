@@ -877,6 +877,7 @@ async fn rejoin(State(c): Ctx, Json(req): Json<JoinRequest>) -> Response {
     if was_forgotten {
         rec.status.phase = crate::node::NodePhase::Active;
         rec.spec.unschedulable = false;
+        rec.status.awaiting_confirmation = false;
     }
     rec.status.advertise = Some(req.advertise);
     rec.status.tunnel_ip = req.tunnel_ip.or(rec.status.tunnel_ip);

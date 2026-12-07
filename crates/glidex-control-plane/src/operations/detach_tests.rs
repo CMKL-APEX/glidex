@@ -288,6 +288,52 @@ async fn a_cancel_after_the_commit_finishes_done() {
     assert_eq!(read_plan(&m.database(), "old").unwrap().state, "aborted");
 }
 
+/// An imported node detached before it confirmed, the detach aborted, then
+/// evacuated (spec/14-clustering.md §5.9 step 6): no mark is left for its
+/// next report to undo the evacuation's drain with.
+#[tokio::test]
+async fn an_aborted_detach_and_an_evacuation_leave_no_import_mark() {
+    let (_d, m) = manager().await;
+    let store = NodeStore::new(m.database());
+    // Departing with the import's mark, as a freeze before this fix left it.
+    put_node(&m, "n1", "agent1", NodeRole::Agent, NodePhase::Departing);
+    let mut n = store.get("n1").unwrap().unwrap();
+    n.status.awaiting_confirmation = true;
+    n.spec.unschedulable = true;
+    store.put(&n).unwrap();
+    put_plan_for_tests(&m.database(), &plan("p1", "n1", "frozen"));
+    abort_plan(&m.database(), "p1").unwrap();
+    let n = store.get("n1").unwrap().unwrap();
+    assert_eq!(n.status.phase, NodePhase::Active);
+    assert!(
+        !n.status.awaiting_confirmation,
+        "an Active node has no mark"
+    );
+
+    // A stale mark on an Active node (a server of another version): the
+    // evacuation's drain clears it.
+    let mut n = n;
+    n.status.awaiting_confirmation = true;
+    store.put(&n).unwrap();
+    m.begin_evacuation("n1", vec![], 1, "api:u1").unwrap();
+    let n = store.get("n1").unwrap().unwrap();
+    assert_eq!(n.status.phase, NodePhase::Draining);
+    assert!(!n.status.awaiting_confirmation);
+
+    // And a mark that survived anyway can't confirm a node that has
+    // reported: its next report leaves the drain.
+    let mut cur = serde_json::to_value(&n).unwrap();
+    cur["status"]["awaiting_confirmation"] = true.into();
+    cur["status"]["features"]["feature_level"] = crate::node::FEATURE_LEVEL.into();
+    let report = serde_json::to_vec(&cur).unwrap();
+    assert_eq!(crate::cluster::sync::confirm_import(&cur, &report), None);
+    cur["status"]["features"]["feature_level"] = 0.into();
+    assert!(
+        crate::cluster::sync::confirm_import(&cur, &report).is_some(),
+        "the same record, never reported, is the import's to confirm"
+    );
+}
+
 /// What the model knows of one operation.
 #[derive(Debug, Default)]
 struct Known {

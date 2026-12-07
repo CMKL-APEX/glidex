@@ -14,7 +14,7 @@ use glidex_control_plane::api::create_router;
 use glidex_control_plane::cluster::Cluster;
 use glidex_control_plane::cluster::manage::{self, InitOptions, JoinOptions};
 use glidex_control_plane::config::Config;
-use glidex_control_plane::node::NodeRole;
+use glidex_control_plane::node::{NodePhase, NodeRole};
 use glidex_control_plane::state::VmManager;
 use http_body_util::BodyExt;
 use redb::ReadableTable as _;
@@ -7798,6 +7798,64 @@ async fn a_detached_host_imports_into_another_cluster_with_its_vm_after_approval
     let n = node_json(&b, "imported").await;
     assert_eq!(n["spec"]["role"], "NODE_ROLE_AGENT", "{n}");
     assert!(host.cluster().is_some(), "the host is a node of B now");
+    // §5.9 step 6: the node's first report confirms the import, which makes
+    // it Active and schedulable without an undrain (#795).
+    let nid = out["node_id"].as_str().unwrap().to_string();
+    let rec = || b.manager.nodes().get(&nid).unwrap().unwrap();
+    wait_for("the imported node to confirm and become Active", || async {
+        let n = rec();
+        n.status.phase == NodePhase::Active && !n.spec.unschedulable
+    })
+    .await;
+    let n = rec();
+    assert!(!n.status.awaiting_confirmation, "{n:?}");
+    assert_eq!(
+        n.status.features.feature_level,
+        glidex_control_plane::node::FEATURE_LEVEL,
+        "it reported itself"
+    );
+    // A person's drain after the import stands at the node's next report.
+    let (s, v) = call(&b, "POST", &format!("/nodes/{nid}/drain"), None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["phase"], "NODE_PHASE_DRAINING", "{v}");
+    let mut report = rec();
+    report.status.capacity.cpus += 1;
+    report.meta.resource_version += 1;
+    let ws = glidex_control_plane::store::WriteSet {
+        format: 1,
+        origin: glidex_control_plane::store::Origin::Controller,
+        ops: vec![glidex_control_plane::store::Op::Put {
+            table: glidex_control_plane::store::TableId::Nodes,
+            key: nid.as_bytes().to_vec(),
+            value: serde_json::to_vec(&report).unwrap(),
+        }],
+    };
+    let r = host
+        .cluster()
+        .unwrap()
+        .client
+        .request(
+            &b.addr.to_string(),
+            hyper::Method::POST,
+            "/cluster/v1/status-write",
+            &[("content-type", "application/json".into())],
+            serde_json::to_vec(&ws).unwrap().into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let n = rec();
+    assert_eq!(
+        n.status.capacity.cpus, report.status.capacity.cpus,
+        "reported"
+    );
+    assert_eq!(n.status.phase, NodePhase::Draining, "the drain stands");
+    assert!(n.spec.unschedulable);
     assert!(
         std::path::Path::new(out["backup"].as_str().unwrap()).exists(),
         "its standalone records were kept"

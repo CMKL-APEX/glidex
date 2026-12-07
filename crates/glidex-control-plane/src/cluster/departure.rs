@@ -530,6 +530,7 @@ impl Cluster {
                     let cur: Option<Node> = nodes.get(node_id.as_str())?.and_then(|v| serde_json::from_slice(v.value()).ok());
                     if let Some(mut n) = cur {
                         n.status.phase = NodePhase::Departed;
+                        n.status.awaiting_confirmation = false;
                         n.status.ready = Tristate::Unknown;
                         n.status.ready_reason = Some("Departed".into());
                         n.status.departed_ids = ids.vm_ids.iter().chain(&ids.disk_ids).chain(&ids.image_ids).cloned().collect();
@@ -742,6 +743,8 @@ pub fn abort_plan(db: &Db, plan_id: &str) -> Result<(), DepartureError> {
         {
             n.status.phase = NodePhase::Active;
             n.spec.unschedulable = false;
+            // No import's confirmation is pending on an Active node (§5.9).
+            n.status.awaiting_confirmation = false;
             n.meta.resource_version += 1;
             nodes.insert(
                 plan.node.as_str(),
@@ -974,6 +977,8 @@ impl VmManager {
                     return Ok(());
                 };
                 cur.status.phase = NodePhase::Departing;
+                // A person decided: the import's confirmation is moot (§5.9).
+                cur.status.awaiting_confirmation = false;
                 cur.spec.unschedulable = true;
                 cur.meta.resource_version += 1;
                 nodes.insert(
@@ -1101,6 +1106,7 @@ impl VmManager {
                         return Ok(());
                     };
                     cur.status.phase = NodePhase::Departed;
+                    cur.status.awaiting_confirmation = false;
                     cur.status.ready = Tristate::Unknown;
                     cur.status.ready_reason = Some("Departed".into());
                     cur.status.departed_ids = bundle

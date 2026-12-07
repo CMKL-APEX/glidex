@@ -494,6 +494,8 @@ async fn set_drain(c: &Caller, key: String, drain: bool) -> Result<Value, ApiErr
         }
     }
     n.spec.unschedulable = drain;
+    // A person decided: the import's confirmation no longer undrains it (§5.9).
+    n.status.awaiting_confirmation = false;
     n.meta.generation += 1;
     n.meta.resource_version += 1;
     c.set_target(format!("node:{id}"));

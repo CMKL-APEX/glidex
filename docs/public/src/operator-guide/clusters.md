@@ -249,7 +249,9 @@ name is taken. `--over-quota` accepts an import that takes a project
 over its quota. A plan expires after a day.
 
 On approval the host joins and its resources become the cluster's in
-one step. Its VMs keep running.
+one step. Its VMs keep running. The node is `Draining` until it has
+switched over and reported itself, a few seconds later; then it is
+`Active`. If you drain it before then, it stays drained.
 
 ## Placement
 
