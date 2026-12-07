@@ -158,6 +158,115 @@ async fn cluster_wide(m: &VmManager, cluster: Option<&crate::cluster::Cluster>, 
     nodes_series(m, cluster, &nodes, o).await;
     datastores(m, &name_of, o);
     vm_series(&vms, &name_of, o);
+    let probe = m.ovn_probe.lock().unwrap().clone();
+    ovn(m.ovn_enabled(), probe.as_ref(), o);
+}
+
+/// How often the leader probes OVN (D9).
+pub const OVN_PROBE_EVERY: Duration = Duration::from_secs(30);
+
+/// The leader's last OVN probe: `GET /cluster/ovn`'s and
+/// `GET /cluster/ovn/tunnels`' answers, and when it ended.
+#[derive(Debug, Clone)]
+pub struct OvnProbe {
+    pub at: Instant,
+    pub overview: serde_json::Value,
+    pub tunnels: serde_json::Value,
+}
+
+/// Probe OVN if this server leads and OVN is on; otherwise forget the last
+/// probe, so a server that leads again starts with none rather than an old one.
+pub async fn probe_ovn(m: &VmManager) {
+    if !m.cluster().is_some_and(|c| c.is_leader()) || !m.ovn_enabled() {
+        *m.ovn_probe.lock().unwrap() = None;
+        return;
+    }
+    let overview = m.ovn_overview().await.unwrap_or_default();
+    let tunnels = m.ovn_tunnels().await;
+    *m.ovn_probe.lock().unwrap() = Some(OvnProbe {
+        at: Instant::now(),
+        overview,
+        tunnels,
+    });
+}
+
+/// A tunnel's states: the probe's, and `missing` for a peer it has none to.
+const TUNNEL_STATES: [&str; 4] = ["present", "bfd_down", "error", "missing"];
+
+/// §3.7, from the last probe.
+fn ovn(enabled: bool, probe: Option<&OvnProbe>, o: &mut Out) {
+    o.gauge(
+        "ovn_enabled",
+        "1 if the cluster's networks run on OVN.",
+        i64::from(enabled),
+    );
+    let Some(p) = probe.filter(|_| enabled) else {
+        return;
+    };
+    o.gauge(
+        "ovn_probe_age_seconds",
+        "Since the leader's last OVN probe ended.",
+        n(p.at.elapsed().as_secs()),
+    );
+    let (mut members, mut reachable, mut leader) = (Vec::new(), Vec::new(), Vec::new());
+    for db in ["nb", "sb"] {
+        let list = p.overview[db].as_array().cloned().unwrap_or_default();
+        let flag = |k: &str| list.iter().filter(|m| m[k] == true).count();
+        members.push((label("db", db), n(list.len())));
+        reachable.push((label("db", db), n(flag("reachable"))));
+        leader.push((label("db", db), i64::from(flag("leader") > 0)));
+    }
+    o.family("ovn_db_members", "Servers of the OVN database.", members);
+    o.family(
+        "ovn_db_reachable_members",
+        "Servers of the OVN database that answered.",
+        reachable,
+    );
+    o.family(
+        "ovn_db_has_leader",
+        "1 if a server of the OVN database says it leads.",
+        leader,
+    );
+    let (mut failed, mut tunnels) = (Vec::new(), Vec::new());
+    for node in p.tunnels["nodes"].as_array().cloned().unwrap_or_default() {
+        let Some(name) = node["node_name"].as_str() else {
+            continue;
+        };
+        failed.push((label("node", name), i64::from(node["answered"] != true)));
+        let mut state = |peer: &str, current: &str| {
+            for s in TUNNEL_STATES {
+                tunnels.push((
+                    vec![
+                        ("node".to_string(), name.to_string()),
+                        ("peer".to_string(), peer.to_string()),
+                        ("state".to_string(), s.to_string()),
+                    ],
+                    i64::from(s == current),
+                ));
+            }
+        };
+        for t in node["tunnels"].as_array().cloned().unwrap_or_default() {
+            // A tunnel to no known node would be labelled by its address: left out (D6).
+            if let (Some(peer), Some(s)) = (t["peer"]["node_name"].as_str(), t["state"].as_str()) {
+                state(peer, s);
+            }
+        }
+        for peer in node["missing"].as_array().cloned().unwrap_or_default() {
+            if let Some(peer) = peer["node_name"].as_str() {
+                state(peer, "missing");
+            }
+        }
+    }
+    o.family(
+        "ovn_node_probe_failed",
+        "1 if the node's netd didn't answer the leader's probe.",
+        failed,
+    );
+    o.family(
+        "ovn_tunnel_state",
+        "Each node's tunnel to each peer (one-hot): present, bfd_down, error, or missing.",
+        tunnels,
+    );
 }
 
 fn operations(m: &VmManager, o: &mut Out) {
@@ -587,5 +696,74 @@ mod tests {
         assert_eq!(body.matches("} 1\n").count(), 1, "{body}");
         assert!(!body.contains("glidex_empty"), "{body}");
         assert!(body.ends_with("# EOF\n"), "{body}");
+    }
+
+    fn probe(overview: serde_json::Value, tunnels: serde_json::Value) -> OvnProbe {
+        OvnProbe {
+            at: Instant::now(),
+            overview,
+            tunnels,
+        }
+    }
+
+    #[test]
+    fn ovn_series_come_from_the_last_probe() {
+        use serde_json::json;
+        let p = probe(
+            json!({ "enabled": true,
+                "nb": [{ "address": "a", "reachable": true, "leader": true },
+                       { "address": "b", "reachable": false, "leader": false }],
+                "sb": [{ "address": "a", "reachable": true, "leader": false }] }),
+            json!({ "enabled": true, "nodes": [
+                { "node": "n1", "node_name": "a", "answered": true,
+                  "tunnels": [
+                      { "remote_ip": "x", "state": "present", "peer": { "node": "n2", "node_name": "b" } },
+                      { "remote_ip": "y", "state": "bfd_down", "peer": null }],
+                  "missing": [{ "node": "n3", "node_name": "c" }] },
+                { "node": "n2", "node_name": "b", "answered": false, "error": "timeout" }] }),
+        );
+        let mut o = Out::new();
+        ovn(true, Some(&p), &mut o);
+        let body = o.finish();
+        for line in [
+            "glidex_ovn_enabled 1",
+            "glidex_ovn_db_members{db=\"nb\"} 2",
+            "glidex_ovn_db_reachable_members{db=\"nb\"} 1",
+            "glidex_ovn_db_has_leader{db=\"nb\"} 1",
+            "glidex_ovn_db_has_leader{db=\"sb\"} 0",
+            "glidex_ovn_node_probe_failed{node=\"a\"} 0",
+            "glidex_ovn_node_probe_failed{node=\"b\"} 1",
+            "glidex_ovn_tunnel_state{node=\"a\",peer=\"b\",state=\"present\"} 1",
+            "glidex_ovn_tunnel_state{node=\"a\",peer=\"b\",state=\"bfd_down\"} 0",
+            "glidex_ovn_tunnel_state{node=\"a\",peer=\"c\",state=\"missing\"} 1",
+        ] {
+            assert!(body.contains(line), "{line}: {body}");
+        }
+        // The tunnel to no known node, and the addresses, are left out.
+        assert_eq!(
+            body.matches("glidex_ovn_tunnel_state{").count(),
+            8,
+            "{body}"
+        );
+        assert!(
+            !body.contains("remote_ip") && !body.contains("\"x\""),
+            "{body}"
+        );
+        assert!(body.contains("glidex_ovn_probe_age_seconds 0"), "{body}");
+    }
+
+    #[test]
+    fn ovn_off_or_not_probed_yet_shows_only_whether_it_is_on() {
+        let p = probe(serde_json::json!({}), serde_json::json!({}));
+        for (enabled, probe) in [(false, Some(&p)), (true, None)] {
+            let mut o = Out::new();
+            ovn(enabled, probe, &mut o);
+            let body = o.finish();
+            assert!(
+                body.contains(&format!("glidex_ovn_enabled {}", u8::from(enabled))),
+                "{body}"
+            );
+            assert!(!body.contains("glidex_ovn_probe_age_seconds"), "{body}");
+        }
     }
 }

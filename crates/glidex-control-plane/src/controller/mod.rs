@@ -190,6 +190,7 @@ impl VmManager {
         let m2 = me.clone();
         let m3 = me.clone();
         let m4 = me.clone();
+        let m5 = me.clone();
         vec![
             tokio::spawn(async move {
                 loop {
@@ -217,6 +218,14 @@ impl VmManager {
             // Long operations, on the leader (spec/34-operations.md D3): a
             // new leader resumes the running ones.
             tokio::spawn(crate::operations::runner::run(m4)),
+            // OVN's health for /metrics, on the leader (spec/37-metrics.md D9):
+            // a scrape reads the last result and never probes.
+            tokio::spawn(async move {
+                loop {
+                    crate::metrics::probe_ovn(&m5).await;
+                    tokio::time::sleep(crate::metrics::OVN_PROBE_EVERY).await;
+                }
+            }),
         ]
     }
 
