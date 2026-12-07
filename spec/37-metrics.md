@@ -1,8 +1,8 @@
 # Metrics
 
-Status: **design settled** (D1–D4 by the owner on 2026-12-07; D5–D14
-follow from them and the code, and the owner reviews them in this
-spec's PR). Nothing is built (§11). Answers
+Status: **design settled** (D1–D4 chosen by the owner on 2026-12-07;
+D5–D14, which follow from them and the code, accepted by the owner the
+same day with this spec). Nothing is built (§11). Answers
 [34-operations.md](34-operations.md) O6 and the Prometheus item of
 [13-metering.md](13-metering.md) §16. Extends
 [11-security.md](11-security.md) (a new action and role),
@@ -272,7 +272,7 @@ None blocking. Answered: O6 of 34-operations.md by D1–D4.
 
 | Milestone | Content | Status |
 |---|---|---|
-| MX0 | This spec | in review |
+| MX0 | This spec | done |
 | MX1 | The route, auth (`readMetrics`, `host.metrics`, `role.monitoring`), the 5 s cache, `prometheus-client`; §3.1 and §3.2 (Raft, queue, build, membership, replication); 11-security.md and 18-grpc.md changes | not started |
 | MX2 | §3.3–§3.6: operations, nodes, datastores, VMs (leader only, D3) | not started |
 | MX3 | §3.7: the leader's OVN probe on a timer and its series | not started |
