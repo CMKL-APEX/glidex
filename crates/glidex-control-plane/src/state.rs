@@ -536,6 +536,8 @@ pub struct VmManager {
     pub(crate) metering_cfg: std::sync::Mutex<Option<crate::config::MeteringConfig>>,
     /// `GET /metrics`'s last body and when it was rendered (spec/37-metrics.md D10).
     pub(crate) metrics_body: std::sync::Mutex<Option<(std::time::Instant, Arc<String>)>>,
+    /// The leader's last OVN probe for `/metrics` (spec/37-metrics.md D9).
+    pub(crate) ovn_probe: std::sync::Mutex<Option<crate::metrics::OvnProbe>>,
     pub(crate) me: Weak<VmManager>,
     /// A test's PCI tree, read in place of this host's sysfs when planning
     /// switch-local P2P.
@@ -711,6 +713,7 @@ impl VmManager {
             orphans: std::sync::Mutex::new(Vec::new()),
             netd_seen: std::sync::Mutex::new(None),
             metrics_body: std::sync::Mutex::new(None),
+            ovn_probe: std::sync::Mutex::new(None),
             nb_daemon: std::sync::Mutex::new(glidex_ovn::daemon::NbDaemon::new(
                 crate::paths::run_dir().join("ovn"),
             )),

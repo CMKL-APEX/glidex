@@ -4,8 +4,8 @@ Each server serves `GET /metrics` on its API port (8841, HTTPS) in the
 OpenMetrics text format, which Prometheus reads. It shows the server's
 own Raft state and controllers' queue. On a cluster, the leader also
 shows the cluster as a whole: the Raft membership and each follower's
-lag, long operations, nodes, datastores and VM counts. A standalone host
-shows those itself.
+lag, long operations, nodes, datastores, VM counts and OVN. A standalone
+host shows those itself, except Raft and OVN.
 
 Series carry only names you chose for the cluster: node and datastore
 names, and kinds and phases. They never carry a VM's, project's,
@@ -109,6 +109,12 @@ The leader only:
 | `glidex_vms{phase,node}` | VMs by phase on each node (`node=""` for a VM not placed) |
 | `glidex_vms_pending`, `glidex_vms_unschedulable` | VMs waiting for a node, and those the scheduler can't place |
 | `glidex_migrations{phase}` | Migrations in progress: `preparing`, `copying`, `switching`, `cancelling` |
+| `glidex_ovn_enabled` | 1 if the cluster's networks run on OVN |
+| `glidex_ovn_probe_age_seconds` | Since the leader's last OVN check, which it runs every 30 seconds |
+| `glidex_ovn_db_members{db}`, `glidex_ovn_db_reachable_members{db}` | Servers of the `nb` and `sb` databases, and those that answered |
+| `glidex_ovn_db_has_leader{db}` | 1 if a database server says it leads |
+| `glidex_ovn_node_probe_failed{node}` | 1 if the node's netd didn't answer the check |
+| `glidex_ovn_tunnel_state{node,peer,state}` | 1 for each node's tunnel to each other node: `present`, `bfd_down`, `error`, or `missing` (none at all) |
 
 A standalone host has no Raft series and no node series; its datastores
 show `node="local"`. A shared datastore reports the same space from each
@@ -127,3 +133,6 @@ Alerts to start with:
   look.
 - `glidex_datastore_free_bytes / glidex_datastore_total_bytes < 0.1`: a
   datastore is nearly full.
+- `glidex_ovn_tunnel_state{state!="present"} == 1` for five minutes: a
+  tunnel between two nodes is down or missing.
+- `glidex_ovn_db_has_leader == 0`: an OVN database has no leader.
