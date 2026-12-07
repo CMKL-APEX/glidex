@@ -112,6 +112,7 @@ fn is_host_local(path: &str) -> bool {
         || path.starts_with("/glidex.host.v1.")
         || path.starts_with("/pci-devices")
         || path.starts_with("/system/")
+        || path == "/metrics"
         || matches!(
             path,
             "/cluster/init"

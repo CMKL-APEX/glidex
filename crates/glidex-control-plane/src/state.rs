@@ -534,6 +534,8 @@ pub struct VmManager {
     pub(crate) meter: arc_swap::ArcSwapOption<crate::metering::Meter>,
     pub(crate) meter_tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     pub(crate) metering_cfg: std::sync::Mutex<Option<crate::config::MeteringConfig>>,
+    /// `GET /metrics`'s last body and when it was rendered (spec/37-metrics.md D10).
+    pub(crate) metrics_body: std::sync::Mutex<Option<(std::time::Instant, Arc<String>)>>,
     pub(crate) me: Weak<VmManager>,
     /// A test's PCI tree, read in place of this host's sysfs when planning
     /// switch-local P2P.
@@ -708,6 +710,7 @@ impl VmManager {
             watched: std::sync::Mutex::new(Default::default()),
             orphans: std::sync::Mutex::new(Vec::new()),
             netd_seen: std::sync::Mutex::new(None),
+            metrics_body: std::sync::Mutex::new(None),
             nb_daemon: std::sync::Mutex::new(glidex_ovn::daemon::NbDaemon::new(
                 crate::paths::run_dir().join("ovn"),
             )),

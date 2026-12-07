@@ -20,7 +20,7 @@ services to use it are the tenancy services of
 **Not a replacement for REST.** REST/JSON stays, permanently, for curl,
 scripts and automation that doesn't want generated clients, and for
 protocols that are HTTP by definition (OIDC/OAuth callbacks, SCIM,
-console WebSocket, `/health`). What changes is where its types come
+console WebSocket, `/health`, Prometheus' `/metrics`). What changes is where its types come
 from: REST bodies become the proto JSON form of the same messages, and
 the hand-written serde types are removed family by family (G-D3, §9).
 The web UI moves to gRPC-Web through Connect (G-D8, §11).
@@ -295,8 +295,8 @@ is REST transport: query-string parsers (`?wait=`, `?project=`,
 `?view=`), and the bodies of the REST-only routes, which have no
 message because they have no RPC (§11: `/auth/login` and the OIDC
 redirects, `/auth/methods`, `/auth/session`, `/system/reconcile`,
-`/system/operations`, `GET /vms/{id}?view=full`, which answers the
-stored record).
+`/system/operations`, `/metrics` (37-metrics.md D11), `GET /vms/{id}?view=full`,
+which answers the stored record).
 
 **Watch** keeps the SSE semantics on both transports (`service::watch`):
 a snapshot of visible objects, `synced`, then `added`/`modified`/`deleted`,

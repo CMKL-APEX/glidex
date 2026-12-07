@@ -110,6 +110,7 @@ on [one host](#on-one-host-of-a-cluster) instead). Only members of the
 |---|---|
 | `auditor` | Read everything (as `viewer` on every project), the policies, the audit log and usage. |
 | `image-admin` | Manage the shared image library. |
+| `monitoring` | Only: read `GET /metrics` ([Metrics](metrics.md)). For a Prometheus scraper's service account. |
 | `net-admin` | Manage host networking: bridges, uplinks, Open vSwitch, PCI devices (prepare, release, cordon) and device pools; read host topology. |
 | `system-admin` | Everything above, as `owner` on every project, plus policies, bindings, cluster membership and admissions, datastores, placing VMs on another node, host paths, and going over quotas. |
 | `grant.host-paths` | Only: give the API paths of files on the host (disk images, kernels). |
@@ -162,9 +163,9 @@ gxctl system-binding remove <binding-id>
 
 ### On one host of a cluster
 
-In a cluster, a system role covers every host. `auditor`, `net-admin`
-and the host-paths grant can instead be given on one host, by node name
-or id:
+In a cluster, a system role covers every host. `auditor`, `monitoring`,
+`net-admin` and the host-paths grant can instead be given on one host,
+by node name or id:
 
 ```bash
 gxctl system-binding add net-admin user:3f0c… --node hv2
@@ -174,6 +175,7 @@ gxctl system-binding list --node hv2
 | | Whole cluster | One host |
 |---|---|---|
 | `auditor` | Reads everything, cluster-wide | Reads that node only, not the node list or other hosts |
+| `monitoring` | `/metrics` on every server | `/metrics` on that server only |
 | `net-admin` | Every host's networking and devices | That host's Open vSwitch, uplinks and devices only |
 | `grant.host-paths` | Host paths on every host | Host paths on that host |
 | `system-admin`, `image-admin` | As above | Not possible: `400` (they act on cluster-wide things) |
@@ -514,6 +516,7 @@ Actions of these features, and who has them out of the box:
 | `moveDisk` | `Glidex::Disk` | `editor` of the disk's project, with `useDatastore` on the destination. |
 | `placeVm` | `Glidex::Vm` | `system-admin`. |
 | `readHostTopology`, `listPciPools` | the host | `auditor`, `net-admin`. |
+| `readMetrics` | the host | `auditor`, `monitoring`. |
 | `prepareDevice`, `releaseDevice`, `cordonDevice` (also uncordons), `setSriovVfs` | the host | `net-admin`, on the cluster or that host. |
 | `usePciPool` | `Glidex::PciPool::"<pool>"` | `net-admin`, and projects the pool is granted to in `pci.allow`, directly or through their tenant; an [open pool](host-resources.md#who-may-use-a-pool) (`"tenants": ["*"]`) is granted to every admitted tenant (base policy `base.pci-pool-grant`). |
 | `readTenantDevicePools` | `Glidex::Tenant` | `tenant-auditor`, `tenant-admin`. |

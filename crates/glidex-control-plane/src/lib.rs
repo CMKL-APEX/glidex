@@ -15,6 +15,7 @@ pub mod images;
 pub mod instance;
 pub mod ipam;
 pub mod metering;
+pub mod metrics;
 pub mod models;
 pub mod network;
 pub mod node;

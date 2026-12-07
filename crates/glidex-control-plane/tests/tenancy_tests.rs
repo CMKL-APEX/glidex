@@ -2775,3 +2775,90 @@ async fn a_vms_own_kernel_stays_with_its_project() {
     let (s, v) = h.rest("POST", "/vms", Some(body), &b).await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
 }
+
+/// spec/37-metrics.md D4, D5: `/metrics` is read with the token of a
+/// service account in the operator tenant that holds `role.monitoring`,
+/// and that role reads nothing else.
+#[tokio::test]
+async fn metrics_are_read_with_the_monitoring_role_and_it_reads_nothing_else() {
+    let h = harness();
+    let at = h.session(&h.admin("ada"));
+    let (s, v) = h
+        .rest(
+            "POST",
+            "/projects",
+            Some(json!({ "name": "monitoring", "tenant": ADMIN_TENANT })),
+            &at,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let (s, v) = h
+        .rest(
+            "POST",
+            "/tokens",
+            Some(json!({ "name": "prometheus", "kind": "TOKEN_KIND_SERVICE_ACCOUNT", "project": "monitoring" })),
+            &at,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let secret = v["token"].as_str().unwrap().to_string();
+    let id = v["record"]["id"].as_str().unwrap().to_string();
+    let scrape = |token: Option<String>| {
+        let router = h.router.clone();
+        async move {
+            let mut b = Request::builder().method("GET").uri("/metrics");
+            if let Some(t) = token {
+                b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
+            }
+            let resp = router
+                .oneshot(b.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let ct = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .map(|v| v.to_str().unwrap().to_string());
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            (status, ct, String::from_utf8(bytes.to_vec()).unwrap())
+        }
+    };
+    let (s, _, _) = scrape(None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // Not linked yet.
+    let (s, _, _) = scrape(Some(secret.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, v) = h
+        .rest(
+            "POST",
+            "/system/bindings",
+            Some(json!({ "role": "role.monitoring", "principal": { "type": "Token", "id": id } })),
+            &at,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let (s, ct, body) = scrape(Some(secret.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(
+        ct.as_deref(),
+        Some(glidex_control_plane::metrics::CONTENT_TYPE)
+    );
+    assert!(body.contains("glidex_build_info{version="), "{body}");
+    assert!(body.contains("glidex_reconcile_queue_pending "), "{body}");
+    assert!(body.ends_with("# EOF\n"), "{body}");
+    // The role reads /metrics and nothing else.
+    for path in [
+        "/system/reconcile",
+        "/system/operations",
+        "/audit",
+        "/usage",
+        "/nodes",
+        "/cluster/status",
+    ] {
+        let (s, _) = h.rest("GET", path, None, &secret).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{path}");
+    }
+    // A system admin, who holds `role.auditor`, reads it too.
+    let (s, _, _) = scrape(Some(h.token(&h.admin("root")))).await;
+    assert_eq!(s, StatusCode::OK);
+}

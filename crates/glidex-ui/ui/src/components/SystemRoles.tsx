@@ -66,10 +66,10 @@ export default function SystemRoles({ dir, node }: { dir: Directory | null; node
       <ErrorBanner error={error} onDismiss={() => setError(null)} />
       <p className="mb-3 text-sm text-gray-500">
         {node
-          ? "Given on this host only: auditor reads it, net-admin manages its networking and devices, host paths lets VMs here use its directories. Roles given on the whole cluster cover it too."
+          ? "Given on this host only: auditor reads it, monitoring reads its /metrics, net-admin manages its networking and devices, host paths lets VMs here use its directories. Roles given on the whole cluster cover it too."
           : perHost
-            ? "Auditor (read everything), image-admin, net-admin, system-admin, and the host-paths grant. Auditor, net-admin and host paths can also be given on one host."
-            : "Host-wide roles: auditor (read everything), image-admin, net-admin, system-admin, and the host-paths grant."}
+            ? "Auditor (read everything), image-admin, monitoring (read /metrics only), net-admin, system-admin, and the host-paths grant. Auditor, monitoring, net-admin and host paths can also be given on one host."
+            : "Host-wide roles: auditor (read everything), image-admin, monitoring (read /metrics only), net-admin, system-admin, and the host-paths grant."}
       </p>
       {bindings === null ? (
         <Loading />

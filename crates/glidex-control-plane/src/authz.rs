@@ -631,9 +631,10 @@ pub const TENANT_ROLES: [&str; 2] = ["role.tenant-admin", "role.tenant-auditor"]
 pub const DIRECTORY_ROLES: [&str; 2] = ["role.directory-admin", "role.directory-auditor"];
 /// Marker groups; every concrete action is in exactly one.
 pub const MARKERS: [&str; 4] = ["tenant-scoped", "host-scoped", "directory-scoped", "shared"];
-pub const HOST_ROLES: [&str; 5] = [
+pub const HOST_ROLES: [&str; 6] = [
     "role.auditor",
     "role.image-admin",
+    "role.monitoring",
     "role.net-admin",
     "role.system-admin",
     "grant.host-paths",
@@ -641,7 +642,12 @@ pub const HOST_ROLES: [&str; 5] = [
 /// Host roles that may also be linked on one node's `Host` (spec/14-clustering.md
 /// §12.2). The others are about cluster-wide things (images, the cluster
 /// itself), which a host link wouldn't cover.
-pub const PER_HOST_ROLES: [&str; 3] = ["role.auditor", "role.net-admin", "grant.host-paths"];
+pub const PER_HOST_ROLES: [&str; 4] = [
+    "role.auditor",
+    "role.monitoring",
+    "role.net-admin",
+    "grant.host-paths",
+];
 
 /// A set of tenant references (grants by tenant, spec/19-tenancy.md D25).
 fn tenant_set(ids: &[String]) -> Value {
@@ -843,7 +849,7 @@ mod tests {
                 .iter()
                 .any(|p| p.id == "base.step-up" && p.source == PolicySource::Base)
         );
-        assert_eq!(listing.iter().filter(|p| p.template).count(), 13);
+        assert_eq!(listing.iter().filter(|p| p.template).count(), 14);
     }
 
     #[test]

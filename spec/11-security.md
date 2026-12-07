@@ -345,7 +345,10 @@ selects TCP.
 - Two kinds:
   - *personal*: acts as its user, narrowed by its own role links;
   - *service account*: belongs to a project, has its own role links
-    in that project, and survives its creator leaving.
+    in that project, and survives its creator leaving. One whose
+    project is in the cluster's operator tenant can also hold a host
+    role, given like any host role (`POST /system/bindings`); a
+    Prometheus scraper is one, with `monitoring` (37-metrics.md D5).
 - A personal token is allowed only what both it and its owner are
   allowed, checked on every request (§7.5). Revoking the owner's roles
   narrows the token at once.
@@ -710,6 +713,7 @@ Rules for the schema:
 | `project.members` | project | Role links and service-account tokens in the project |
 | `network.manage` | project | Create and delete the project's own NAT and isolated networks; turn a NIC's port security off (`setPortSecurity`, 09-networking.md decision 19) |
 | `network.share` | project | Offer and end shares of the project's networks; accept and leave shares offered to the project (§6.2.1) |
+| `host.metrics` | host | `GET /metrics` (`readMetrics`, 37-metrics.md), and nothing else |
 | `host.read` | host | OVS status, bridges, uplinks, `GET /pci-devices`, `GET /host/topology` and `GET /nodes/{id}/topology` (`readHostTopology`), `GET /system/reconcile` (`readSystemStatus`) |
 | `host.devices` | host | `usePciDevice`, `usePciPool` (a `PciPool` in the cluster, granted by `pci.allow` entries with `pool`, policy `base.pci-pool-grant`); `prepareDevice`, `releaseDevice`, `cordonDevice` (`POST /nodes/{id}/devices/{address}/prepare|release|cordon|uncordon`, 22-host-topology.md §5.3–5.4); `setSriovVfs` (`POST /nodes/{id}/devices/{pf}/sriov`, §10.1) |
 | `host.network` | host | Host networks (create, delete, grant), bridges, uplinks; a NIC's port security off on a host network (`setHostPortSecurity`) |
@@ -736,8 +740,9 @@ Rules for the schema:
 | `operator` | project | viewer + `vm.operate`, `vm.console` |
 | `editor` | project | operator + `vm.write`, `disk.write`, `credential.*`, `network.use` |
 | `owner` | project | editor + `project.members`, `network.manage`, `network.share` (project networks, §6.2) |
-| `auditor` | host | viewer in every project + `host.read`, `policy.read`, `system.audit`, `system.usage`. Read-only; no consoles, no guest SSH keys. |
+| `auditor` | host | viewer in every project + `host.read`, `host.metrics`, `policy.read`, `system.audit`, `system.usage`. Read-only; no consoles, no guest SSH keys. |
 | `image-admin` | host | `image.manage` |
+| `monitoring` | host | `host.metrics` only: a scraper's role (37-metrics.md D4) |
 | `net-admin` | host | `host.read`, `host.network` (including critical ops), `host.devices` |
 | `system-admin` | host | every role above, plus `system.identity`, `system.projects`, `policy.write`, `host.paths`, `quota.exceed` |
 

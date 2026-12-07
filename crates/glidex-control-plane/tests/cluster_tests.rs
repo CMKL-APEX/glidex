@@ -11513,3 +11513,41 @@ async fn operations_resume_on_a_new_leader_and_wait_for_every_server() {
     assert_eq!(operation(&cps[follower], &a), oa);
     assert_eq!(operation(&cps[follower], &b), ob);
 }
+
+/// spec/37-metrics.md D3: every server exports its own Raft view; only the
+/// leader exports the membership and each follower's lag.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn every_server_exports_its_raft_view_and_the_leader_the_membership() {
+    let _one = serial().await;
+    let cps = form(3).await;
+    let lead = leader_index(&cps, &[0, 1, 2]).await;
+    for (i, cp) in cps.iter().enumerate() {
+        let body = glidex_control_plane::metrics::render(&cp.manager).await;
+        let leader = i == lead;
+        assert!(
+            body.contains(&format!("glidex_raft_leader {}", u8::from(leader))),
+            "server {i}: {body}"
+        );
+        assert!(
+            body.contains("glidex_raft_has_leader 1"),
+            "server {i}: {body}"
+        );
+        assert!(body.contains("glidex_raft_stalled 0"), "server {i}: {body}");
+        let state = if leader { "leader" } else { "follower" };
+        assert!(
+            body.contains(&format!("glidex_raft_state{{state=\"{state}\"}} 1")),
+            "server {i}: {body}"
+        );
+        assert_eq!(
+            body.contains("glidex_raft_voters 3"),
+            leader,
+            "server {i}: {body}"
+        );
+        assert_eq!(
+            body.matches("glidex_raft_replication_lag_entries{node=")
+                .count(),
+            if leader { 2 } else { 0 },
+            "server {i}: {body}"
+        );
+    }
+}

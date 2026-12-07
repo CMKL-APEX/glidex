@@ -72,6 +72,8 @@ namespace Glidex {
   action "role.directory-auditor" in ["role.directory-admin"];
   action "role.owner" in ["role.system-admin", "role.tenant-admin"];
   action "role.auditor", "role.net-admin", "role.image-admin" in ["role.system-admin"];
+  // A scraper's role: /metrics and nothing else (spec/37-metrics.md D4).
+  action "role.monitoring";
   action "role.editor"   in ["role.owner"];
   action "role.operator" in ["role.editor"];
   action "role.viewer"   in ["role.operator", "role.auditor", "role.tenant-auditor"];
@@ -86,6 +88,7 @@ namespace Glidex {
          "network.use" in ["role.editor"];
   action "project.members", "network.manage", "network.share" in ["role.owner"];
   action "host.read" in ["role.auditor", "role.net-admin"];
+  action "host.metrics" in ["role.auditor", "role.monitoring"];
   // Cluster membership and recovery (spec/14-clustering.md §12.2). Tokens, joins
   // and snapshots are secrets or irreversible, so they need a recent login.
   action "host.cluster" in ["role.system-admin"];
@@ -331,6 +334,9 @@ namespace Glidex {
   // readSystemStatus: GET /system/reconcile (spec/12-reconciliation.md §12.5)
   // and GET /system/operations (spec/34-operations.md D13).
   action readOvsStatus, listBridges, listUplinks, listPciDevices, listPciPools, readHostTopology, readSystemStatus in ["host.read", "host-scoped"]
+    appliesTo { principal: [User, Token], resource: [Host], context: Ctx };
+  // readMetrics: GET /metrics (spec/37-metrics.md).
+  action readMetrics in ["host.metrics", "host-scoped"]
     appliesTo { principal: [User, Token], resource: [Host], context: Ctx };
   action createNetwork, createBridge, ensureUplink in ["host.network", "host-scoped"]
     appliesTo { principal: [User, Token], resource: [Host], context: Ctx };
