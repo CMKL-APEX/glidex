@@ -2,7 +2,7 @@
 
 Status: **design settled** (D1–D4 chosen by the owner on 2026-12-07;
 D5–D14, which follow from them and the code, accepted by the owner the
-same day with this spec). MX1–MX3 built (§12); MX4's host check passed on the test cluster (§8.1), but for a real Prometheus. Answers
+same day with this spec). MX1–MX3 built (§12); MX4's host check passed on the test cluster (§8.1), with a real Prometheus. Answers
 [34-operations.md](34-operations.md) O6 and the Prometheus item of
 [13-metering.md](13-metering.md) §16. Extends
 [11-security.md](11-security.md) (a new action and role),
@@ -270,7 +270,7 @@ project were deleted afterwards. The full log is in glidex-apex.
 | H6 | Two scrapes of one server 1 s apart, and one 6 s later (D10) | **Pass:** the first two bodies identical, the third new. |
 | H7 | The monitoring token on other routes | **Pass:** `403` on `/system/reconcile`, `/system/operations`, `/nodes`, `/cluster/status`, `/audit`, `/usage`; `/vms` and `/disks` answer `200` with empty lists (list routes filter by permission). |
 | H8 | The binding removed, then the token revoked | **Pass** for the binding: `403` on all three servers. The scrape after the revoke was **not run** (the check's script removed its header file with the token); a revoked token's `401` is `security_tests::tokens_are_capped_by_their_links_and_owner`. |
-| H9 | A real Prometheus scraping the cluster | **Not run yet:** the monitoring VM's job is next (the site's own setup). |
+| H9 | A real Prometheus scraping the cluster | **Pass** (2026-12-07 23:11 +07): Prometheus 2.45.3 on a VM of the cluster scrapes the three servers every 30 s, all `up`, as a service account of the operator tenant with `monitoring` (its token written straight to a 0400 file, never shown), TLS without verification (the site's choice over pinning each server's certificate). 42 series names; only the leader has `glidex_raft_leader 1` (243 lines there, 17 on each follower); the starter alerts and `up == 0` loaded, none firing. A target label named `node` clashes with the series' own `node` (Prometheus renames ours `exported_node`): the site named it `server`. |
 
 ## 9. Open questions
 
@@ -301,7 +301,7 @@ None blocking. Answered: O6 of 34-operations.md by D1–D4.
 | MX1 | The route, auth (`readMetrics`, `host.metrics`, `role.monitoring`), the 5 s cache, `prometheus-client`; §3.1 and §3.2 (Raft, queue, build, membership, replication); 11-security.md and 18-grpc.md changes | done |
 | MX2 | §3.3–§3.6: operations, nodes, datastores, VMs (leader only, D3) | done |
 | MX3 | §3.7: the leader's OVN probe on a timer and its series | done |
-| MX4 | Docs (`operator-guide`: setting up a scraper, the series, example alerts and a dashboard's queries); the host check (§8) | host check H1–H8 passed (2026-12-07; H8's revoke not run); H9, a real Prometheus, not run yet |
+| MX4 | Docs (`operator-guide`: setting up a scraper, the series, example alerts and a dashboard's queries); the host check (§8) | done: host check H1–H9 passed (2026-12-07; H8's scrape after the revoke not run) |
 
 ## 12. Status
 
@@ -309,4 +309,4 @@ None blocking. Answered: O6 of 34-operations.md by D1–D4.
 |---|---|
 | Spec \| Code | MX3: every server's loop (`controller` `server_role_tasks`) runs `metrics::probe_ovn` every 30 s; on the leader with OVN on it stores `ovn_overview`'s and `ovn_tunnels`' answers on `VmManager.ovn_probe`, elsewhere it clears them; `metrics::ovn` turns the last answers into §3.7's series. MX2: §3.3–§3.6 in `metrics.rs` (`cluster_wide`), on the leader or a standalone host; a standalone host's own id (`local`) names it where there is no node record; the help text left to the encoder's full stop. MX1: `GET /metrics` (`api/metrics.rs`), `readMetrics` in `host.metrics` held by `role.monitoring` and `role.auditor`, host-local without the barrier (`gate::is_host_local`), the 5 s cache on `VmManager` and the render (`metrics.rs`); §3.1 and §3.2. Operator docs: `operator-guide/metrics.md`. |
 | Tests | `metrics::tests` (one-hot families, empty families left out, the `# EOF` end; §3.7 from a fixed probe: members, reachable, leader per database, a node that didn't answer, a tunnel present and one missing, a tunnel to no node left out, no address in the body; only `glidex_ovn_enabled` when OVN is off or not probed yet); `tenancy_tests::metrics_are_read_with_the_monitoring_role_and_it_reads_nothing_else` (`401` without a token, `403` before the link, `200` and the OpenMetrics body after `POST /system/bindings` of `role.monitoring` to a service account of the operator tenant; that token refused on `/system/*`, `/audit`, `/usage`, `/nodes`, `/cluster/status`; a system admin reads it); `cluster_tests::every_server_exports_its_raft_view_and_the_leader_the_membership` (three servers: each its own state, only the leader the voters and two followers' lag; with a VM placed, only the leader its nodes' readiness, the VM counted by phase and node, and no server the VM's name); `operation_tests::system_operations_counts_by_kind_and_lists_the_ones_that_need_a_look` (§3.3's counts with no operation id); `datastore_tests::local_is_built_in_and_disks_go_to_the_default` (§3.5 for `local`). |
-| Not yet | MX4's H9, a real Prometheus (§8.1); H8's scrape with a revoked token. MX3's probe ran against a real OVN in H3–H5. Not checked in a test: the answer without a quorum (D8 rests on `is_host_local`, which skips the barrier); the cache's reuse; `glidex_raft_stalled 1`. |
+| Not yet | H8's scrape with a revoked token (§8.1). MX3's probe ran against a real OVN in H3–H5. Not checked in a test: the answer without a quorum (D8 rests on `is_host_local`, which skips the barrier); the cache's reuse; `glidex_raft_stalled 1`. |

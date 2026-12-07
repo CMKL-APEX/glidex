@@ -58,6 +58,10 @@ the `monitoring` role. That role reads `/metrics` and nothing else.
          - targets: ["node-a.example.com:8841", "node-b.example.com:8841", "node-c.example.com:8841"]
    ```
 
+   Don't add a target label named `node`: glidex's series have their own
+   `node` label, and Prometheus would rename it `exported_node`. Use
+   another name, such as `server`.
+
    `ca_file` is the CA of the API's certificate ([TLS](tls.md)). By
    default each server has its own self-signed certificate, so one
    `ca_file` can't cover them all: either install certificates from
@@ -120,6 +124,10 @@ The leader only:
 | `glidex_ovn_db_has_leader{db}` | 1 if a database server says it leads |
 | `glidex_ovn_node_probe_failed{node}` | 1 if the node's netd didn't answer the check |
 | `glidex_ovn_tunnel_state{node,peer,state}` | 1 for each node's tunnel to each other node: `present`, `bfd_down`, `error`, or `missing` (none at all) |
+
+A family with nothing to count isn't written: no `glidex_operations_*`
+series while no operation has run in the last hour. In a dashboard, add
+`or vector(0)` to show 0 instead of no data.
 
 A standalone host has no Raft series and no node series; its datastores
 show `node="local"`. A shared datastore reports the same space from each
