@@ -19,6 +19,7 @@ pub mod gate;
 mod invitations;
 pub mod issuer;
 pub mod metad;
+mod metrics;
 mod net;
 pub(crate) mod nodes;
 pub mod op;
@@ -651,6 +652,8 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
         "readSystemStatus",
         get(operations::system),
     )
+    // Prometheus' scrape (spec/37-metrics.md): this server's own, never sent on.
+    .add("GET", "/metrics", "readMetrics", get(metrics::metrics))
     // ---- cluster (spec/14-clustering.md §5)
     .add("POST", "/cluster/init", "initCluster", post(cluster::init))
     .add("POST", "/cluster/join", "joinCluster", post(cluster::join))

@@ -31,6 +31,7 @@
 - [PCI passthrough](operator-guide/pci-passthrough.md)
 - [Host resources](operator-guide/host-resources.md)
 - [Clusters](operator-guide/clusters.md)
+- [Metrics](operator-guide/metrics.md)
 - [Maintenance](operator-guide/maintenance.md)
 - [Troubleshooting](operator-guide/troubleshooting.md)
 

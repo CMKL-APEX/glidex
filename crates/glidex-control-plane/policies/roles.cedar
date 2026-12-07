@@ -18,6 +18,9 @@ permit (principal in ?principal, action in Glidex::Action::"role.owner", resourc
 @id("role.auditor")
 permit (principal in ?principal, action in Glidex::Action::"role.auditor", resource in ?resource);
 
+@id("role.monitoring")
+permit (principal in ?principal, action in Glidex::Action::"role.monitoring", resource in ?resource);
+
 @id("role.image-admin")
 permit (principal in ?principal, action in Glidex::Action::"role.image-admin", resource in ?resource);
 

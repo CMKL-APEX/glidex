@@ -1284,12 +1284,18 @@ export const PROJECT_ROLES = ["role.viewer", "role.operator", "role.editor", "ro
 export const HOST_ROLES = [
   "role.auditor",
   "role.image-admin",
+  "role.monitoring",
   "role.net-admin",
   "role.system-admin",
   "grant.host-paths",
 ] as const;
 /** System roles that can be given on one node's host (spec/14-clustering.md §12.2). */
-export const PER_HOST_ROLES = ["role.auditor", "role.net-admin", "grant.host-paths"] as const;
+export const PER_HOST_ROLES = [
+  "role.auditor",
+  "role.monitoring",
+  "role.net-admin",
+  "grant.host-paths",
+] as const;
 
 export function roleLabel(role: string): string {
   return role.replace(/^(role|grant)\./, "");

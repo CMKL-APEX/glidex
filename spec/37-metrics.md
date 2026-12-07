@@ -2,7 +2,7 @@
 
 Status: **design settled** (D1–D4 chosen by the owner on 2026-12-07;
 D5–D14, which follow from them and the code, accepted by the owner the
-same day with this spec). Nothing is built (§11). Answers
+same day with this spec). MX1 built (§12). Answers
 [34-operations.md](34-operations.md) O6 and the Prometheus item of
 [13-metering.md](13-metering.md) §16. Extends
 [11-security.md](11-security.md) (a new action and role),
@@ -70,7 +70,7 @@ Non-goals:
 | D9 | **Probes on a timer.** The leader probes OVN (members and tunnels, §0 #6) every 30 s in the background and keeps the last result. A scrape reads the result and its age (`glidex_ovn_probe_age_seconds`); it never runs a probe. A probe already running isn't started again. |
 | D10 | **Cost bound.** A server keeps its last rendered body for 5 s. Several scrapers, or a fast one, get the same body. A scrape takes read locks only. |
 | D11 | **REST only.** `/metrics` is HTTP by definition (Prometheus' format); it is added to 18-grpc.md's HTTP-only list, with no RPC. |
-| D12 | **Format and library.** Prometheus text exposition format 0.0.4 (`text/plain; version=0.0.4`), which Prometheus 2.x and later read. Written with the `prometheus-client` crate's types and encoder rather than by hand, for escaping and `# HELP`/`# TYPE` lines. Added with `cargo audit`. |
+| D12 | **Format and library.** The OpenMetrics text format (`application/openmetrics-text; version=1.0.0`), which Prometheus 2.x and later read: it is what the `prometheus-client` crate's encoder writes, and the crate does the escaping and the `# HELP`/`# TYPE`/`# EOF` lines rather than code of ours. Added with `cargo audit`. |
 | D13 | **Names.** `glidex_` prefix; units in the name (`_seconds`, `_bytes`, `_mib`); one-hot gauges for enums (`glidex_node_phase{node, phase} 1`). A name, once released, isn't changed: a rename is a new series and the old one is kept for a release. |
 | D14 | **Off by default? No.** The route is always there; without a token linked to `readMetrics` it answers `401`/`403` like any other route. Nothing to turn on but the scraper's account. |
 
@@ -175,7 +175,7 @@ Only when OVN is enabled; from the last background probe (D9).
 - Host-local (`gate::is_host_local`) and without the barrier
   (`gate::needs_no_barrier`), D8. Not relayable: a scrape names the
   server it wants by its address.
-- Answers `200` with `Content-Type: text/plain; version=0.0.4; charset=utf-8`.
+- Answers `200` with `Content-Type: application/openmetrics-text; version=1.0.0; charset=utf-8`.
   `401` without a token, `403` without `readMetrics`, both audited as
   denials like any route.
 - `X-Glidex-Consistency` is ignored: the body is always the replica's own.
@@ -273,7 +273,7 @@ None blocking. Answered: O6 of 34-operations.md by D1–D4.
 | Milestone | Content | Status |
 |---|---|---|
 | MX0 | This spec | done |
-| MX1 | The route, auth (`readMetrics`, `host.metrics`, `role.monitoring`), the 5 s cache, `prometheus-client`; §3.1 and §3.2 (Raft, queue, build, membership, replication); 11-security.md and 18-grpc.md changes | not started |
+| MX1 | The route, auth (`readMetrics`, `host.metrics`, `role.monitoring`), the 5 s cache, `prometheus-client`; §3.1 and §3.2 (Raft, queue, build, membership, replication); 11-security.md and 18-grpc.md changes | done |
 | MX2 | §3.3–§3.6: operations, nodes, datastores, VMs (leader only, D3) | not started |
 | MX3 | §3.7: the leader's OVN probe on a timer and its series | not started |
 | MX4 | Docs (`operator-guide`: setting up a scraper, the series, example alerts and a dashboard's queries); the host check (§8) | not started |
@@ -282,6 +282,6 @@ None blocking. Answered: O6 of 34-operations.md by D1–D4.
 
 | | |
 |---|---|
-| Spec \| Code | Spec only. |
-| Tests | None yet. |
-| Not yet | MX1–MX4. |
+| Spec \| Code | MX1: `GET /metrics` (`api/metrics.rs`), `readMetrics` in `host.metrics` held by `role.monitoring` and `role.auditor`, host-local without the barrier (`gate::is_host_local`), the 5 s cache on `VmManager` and the render (`metrics.rs`); §3.1 and §3.2. Operator docs: `operator-guide/metrics.md`. |
+| Tests | `metrics::tests` (one-hot families, empty families left out, the `# EOF` end); `tenancy_tests::metrics_are_read_with_the_monitoring_role_and_it_reads_nothing_else` (`401` without a token, `403` before the link, `200` and the OpenMetrics body after `POST /system/bindings` of `role.monitoring` to a service account of the operator tenant; that token refused on `/system/*`, `/audit`, `/usage`, `/nodes`, `/cluster/status`; a system admin reads it); `cluster_tests::every_server_exports_its_raft_view_and_the_leader_the_membership` (three servers: each its own state, only the leader the voters and two followers' lag). |
+| Not yet | MX2–MX4. Not checked in a test: the answer without a quorum (D8 rests on `is_host_local`, which skips the barrier); the cache's reuse; `glidex_raft_stalled 1`. |
