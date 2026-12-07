@@ -3,10 +3,13 @@
 Each server serves `GET /metrics` on its API port (8841, HTTPS) in the
 OpenMetrics text format, which Prometheus reads. It shows the server's
 own Raft state and controllers' queue. On a cluster, the leader also
-shows the Raft membership and each follower's lag.
+shows the cluster as a whole: the Raft membership and each follower's
+lag, long operations, nodes, datastores and VM counts. A standalone host
+shows those itself.
 
-Series carry only names you chose for the cluster (node names). They
-never carry a VM's, project's, tenant's or user's name.
+Series carry only names you chose for the cluster: node and datastore
+names, and kinds and phases. They never carry a VM's, project's,
+tenant's or user's name or id.
 
 ## Setting up a scraper
 
@@ -89,8 +92,27 @@ The leader only:
 |---|---|
 | `glidex_raft_voters`, `glidex_raft_learners` | The Raft membership |
 | `glidex_raft_replication_lag_entries{node}` | Entries a follower has yet to take |
+| `glidex_operations_running{kind}` | Long operations running |
+| `glidex_operations_oldest_running_seconds{kind}` | Age of the oldest one running |
+| `glidex_operations_ended_last_hour{kind,result}` | Ended in the last hour: `done`, `failed`, `cancelled` (a window, not a counter) |
+| `glidex_operations_slow{kind,reason}` | Slow ones: `retrying` or `near_deadline` (`gxctl cluster status` lists them) |
+| `glidex_node_phase{node,phase}` | 1 for the node's phase: `active`, `draining`, `departing` |
+| `glidex_node_ready{node,status}` | 1 for the node's readiness: `true`, `false`, `unknown` |
+| `glidex_node_heartbeat_age_seconds{node}` | Since the leader last heard from the node |
+| `glidex_node_unschedulable{node}` | 1 if the node takes no new VMs |
+| `glidex_node_capacity_cpus`, `glidex_node_capacity_memory_mib` | The node's CPUs and memory |
+| `glidex_node_allocatable_cpus`, `glidex_node_allocatable_memory_mib` | What it offers to VMs |
+| `glidex_node_allocated_vcpus`, `glidex_node_allocated_memory_mib`, `glidex_node_vms` | What the VMs placed on it take, as the scheduler counts it |
+| `glidex_datastore_reachable{datastore,node,kind}` | 1 if the node reached the datastore at its last probe |
+| `glidex_datastore_total_bytes`, `glidex_datastore_free_bytes` | Its size and free space, as that node sees it |
+| `glidex_datastore_checked_age_seconds{datastore,node}` | Since that node's last probe |
+| `glidex_vms{phase,node}` | VMs by phase on each node (`node=""` for a VM not placed) |
+| `glidex_vms_pending`, `glidex_vms_unschedulable` | VMs waiting for a node, and those the scheduler can't place |
+| `glidex_migrations{phase}` | Migrations in progress: `preparing`, `copying`, `switching`, `cancelling` |
 
-A standalone host has no Raft series.
+A standalone host has no Raft series and no node series; its datastores
+show `node="local"`. A shared datastore reports the same space from each
+node: use `max by (datastore)`.
 
 Alerts to start with:
 
@@ -98,3 +120,10 @@ Alerts to start with:
 - `glidex_raft_stalled == 1`: Raft is stalled on that server.
 - `glidex_raft_replication_lag_entries > 1000` for five minutes: a
   follower is falling behind.
+- `glidex_node_ready{status="true"} == 0` for five minutes: a node isn't
+  ready.
+- `glidex_datastore_reachable == 0`: a node can't reach a datastore.
+- `glidex_operations_slow > 0` for 15 minutes: an operation needs a
+  look.
+- `glidex_datastore_free_bytes / glidex_datastore_total_bytes < 0.1`: a
+  datastore is nearly full.

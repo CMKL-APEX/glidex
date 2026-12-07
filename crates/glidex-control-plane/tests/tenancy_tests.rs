@@ -2846,6 +2846,9 @@ async fn metrics_are_read_with_the_monitoring_role_and_it_reads_nothing_else() {
     assert!(body.contains("glidex_build_info{version="), "{body}");
     assert!(body.contains("glidex_reconcile_queue_pending "), "{body}");
     assert!(body.ends_with("# EOF\n"), "{body}");
+    // A standalone host exports the cluster-wide series itself (D3).
+    assert!(body.contains("glidex_vms_pending 0"), "{body}");
+    assert!(!body.contains(".."), "help ends once: {body}");
     // The role reads /metrics and nothing else.
     for path in [
         "/system/reconcile",

@@ -2,7 +2,7 @@
 
 Status: **design settled** (D1–D4 chosen by the owner on 2026-12-07;
 D5–D14, which follow from them and the code, accepted by the owner the
-same day with this spec). MX1 built (§12). Answers
+same day with this spec). MX1 and MX2 built (§12). Answers
 [34-operations.md](34-operations.md) O6 and the Prometheus item of
 [13-metering.md](13-metering.md) §16. Extends
 [11-security.md](11-security.md) (a new action and role),
@@ -274,7 +274,7 @@ None blocking. Answered: O6 of 34-operations.md by D1–D4.
 |---|---|---|
 | MX0 | This spec | done |
 | MX1 | The route, auth (`readMetrics`, `host.metrics`, `role.monitoring`), the 5 s cache, `prometheus-client`; §3.1 and §3.2 (Raft, queue, build, membership, replication); 11-security.md and 18-grpc.md changes | done |
-| MX2 | §3.3–§3.6: operations, nodes, datastores, VMs (leader only, D3) | not started |
+| MX2 | §3.3–§3.6: operations, nodes, datastores, VMs (leader only, D3) | done |
 | MX3 | §3.7: the leader's OVN probe on a timer and its series | not started |
 | MX4 | Docs (`operator-guide`: setting up a scraper, the series, example alerts and a dashboard's queries); the host check (§8) | not started |
 
@@ -282,6 +282,6 @@ None blocking. Answered: O6 of 34-operations.md by D1–D4.
 
 | | |
 |---|---|
-| Spec \| Code | MX1: `GET /metrics` (`api/metrics.rs`), `readMetrics` in `host.metrics` held by `role.monitoring` and `role.auditor`, host-local without the barrier (`gate::is_host_local`), the 5 s cache on `VmManager` and the render (`metrics.rs`); §3.1 and §3.2. Operator docs: `operator-guide/metrics.md`. |
-| Tests | `metrics::tests` (one-hot families, empty families left out, the `# EOF` end); `tenancy_tests::metrics_are_read_with_the_monitoring_role_and_it_reads_nothing_else` (`401` without a token, `403` before the link, `200` and the OpenMetrics body after `POST /system/bindings` of `role.monitoring` to a service account of the operator tenant; that token refused on `/system/*`, `/audit`, `/usage`, `/nodes`, `/cluster/status`; a system admin reads it); `cluster_tests::every_server_exports_its_raft_view_and_the_leader_the_membership` (three servers: each its own state, only the leader the voters and two followers' lag). |
-| Not yet | MX2–MX4. Not checked in a test: the answer without a quorum (D8 rests on `is_host_local`, which skips the barrier); the cache's reuse; `glidex_raft_stalled 1`. |
+| Spec \| Code | MX2: §3.3–§3.6 in `metrics.rs` (`cluster_wide`), on the leader or a standalone host; a standalone host's own id (`local`) names it where there is no node record; the help text left to the encoder's full stop. MX1: `GET /metrics` (`api/metrics.rs`), `readMetrics` in `host.metrics` held by `role.monitoring` and `role.auditor`, host-local without the barrier (`gate::is_host_local`), the 5 s cache on `VmManager` and the render (`metrics.rs`); §3.1 and §3.2. Operator docs: `operator-guide/metrics.md`. |
+| Tests | `metrics::tests` (one-hot families, empty families left out, the `# EOF` end); `tenancy_tests::metrics_are_read_with_the_monitoring_role_and_it_reads_nothing_else` (`401` without a token, `403` before the link, `200` and the OpenMetrics body after `POST /system/bindings` of `role.monitoring` to a service account of the operator tenant; that token refused on `/system/*`, `/audit`, `/usage`, `/nodes`, `/cluster/status`; a system admin reads it); `cluster_tests::every_server_exports_its_raft_view_and_the_leader_the_membership` (three servers: each its own state, only the leader the voters and two followers' lag; with a VM placed, only the leader its nodes' readiness, the VM counted by phase and node, and no server the VM's name); `operation_tests::system_operations_counts_by_kind_and_lists_the_ones_that_need_a_look` (§3.3's counts with no operation id); `datastore_tests::local_is_built_in_and_disks_go_to_the_default` (§3.5 for `local`). |
+| Not yet | MX3, MX4. Not checked in a test: the answer without a quorum (D8 rests on `is_host_local`, which skips the barrier); the cache's reuse; `glidex_raft_stalled 1`. |

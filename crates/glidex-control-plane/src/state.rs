@@ -1176,7 +1176,7 @@ impl VmManager {
     }
 
     /// Every node that may take VMs, with what is placed on it.
-    fn node_loads(
+    pub(crate) fn node_loads(
         &self,
         vms: &HashMap<String, Vm>,
     ) -> Vec<(crate::node::Node, crate::scheduler::Load)> {
