@@ -87,7 +87,7 @@ any protocol for an outside implementation of a component.
 
 ## 2. Decisions
 
-Settled by the owner on 2026-12-07.
+E1–E11 settled by the owner on 2026-12-07; E12 proposed the same day.
 
 | # | Topic | Decision | Why |
 |---|---|---|---|
@@ -102,6 +102,7 @@ Settled by the owner on 2026-12-07.
 | E9 | Order of the others | A hypervisor provider comes after storage, building on the shim (the shim already parents the VMM and speaks a socket protocol). The network comes last: netd is root and owns the datapath, so a network provider needs its own design. Directory sync sources stay in-tree. | Risk grows from storage to the network. |
 | E10 | Watch resumes | `Watch` gets a `revision` on each event and a `since_revision` on the request; a reconnect within the server's history window gets only what changed, and one outside it gets a fresh snapshot, as today. | Controllers (apps, Cluster API, peer pods) reconnect constantly; a full snapshot each time doesn't scale. |
 | E11 | No webhooks in the core | The core makes no outbound calls to extensions: no notification webhooks, no admission webhooks, no conversion webhooks. Notifications are a client that watches. Admission is Cedar (site policies) and schema validation. | An outbound call from the core to tenant-written code is a request-forgery and availability risk inside the control plane. |
+| E12 | Image sources (*proposed 2026-12-07, not settled*) | A second provider kind, **`image_source`**, fetches images from systems glidex doesn't know (OCI registries, S3 buckets, OpenStack Glance, another glidex). It only resolves a reference and streams bytes (§5.3); glidex hashes, checks and converts them, and writes the image to its datastore, as for a URL download. Image records, Cedar and quotas stay in the core ([36-image-service.md](36-image-service.md)). | A bad source can hand over bad bytes and nothing more, and glidex's checks already assume untrusted bytes; new sources need no core code. |
 
 The decision not to have kinds defined at run time (CRDs) is
 [26-apps.md](26-apps.md) A12.
@@ -183,7 +184,36 @@ a provider that bridges this protocol to CSI plugins, outside the
 control plane, instead of code in `glidex-stord` (§9 question 3,
 settled).
 
-### 5.3 Security
+For images ([36-image-service.md](36-image-service.md)) the protocol has
+two more calls:
+
+- `ImportVolume` (controller side): a new volume filled from a byte
+  stream glidex sends, sparse-aware, ending with the stream's length and
+  sha256 for the provider to confirm. An image's copy on a block
+  datastore is made this way.
+- `StageFile` (node side): a volume's bytes written to a file in the
+  node's image cache that glidex names, for what a hypervisor needs as
+  a file (firmware, kernels, initramfs). glidex checks the file's sha256
+  against the image's before it uses it.
+
+### 5.3 Image sources (E12)
+
+- `Resolve(ref)` answers what the reference names: size, the digest the
+  source vouches for (if any), format (`qcow2`, `raw`, an OCI disk
+  artifact), architecture and a display name.
+- `Fetch(ref, offset)` streams the bytes from an offset, so a download
+  resumes.
+- A caller names the source and the reference when pulling
+  (`POST /images {"source": {"provider": "oci", "ref": "…"}}`), which
+  needs `useImageSource` on the provider's record.
+- glidex treats everything as untrusted: it computes the digest itself,
+  compares it with the one the source vouches for, and runs the same
+  checks and conversion as for any download (36-image-service.md §6).
+- Credentials for private registries belong to the provider's own
+  configuration in v1 (an operator's mirror); credentials per tenant are
+  36-image-service.md §12 question 3.
+
+### 5.4 Security
 
 - A provider sees only the calls for its own datastores; it can't call
   glidex.
@@ -234,7 +264,7 @@ they will need, in the terms above:
 - Clients are confined by Cedar and quotas to their projects; tokens are
   short-lived and obtained by workload identity or federation (E3).
 - Providers are named by operators per node, identified by uid, and
-  see only their own resources (E5, §5.3).
+  see only their own resources (E5, §5.4).
 - The core never calls out to an extension (E11).
 - An extension's every change is in the audit log under its own
   identity.
@@ -273,6 +303,7 @@ they will need, in the terms above:
 | **X1** provider framework and storage | `glidex.provider.storage.v1`, `Hello`, `provider` records and registration, the `external` storage driver, the conformance suite, an example provider (the `dir` driver run out of process) | | The suite passes against `dir`, `lvm`, `hyperstor` and the example; a VM boots from a disk on the example's datastore, and the disk is grown and deleted through it |
 | **X2** third-party controllers | §7, with 26-apps.md A4 | 26-apps.md A3 | Its own design |
 | **X3** hypervisor provider | E9 | X1 | Its own design |
+| **X4** image sources | E12, §5.3; an example source for OCI disk artifacts | X1, 36-image-service.md IM1 | A VM boots from an image pulled through the example source; a source answering a wrong digest, a backing file or an oversized image is refused |
 
 ## 11. Status
 
@@ -280,13 +311,14 @@ they will need, in the terms above:
 |---|---|
 | **Spec \| Code** | Nothing built. |
 | **Tests** | None. |
-| **Not yet** | Everything. Open: §9 questions 4 and 5. |
+| **Not yet** | Everything. Open: §9 questions 4 and 5; E12 not settled. |
 
 ## 12. Changes to other specs (on acceptance)
 
 - **18-grpc.md:** `revision` and `since_revision` on `Watch`; the
   `glidex.provider.*` packages.
-- **24-storage.md:** driver `external`. §12.2's note that the CSI
+- **24-storage.md:** driver `external`; `ImportVolume` and `StageFile`
+  for images. §12.2's note that the CSI
   adapter is a provider is in this PR.
 - **11-security.md:** provider registration (`registerProvider`, for
   operators); `SO_PEERCRED` on provider sockets.
