@@ -1975,8 +1975,9 @@ spec change:
 ## 16. Open questions and future work
 
 - **Prometheus `/metrics`.** Expose cumulative counters (not the
-  ledger) for sites that already run Prometheus. It would need its own
-  auth story, because it is a scrape endpoint.
+  ledger) for sites that already run Prometheus. The endpoint and its
+  auth are [37-metrics.md](37-metrics.md); metering's counters, per node
+  only, are on its §10 list.
 - **GPU / VFIO devices.** Pool devices are metered as
   `device.alloc.<pool>` (22-host-topology.md §9.4). Devices named by
   address (`vfio_devices`) are not yet; utilization would need vendor

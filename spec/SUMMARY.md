@@ -17,6 +17,7 @@
 - [Direct kernel boot](23-kernel-boot.md)
 - [Images and disks](10-images.md)
 - [Image service](36-image-service.md)
+- [Metrics](37-metrics.md)
 - [Datastores](24-storage.md)
 - [Credentials](08-credentials.md)
 - [Console](02-console.md)
