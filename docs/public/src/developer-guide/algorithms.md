@@ -642,9 +642,17 @@ retry up to 4 attempts, backing off 2, 4, 8 s
     resume with a Range request only if the server gave an ETag or Last-Modified;
     the part already on disk is rehashed first
 compare digest with the expected one; mismatch -> Failed
-qemu-img info: refuse a backing file, refuse over the size limit
-qcow2: re-probe with the format forced; raw: convert to qcow2 and rehash
-fsync, chmod 0444, rename into place
+move the part into check/<id>/ as `in`, with an empty `out.qcow2`
+run glidex-image-check@<id> (as glidex-check, no network, only that
+    directory writable; in-process without systemd), which:
+    qemu-img info: refuse a backing file, an external data file,
+        encryption, a format other than qcow2 or raw, or over the size limit
+    qcow2: re-probe with the format forced, then qemu-img check;
+    raw: convert into out.qcow2
+    write result.json
+read result.json (64 KiB at most); a refusal -> Failed
+the converted output is rehashed
+fsync, chmod 0444, rename into place; remove check/<id>/
 ```
 
 The rename is the commit. A file under its final name is complete and

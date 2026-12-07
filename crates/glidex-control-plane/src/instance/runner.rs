@@ -91,6 +91,16 @@ impl From<zbus::Error> for RunnerError {
 /// alone is not enough: every service has it, so a control plane started
 /// from another one (a CI runner, a transient unit, a tool's session)
 /// would get the systemd runner, and its tests' VMs under `/tmp` refused.
+/// Whether `kind` runs units under systemd: `auto` is systemd when this
+/// process is the control-plane service (spec/12-reconciliation.md §8.8).
+pub fn uses_systemd(kind: VmRunnerKind) -> bool {
+    match kind {
+        VmRunnerKind::Systemd => true,
+        VmRunnerKind::Detached => false,
+        VmRunnerKind::Auto => runs_as_control_plane_service(),
+    }
+}
+
 pub fn runs_as_control_plane_service() -> bool {
     std::env::var_os("INVOCATION_ID").is_some()
         && std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|c| in_control_plane_unit(&c))
@@ -117,12 +127,7 @@ impl Runner {
     /// `auto` is systemd when this process is the control-plane service
     /// (spec/12-reconciliation.md §8.8).
     pub fn new(kind: VmRunnerKind) -> Self {
-        let systemd = match kind {
-            VmRunnerKind::Systemd => true,
-            VmRunnerKind::Detached => false,
-            VmRunnerKind::Auto => runs_as_control_plane_service(),
-        };
-        if systemd {
+        if uses_systemd(kind) {
             Runner::Systemd(SystemdRunner {
                 conn: Mutex::new(None),
             })
@@ -406,6 +411,57 @@ impl SystemdRunner {
                     .map(String::from)
             })
             .collect())
+    }
+}
+
+/// Runs the oneshot unit `unit` to its end, over a connection of its own:
+/// `Ok` once it has exited 0, an error with the job's result otherwise.
+/// Past `limit` the unit is stopped. Used for `glidex-image-check@`
+/// (spec/36-image-service.md I5), which the polkit rule lets the control
+/// plane start, stop and kill.
+pub async fn run_oneshot(unit: &str, limit: Duration) -> Result<(), RunnerError> {
+    let c = if std::env::var("GLIDEX_SYSTEMD_BUS").as_deref() == Ok("session") {
+        zbus::Connection::session().await
+    } else {
+        zbus::Connection::system().await
+    }
+    .map_err(|e| RunnerError::Unreachable(e.to_string()))?;
+    let mgr = manager(&c).await?;
+    let _: () = mgr
+        .call("Subscribe", &())
+        .await
+        .map_err(RunnerError::from)?;
+    // Subscribe to job results before starting, so none is missed.
+    let mut removed = mgr
+        .receive_signal("JobRemoved")
+        .await
+        .map_err(RunnerError::from)?;
+    // A oneshot's start job ends when its ExecStart has exited.
+    let job: zbus::OwnedObjectPath = mgr
+        .call("StartUnit", &(unit, "replace"))
+        .await
+        .map_err(RunnerError::from)?;
+    let wait = async {
+        while let Some(msg) = removed.next().await {
+            if let Ok((_id, path, _unit, result)) =
+                msg.body()
+                    .deserialize::<(u32, zbus::OwnedObjectPath, String, String)>()
+                && path == job
+            {
+                return Some(result);
+            }
+        }
+        None
+    };
+    match tokio::time::timeout(limit, wait).await {
+        Ok(Some(r)) if r == "done" => Ok(()),
+        Ok(Some(r)) => Err(RunnerError::Failed(format!("{} ended with '{}'", unit, r))),
+        Ok(None) => Err(RunnerError::Unreachable("the bus connection closed".into())),
+        Err(_) => {
+            let _: Result<zbus::OwnedObjectPath, _> =
+                mgr.call("StopUnit", &(unit, "replace")).await;
+            Err(RunnerError::Failed(format!("{} timed out", unit)))
+        }
     }
 }
 

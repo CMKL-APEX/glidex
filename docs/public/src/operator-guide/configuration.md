@@ -329,6 +329,7 @@ control plane makes these outbound HTTPS connections:
 | `GLIDEX_IMAGE_DIR` | `<data dir>/images` | Where downloaded images are kept. |
 | `GLIDEX_DISK_DIR` | `<data dir>/disks` | Where disks are kept. |
 | `GLIDEX_MAX_IMAGE_SIZE` | `64G` | Largest image download, with a `K`, `M`, `G` or `T` suffix (binary units). |
+| `GLIDEX_IMAGE_CHECK` | `unit` when the control plane runs as its service | `unit` checks downloaded images in the confined `glidex-image-check@` unit; `in-process` checks them in the control plane's own process, as dev runs and tests do. Leave it unset on an installed host. |
 | `GLIDEX_DEFAULT_ROOT_GIB` | `10` | Root disk size, in GiB, when a request gives none. |
 | `GLIDEX_MAX_DOWNLOADS` | `2` | Image downloads at the same time. |
 | `GLIDEX_ALLOW_PRIVATE_IMAGE_URLS` | unset | `1` allows image downloads from private and local addresses. |
