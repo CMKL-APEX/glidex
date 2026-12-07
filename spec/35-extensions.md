@@ -102,7 +102,7 @@ E1–E11 settled by the owner on 2026-12-07; E12 proposed the same day.
 | E9 | Order of the others | A hypervisor provider comes after storage, building on the shim (the shim already parents the VMM and speaks a socket protocol). The network comes last: netd is root and owns the datapath, so a network provider needs its own design. Directory sync sources stay in-tree. | Risk grows from storage to the network. |
 | E10 | Watch resumes | `Watch` gets a `revision` on each event and a `since_revision` on the request; a reconnect within the server's history window gets only what changed, and one outside it gets a fresh snapshot, as today. | Controllers (apps, Cluster API, peer pods) reconnect constantly; a full snapshot each time doesn't scale. |
 | E11 | No webhooks in the core | The core makes no outbound calls to extensions: no notification webhooks, no admission webhooks, no conversion webhooks. Notifications are a client that watches. Admission is Cedar (site policies) and schema validation. | An outbound call from the core to tenant-written code is a request-forgery and availability risk inside the control plane. |
-| E12 | Image sources (*proposed 2026-12-07, not settled*) | A second provider kind, **`image_source`**, fetches images from systems glidex doesn't know (OCI registries, S3 buckets, OpenStack Glance, another glidex). It only resolves a reference and streams bytes (§5.3); glidex hashes, checks and converts them, and writes the image to its datastore, as for a URL download. Image records, Cedar and quotas stay in the core (spec 36, the image service). | A bad source can hand over bad bytes and nothing more, and glidex's checks already assume untrusted bytes; new sources need no core code. |
+| E12 | Image sources (*proposed 2026-12-07, not settled*) | A second provider kind, **`image_source`**, fetches images from systems glidex doesn't know (OCI registries, S3 buckets, OpenStack Glance, another glidex). It only resolves a reference and streams bytes (§5.3); glidex hashes, checks and converts them, and writes the image to its datastore, as for a URL download. Image records, Cedar and quotas stay in the core ([36-image-service.md](36-image-service.md)). | A bad source can hand over bad bytes and nothing more, and glidex's checks already assume untrusted bytes; new sources need no core code. |
 
 The decision not to have kinds defined at run time (CRDs) is
 [26-apps.md](26-apps.md) A12.
@@ -184,7 +184,7 @@ a provider that bridges this protocol to CSI plugins, outside the
 control plane, instead of code in `glidex-stord` (§9 question 3,
 settled).
 
-For images (spec 36, the image service) the protocol has
+For images ([36-image-service.md](36-image-service.md)) the protocol has
 two more calls:
 
 - `ImportVolume` (controller side): a new volume filled from a byte
@@ -208,7 +208,7 @@ two more calls:
   needs `useImageSource` on the provider's record.
 - glidex treats everything as untrusted: it computes the digest itself,
   compares it with the one the source vouches for, and runs the same
-  checks and conversion as for any download (36-image-service.md §6).
+  checks and conversion as for any download ([36-image-service.md](36-image-service.md) §6).
 - Credentials for private registries belong to the provider's own
   configuration in v1 (an operator's mirror); credentials per tenant are
   36-image-service.md §12 question 3.
