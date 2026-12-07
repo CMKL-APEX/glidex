@@ -206,6 +206,14 @@ async fn local_is_built_in_and_disks_go_to_the_default() {
     let row = &local["node_status"][0];
     assert_eq!(row["reachable"], true, "{local}");
     assert!(num(&row["total_bytes"]) > 0, "{local}");
+    // And in /metrics (spec/37-metrics.md §3.5), by the datastore's name.
+    let body = glidex_control_plane::metrics::render(&h.app.manager).await;
+    assert!(
+        body.contains(
+            "glidex_datastore_reachable{datastore=\"local\",node=\"local\",kind=\"dir\"} 1"
+        ),
+        "{body}"
+    );
     for (m, body) in [
         ("PATCH", Some(json!({"overcommit": false}))),
         ("DELETE", None),

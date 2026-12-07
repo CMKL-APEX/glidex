@@ -513,6 +513,24 @@ async fn system_operations_counts_by_kind_and_lists_the_ones_that_need_a_look() 
     );
     assert!(s["age_secs"].is_u64(), "{s}");
     assert!(!v.to_string().contains(&fresh), "{v}");
+    // The same counts in /metrics (spec/37-metrics.md §3.3), with no id.
+    let body = glidex_control_plane::metrics::render(&h.app.manager).await;
+    for line in [
+        "glidex_operations_running{kind=\"sleep\"} 2",
+        "glidex_operations_ended_last_hour{kind=\"sleep\",result=\"done\"} 1",
+        "glidex_operations_ended_last_hour{kind=\"sleep\",result=\"failed\"} 0",
+        "glidex_operations_slow{kind=\"sleep\",reason=\"retrying\"} 1",
+    ] {
+        assert!(body.contains(line), "{line}: {body}");
+    }
+    assert!(
+        body.contains("glidex_operations_oldest_running_seconds{kind=\"sleep\"}"),
+        "{body}"
+    );
+    assert!(
+        !body.contains(&retrying) && !body.contains(&fresh),
+        "{body}"
+    );
     // Still refused with operations to show.
     let (st, _) = h.rest("GET", "/system/operations", &bt).await;
     assert_eq!(st, StatusCode::FORBIDDEN);

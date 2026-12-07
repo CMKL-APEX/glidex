@@ -33,6 +33,8 @@ pub async fn body(m: &VmManager) -> Arc<String> {
 }
 
 type Labels = Vec<(String, String)>;
+/// A family's series: labels and value.
+type Rows = Vec<(Labels, i64)>;
 
 /// The series being written, all under `glidex_`.
 struct Out {
@@ -49,7 +51,7 @@ impl Out {
     fn gauge(&mut self, name: &str, help: &str, value: i64) {
         let g: Gauge = Gauge::default();
         g.set(value);
-        self.reg.register(name, help, g);
+        self.reg.register(name, help.trim_end_matches('.'), g);
     }
 
     /// One series per label set; nothing is written for an empty `rows`.
@@ -61,7 +63,8 @@ impl Out {
         for (labels, v) in rows {
             f.get_or_create(&labels).set(v);
         }
-        self.reg.register(name, help, f);
+        // The encoder ends each help with a full stop of its own.
+        self.reg.register(name, help.trim_end_matches('.'), f);
     }
 
     fn finish(self) -> String {
@@ -99,12 +102,348 @@ pub async fn render(m: &VmManager) -> String {
         vec![(label("version", env!("CARGO_PKG_VERSION")), 1)],
     );
     own_state(m, &mut o).await;
-    if let Some(c) = m.cluster()
+    let cluster = m.cluster();
+    if let Some(c) = &cluster
         && let Some(node) = c.node.as_ref()
     {
-        raft(&c, node, &mut o);
+        raft(c, node, &mut o);
+    }
+    // The cluster-wide series: the leader's, or a standalone host's own (D3).
+    if cluster.as_ref().is_none_or(|c| c.is_leader()) {
+        cluster_wide(m, cluster.as_deref(), &mut o).await;
     }
     o.finish()
+}
+
+/// An enum's name as a label value: its variant, lowercased.
+fn lower(v: impl std::fmt::Debug) -> String {
+    format!("{v:?}").to_lowercase()
+}
+
+const VM_PHASES: [&str; 8] = [
+    "stopped",
+    "provisioning",
+    "starting",
+    "running",
+    "paused",
+    "stopping",
+    "failed",
+    "unknown",
+];
+/// The phases of a migration in progress (`Migration::in_progress`).
+const MIGRATION_PHASES: [&str; 4] = ["preparing", "copying", "switching", "cancelling"];
+const NODE_PHASES: [&str; 3] = ["active", "draining", "departing"];
+const READY: [&str; 3] = ["true", "false", "unknown"];
+
+/// §3.3–§3.6: operations, nodes, datastores and VMs.
+async fn cluster_wide(m: &VmManager, cluster: Option<&crate::cluster::Cluster>, o: &mut Out) {
+    operations(m, o);
+    let nodes: Vec<_> = m
+        .nodes()
+        .list()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| !n.status.phase.is_tombstone())
+        .collect();
+    // A standalone host has no node records: its id (`local`) names it.
+    let name_of = |id: &str| {
+        Some(
+            nodes
+                .iter()
+                .find(|n| n.meta.id == id)
+                .map_or_else(|| id.to_string(), |n| n.spec.name.clone()),
+        )
+    };
+    let vms = m.list_vms().await;
+    nodes_series(m, cluster, &nodes, o).await;
+    datastores(m, &name_of, o);
+    vm_series(&vms, &name_of, o);
+}
+
+fn operations(m: &VmManager, o: &mut Out) {
+    let Ok(s) = crate::service::operation::summary(m) else {
+        return;
+    };
+    let mut running = Vec::new();
+    let mut oldest = Vec::new();
+    let mut ended = Vec::new();
+    for (kind, k) in &s.kinds {
+        running.push((label("kind", kind.clone()), n(k.running)));
+        if let Some(secs) = k.oldest_running_secs {
+            oldest.push((label("kind", kind.clone()), n(secs)));
+        }
+        for (result, count) in [
+            ("done", k.ended_last_hour.done),
+            ("failed", k.ended_last_hour.failed),
+            ("cancelled", k.ended_last_hour.cancelled),
+        ] {
+            ended.push((
+                vec![
+                    ("kind".to_string(), kind.clone()),
+                    ("result".to_string(), result.to_string()),
+                ],
+                n(count),
+            ));
+        }
+    }
+    let mut slow: std::collections::BTreeMap<(String, String), i64> = Default::default();
+    for x in &s.slow {
+        *slow
+            .entry((x.kind.clone(), x.reason.as_str().to_string()))
+            .or_default() += 1;
+    }
+    o.family(
+        "operations_running",
+        "Long operations running, by kind.",
+        running,
+    );
+    o.family(
+        "operations_oldest_running_seconds",
+        "Age of the oldest running operation, by kind.",
+        oldest,
+    );
+    o.family(
+        "operations_ended_last_hour",
+        "Operations that ended in the last hour, by kind and result (a window, not a counter).",
+        ended,
+    );
+    o.family(
+        "operations_slow",
+        "Slow operations, by kind and reason.",
+        slow.into_iter()
+            .map(|((kind, reason), c)| {
+                (
+                    vec![("kind".to_string(), kind), ("reason".to_string(), reason)],
+                    c,
+                )
+            })
+            .collect(),
+    );
+}
+
+async fn nodes_series(
+    m: &VmManager,
+    cluster: Option<&crate::cluster::Cluster>,
+    nodes: &[crate::node::Node],
+    o: &mut Out,
+) {
+    let loads: std::collections::HashMap<String, crate::scheduler::Load> = {
+        let vms = m.vms.read().await;
+        m.node_loads(&vms)
+            .into_iter()
+            .map(|(n, l)| (n.meta.id, l))
+            .collect()
+    };
+    let mut phase = Vec::new();
+    let mut ready = Vec::new();
+    let mut heartbeat = Vec::new();
+    let mut each: [(&str, &str, Rows); 8] = [
+        (
+            "node_unschedulable",
+            "1 if the node takes no new VMs.",
+            Vec::new(),
+        ),
+        ("node_capacity_cpus", "The node's CPUs.", Vec::new()),
+        ("node_capacity_memory_mib", "The node's memory.", Vec::new()),
+        (
+            "node_allocatable_cpus",
+            "CPUs the node offers to VMs.",
+            Vec::new(),
+        ),
+        (
+            "node_allocatable_memory_mib",
+            "Memory the node offers to VMs.",
+            Vec::new(),
+        ),
+        (
+            "node_allocated_vcpus",
+            "vCPUs of the VMs placed on the node.",
+            Vec::new(),
+        ),
+        (
+            "node_allocated_memory_mib",
+            "Memory of the VMs placed on the node.",
+            Vec::new(),
+        ),
+        ("node_vms", "VMs placed on the node.", Vec::new()),
+    ];
+    for node in nodes {
+        let name = node.spec.name.clone();
+        let l = |extra: (&str, &str)| {
+            vec![
+                ("node".to_string(), name.clone()),
+                (extra.0.to_string(), extra.1.to_string()),
+            ]
+        };
+        let p = lower(node.status.phase);
+        phase.extend(
+            NODE_PHASES
+                .iter()
+                .map(|v| (l(("phase", v)), i64::from(*v == p))),
+        );
+        let r = lower(node.status.ready);
+        ready.extend(READY.iter().map(|v| (l(("status", v)), i64::from(*v == r))));
+        if let Some(c) = cluster {
+            heartbeat.push((
+                label("node", name.clone()),
+                n(c.liveness.silent_for(&node.meta.id).as_secs()),
+            ));
+        }
+        let load = loads.get(&node.meta.id).cloned().unwrap_or_default();
+        let values = [
+            i64::from(node.spec.unschedulable),
+            n(node.status.capacity.cpus),
+            n(node.status.capacity.memory_mib),
+            n(node.status.allocatable.cpus),
+            n(node.status.allocatable.memory_mib),
+            n(load.vcpus),
+            n(load.mem_mib),
+            n(load.vms),
+        ];
+        for (series, v) in each.iter_mut().zip(values) {
+            series.2.push((label("node", name.clone()), v));
+        }
+    }
+    o.family("node_phase", "The node's phase (one-hot).", phase);
+    o.family("node_ready", "The node's readiness (one-hot).", ready);
+    o.family(
+        "node_heartbeat_age_seconds",
+        "Since the leader last heard from the node.",
+        heartbeat,
+    );
+    for (name, help, rows) in each {
+        o.family(name, help, rows);
+    }
+}
+
+fn datastores(m: &VmManager, name_of: &impl Fn(&str) -> Option<String>, o: &mut Out) {
+    let db = m.database();
+    let Ok(list) = crate::datastore::record::list(&db) else {
+        return;
+    };
+    let now = crate::tenancy::now();
+    let (mut reachable, mut total, mut free, mut checked) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for d in list {
+        let kind = serde_json::to_value(&d.driver)
+            .ok()
+            .and_then(|v| v["kind"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        for (node_id, row) in crate::datastore::record::rows(&db, &d.id).unwrap_or_default() {
+            let Some(node) = name_of(&node_id) else {
+                continue;
+            };
+            let full = vec![
+                ("datastore".to_string(), d.name.clone()),
+                ("node".to_string(), node.clone()),
+                ("kind".to_string(), kind.clone()),
+            ];
+            reachable.push((full.clone(), i64::from(row.reachable)));
+            total.push((full.clone(), n(row.total_bytes)));
+            free.push((full, n(row.free_bytes)));
+            checked.push((
+                vec![
+                    ("datastore".to_string(), d.name.clone()),
+                    ("node".to_string(), node),
+                ],
+                n(now.saturating_sub(row.checked_at)),
+            ));
+        }
+    }
+    o.family(
+        "datastore_reachable",
+        "1 if the node reached the datastore at its last probe.",
+        reachable,
+    );
+    o.family(
+        "datastore_total_bytes",
+        "The datastore's size, as the node sees it.",
+        total,
+    );
+    o.family(
+        "datastore_free_bytes",
+        "The datastore's free space, as the node sees it.",
+        free,
+    );
+    o.family(
+        "datastore_checked_age_seconds",
+        "Since the node last probed the datastore.",
+        checked,
+    );
+}
+
+fn vm_series(vms: &[crate::models::Vm], name_of: &impl Fn(&str) -> Option<String>, o: &mut Out) {
+    use std::collections::BTreeMap;
+    // Every phase on every node that has a VM, so a phase that empties
+    // reads 0 rather than disappearing.
+    let mut by: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
+    let (mut pending, mut unschedulable) = (0i64, 0i64);
+    let mut migrations: BTreeMap<String, i64> = MIGRATION_PHASES
+        .iter()
+        .map(|p| (p.to_string(), 0))
+        .collect();
+    for v in vms {
+        let node = v
+            .status
+            .placement
+            .as_ref()
+            .and_then(|p| name_of(&p.node))
+            .unwrap_or_default();
+        *by.entry(node)
+            .or_default()
+            .entry(lower(v.status.phase))
+            .or_default() += 1;
+        if v.status.placement.is_none() && v.deletion_requested_at.is_none() {
+            pending += 1;
+        }
+        if v.status.conditions.iter().any(|c| {
+            c.kind == "Scheduled"
+                && c.status == crate::models::Tristate::False
+                && c.reason == "Unschedulable"
+        }) {
+            unschedulable += 1;
+        }
+        if let Some(mg) = v.status.migrating() {
+            *migrations.entry(lower(mg.phase)).or_default() += 1;
+        }
+    }
+    let rows = by
+        .into_iter()
+        .flat_map(|(node, counts)| {
+            VM_PHASES.iter().map(move |p| {
+                (
+                    vec![
+                        ("phase".to_string(), p.to_string()),
+                        ("node".to_string(), node.clone()),
+                    ],
+                    counts.get(*p).copied().unwrap_or(0),
+                )
+            })
+        })
+        .collect();
+    o.family(
+        "vms",
+        "VMs by phase and node (node empty for a VM not placed).",
+        rows,
+    );
+    o.gauge(
+        "vms_pending",
+        "VMs waiting to be placed on a node.",
+        pending,
+    );
+    o.gauge(
+        "vms_unschedulable",
+        "VMs the scheduler can't place.",
+        unschedulable,
+    );
+    o.family(
+        "migrations",
+        "Migrations in progress, by phase.",
+        migrations
+            .into_iter()
+            .map(|(p, c)| (label("phase", p), c))
+            .collect(),
+    );
 }
 
 /// §3.1's queue and netd: every server's own.

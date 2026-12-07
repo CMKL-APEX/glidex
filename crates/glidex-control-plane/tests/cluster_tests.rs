@@ -11514,13 +11514,25 @@ async fn operations_resume_on_a_new_leader_and_wait_for_every_server() {
     assert_eq!(operation(&cps[follower], &b), ob);
 }
 
-/// spec/37-metrics.md D3: every server exports its own Raft view; only the
-/// leader exports the membership and each follower's lag.
+/// spec/37-metrics.md D3, D6: every server exports its own Raft view; only
+/// the leader exports the membership, each follower's lag, and the
+/// cluster-wide series, whose labels name nodes but never a VM.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-async fn every_server_exports_its_raft_view_and_the_leader_the_membership() {
+async fn every_server_exports_its_raft_view_and_the_leader_the_cluster() {
     let _one = serial().await;
     let cps = form(3).await;
     let lead = leader_index(&cps, &[0, 1, 2]).await;
+    let node = cps[lead].manager.local_node_id();
+    let node_name = cluster(&cps[lead]).identity.name.clone();
+    let (s, v) = call(
+        &cps[lead],
+        "POST",
+        "/vms",
+        Some(vm_body("secret-vm-name", &node)),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
     for (i, cp) in cps.iter().enumerate() {
         let body = glidex_control_plane::metrics::render(&cp.manager).await;
         let leader = i == lead;
@@ -11549,5 +11561,29 @@ async fn every_server_exports_its_raft_view_and_the_leader_the_membership() {
             if leader { 2 } else { 0 },
             "server {i}: {body}"
         );
+        // Three nodes, each one-hot over three readiness values.
+        assert_eq!(
+            body.matches("glidex_node_ready{").count(),
+            if leader { 9 } else { 0 },
+            "server {i}: {body}"
+        );
+        assert_eq!(
+            body.contains(&format!(
+                "glidex_vms{{phase=\"stopped\",node=\"{node_name}\"}} 1"
+            )),
+            leader,
+            "server {i}: {body}"
+        );
+        assert_eq!(
+            body.contains("glidex_vms_pending 0"),
+            leader,
+            "server {i}: {body}"
+        );
+        assert_eq!(
+            body.contains(&format!("glidex_node_vms{{node=\"{node_name}\"}} 1")),
+            leader,
+            "server {i}: {body}"
+        );
+        assert!(!body.contains("secret-vm-name"), "server {i}: {body}");
     }
 }
