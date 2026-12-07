@@ -41,6 +41,7 @@
 - [Tenancy](19-tenancy.md)
 - [Workload identity](29-workload-identity.md)
 - [Managed applications](26-apps.md)
+- [Extensions](35-extensions.md)
 - [Passkeys](25-passkeys.md)
 - [Real-IdP checks](20-idp-checks.md)
 
