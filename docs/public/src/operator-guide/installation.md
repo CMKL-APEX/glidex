@@ -220,6 +220,7 @@ say what it needs and leave the installing to the tool:
 | `/usr/local/bin/gxctl` | The CLI. |
 | `/usr/local/bin/glidex-ui` | The web UI server. |
 | `/usr/local/bin/glidex-vm-shim` | Supervises one VM's hypervisor. |
+| `/usr/local/bin/glidex-image-check` | Checks a downloaded image with `qemu-img`, confined, before glidex takes it. |
 | `/usr/local/bin/glidex-netd` | The host networking helper (unless `--no-networking`). |
 | `/usr/local/bin/glidex-authd` | The PAM helper for local passwords (unless `--no-services`). |
 | `/usr/local/bin/glidex-stord` | The storage helper for LVM-thin datastores (unless `--no-services`). |
@@ -369,6 +370,7 @@ Hypervisor or QEMU.
 | `glidex` | system user and group | Runs the control plane and the VM units. Only this user is in the `glidex` group, which opens `glidex-netd`'s, `glidex-authd`'s and `glidex-stord`'s sockets. |
 | `glidex-ui` | system user and group | Runs the web UI. It may only use the control plane's UI socket. |
 | `glidex-metad` | system user and group | Runs the metadata endpoint. It may only use the control plane's `metad.sock`. |
+| `glidex-check` | system user and group | Runs `glidex-image-check@<image>.service`, which reads a downloaded image's header and converts raw images, with no network and only that image's work directory writable. The `glidex` user is in its group, to hand it the image. |
 | `glidex-users` | group | People who may use `gxctl` on the local socket, `/run/glidex-cp/api.sock`, and log in to the web UI with their local password. |
 | `glidex-admin` | group | Break-glass administrators: full rights on the local socket, whatever the policies say. |
 

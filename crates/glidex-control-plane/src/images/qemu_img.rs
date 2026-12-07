@@ -311,6 +311,11 @@ pub struct ImgInfo {
     /// part of what the API shows of a disk.
     #[serde(rename = "format-specific", default, skip_serializing)]
     pub format_specific: Option<serde_json::Value>,
+    /// The image is encrypted (qcow2 or LUKS): glidex refuses those
+    /// downloads (spec/36-image-service.md I5). Read only, like
+    /// `format_specific`.
+    #[serde(default, skip_serializing)]
+    pub encrypted: bool,
 }
 
 impl ImgInfo {

@@ -376,16 +376,19 @@ otherwise fetch internal endpoints on a caller's behalf (SSRF).
    zero.
 3. Compare the digest with the expected one. On a mismatch, delete `.part`
    and set the status to `Failed { reason: "checksum mismatch" }`.
-4. Status `Verifying`: run `qemu-img info --output=json` on the `.part`
-   file. Reject the image if any of these hold:
+4. Status `Verifying`: the confined check, `glidex-image-check@<id>`
+   ([36-image-service.md](36-image-service.md) I5, §6), runs `qemu-img info
+   --output=json` on the download. It rejects the image if any of these
+   hold:
    - the format is neither `qcow2` nor `raw`;
-   - a qcow2 image has a `backing-filename` (a downloaded file must not
-     point at arbitrary host paths);
-   - the virtual size is over `GLIDEX_MAX_IMAGE_SIZE` (default 64 GiB).
+   - a qcow2 image has a `backing-filename` or an external data file (a
+     downloaded file must not point at arbitrary host paths);
+   - the image is encrypted;
+   - the virtual size is over `GLIDEX_MAX_IMAGE_SIZE` (default 64 GiB);
+   - `qemu-img check` finds a qcow2 damaged.
 5. A `raw` download (some vendors publish `.raw` or `.img` raw files) is
-   converted with `qemu-img convert -O qcow2` into a new `.part` file. The
-   digest stored is that of the converted file. The upstream digest stays in
-   `download.expected`.
+   converted to qcow2 by the same check. The digest stored is that of the
+   converted file. The upstream digest stays in `download.expected`.
 6. `fsync`, `chmod 0444`, rename to `<id>.qcow2`, then set status `Ready`.
 
 **Concurrency.** At most `GLIDEX_MAX_DOWNLOADS` (default 2) downloads run

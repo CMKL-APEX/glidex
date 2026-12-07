@@ -1,12 +1,14 @@
 // Rendered by glidex-install (@USER@ is filled in).
 // glidex: the control plane may start, stop and kill its own VM units
-// (glidex-vm@<uuid>.service) and kernel extraction jobs
-// (glidex-vm@extract-<image uuid>.service, spec/23-kernel-boot.md §10.2),
-// and nothing else (spec/12-reconciliation.md §13.2).
+// (glidex-vm@<uuid>.service), kernel extraction jobs
+// (glidex-vm@extract-<image uuid>.service, spec/23-kernel-boot.md §10.2) and
+// image checks (glidex-image-check@<image uuid>.service,
+// spec/36-image-service.md I5), and nothing else
+// (spec/12-reconciliation.md §13.2).
 polkit.addRule(function (action, subject) {
   if (action.id == "org.freedesktop.systemd1.manage-units" &&
       subject.user == "@USER@" &&
-      /^glidex-vm@(extract-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.service$/
+      /^(glidex-vm@(extract-)?|glidex-image-check@)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.service$/
         .test(action.lookup("unit") || "") &&
       ["start", "stop", "kill"].indexOf(action.lookup("verb")) >= 0) {
     return polkit.Result.YES;

@@ -894,18 +894,17 @@ impl ImageManager {
                 FirmwareSource::Deb { code, vars, .. } => Some((code, vars)),
                 _ => None,
             });
-        let ((virtual_size, actual_size, sha256), vars_sha256) =
+        let ((virtual_size, actual_size, sha256), vars_sha256) = if firmware {
             tokio::task::spawn_blocking(move || {
-                if firmware {
-                    mgr.install_firmware(&id_owned, sha256, deb, vars)
-                        .map(|r| (r, mgr.stored_vars_sha256(&id_owned)))
-                } else {
-                    mgr.verify_and_install(&id_owned, sha256, max)
-                        .map(|(info, sha)| ((info.virtual_size, info.actual_size, sha), None))
-                }
+                mgr.install_firmware(&id_owned, sha256, deb, vars)
+                    .map(|r| (r, mgr.stored_vars_sha256(&id_owned)))
             })
             .await
-            .map_err(|e| ImageError::Io(e.to_string()))??;
+            .map_err(|e| ImageError::Io(e.to_string()))??
+        } else {
+            let (info, sha) = mgr.verify_and_install(&id_owned, sha256, max).await?;
+            ((info.virtual_size, info.actual_size, sha), None)
+        };
 
         let mut img = self.get_image(id)?;
         img.virtual_size_bytes = virtual_size;
@@ -1495,68 +1494,87 @@ impl ImageManager {
         }
     }
 
-    /// Steps 4–6 of spec §5, blocking. Returns the final `qemu-img info`
-    /// and the sha256 of the installed file.
-    fn verify_and_install(
-        &self,
+    /// Steps 4–6 of spec §5: the confined check (spec/36-image-service.md
+    /// I5, [`check`](super::check)), then the checked file made read-only
+    /// and renamed into place. Returns the check's `qemu-img info` and the
+    /// sha256 of the installed file.
+    async fn verify_and_install(
+        self: &Arc<Self>,
         id: &str,
         streamed_sha256: String,
         max_size: u64,
     ) -> Result<(qemu_img::ImgInfo, String), ImageError> {
-        let part = self.part_path(id);
-        let info = qemu_img::info(&part, None)?;
-        if info.backing_filename.is_some() {
-            return Err(ImageError::InvalidImage(
-                "image has a backing file; refusing a downloaded image that points at host paths"
-                    .into(),
-            ));
-        }
-        if info.data_file().is_some() {
-            return Err(ImageError::InvalidImage(
-                "image has an external data file; refusing a downloaded image that points at host paths"
-                    .into(),
-            ));
-        }
-        if info.virtual_size > max_size {
-            return Err(ImageError::InvalidImage(format!(
-                "virtual size {} is over GLIDEX_MAX_IMAGE_SIZE ({})",
-                info.virtual_size, max_size
-            )));
-        }
-        let sha256 = match info.format.as_str() {
-            "qcow2" => {
-                // Re-probe with an explicit format: a qcow2 header that only
-                // looks valid would fail here rather than at first boot.
-                qemu_img::info(&part, Some(DiskFormat::Qcow2))?;
-                streamed_sha256
-            }
-            "raw" => {
-                let converted = crate::paths::file_in(
-                    &self.settings.image_dir,
-                    &format!("{}.qcow2.conv.part", super::safe_stem(id)),
-                );
-                let _ = std::fs::remove_file(&converted);
-                qemu_img::convert(&part, DiskFormat::Raw, &converted, DiskFormat::Qcow2)?;
-                std::fs::rename(&converted, &part).map_err(|e| ImageError::Io(e.to_string()))?;
-                sha256_file(&part)?
-            }
-            other => {
-                return Err(ImageError::InvalidImage(format!(
-                    "unsupported image format {} (want qcow2 or raw)",
-                    other
+        use super::check::{self, CheckRequest, CheckResult};
+        let stem = super::safe_stem(id);
+        let confined = self.settings.confined_check;
+        if confined {
+            // The unit binds `<its base>/<stem>`: the image directory must
+            // be the one the installer laid out.
+            let want = check::unit_base_dir();
+            if want.as_deref() != Some(self.settings.image_dir.join("check").as_path()) {
+                return Err(ImageError::Io(format!(
+                    "the image check unit works in {}, but images are in {} \
+                     (set GLIDEX_IMAGE_CHECK_DIR, or GLIDEX_IMAGE_CHECK=in-process)",
+                    want.map_or("?".into(), |p| p.display().to_string()),
+                    self.settings.image_dir.display()
                 )));
             }
+        }
+        let (image_dir, part) = (self.settings.image_dir.clone(), self.part_path(id));
+        let req = CheckRequest { max_size };
+        let s = stem.clone();
+        let work = tokio::task::spawn_blocking(move || {
+            check::prepare(&image_dir, &s, &part, &req, confined)
+        })
+        .await
+        .map_err(|e| ImageError::Io(e.to_string()))??;
+        let result = if confined {
+            let unit = check::unit_name(&stem);
+            crate::instance::runner::run_oneshot(&unit, CHECK_LIMIT)
+                .await
+                .map_err(|e| ImageError::Io(format!("the image check failed: {}", e)))?;
+            let dir = work.dir.clone();
+            tokio::task::spawn_blocking(move || check::read_result(&dir))
+                .await
+                .map_err(|e| ImageError::Io(e.to_string()))??
+        } else {
+            let dir = work.dir.clone();
+            tokio::task::spawn_blocking(move || check::inspect(&dir))
+                .await
+                .map_err(|e| ImageError::Io(e.to_string()))??
         };
-        let f = std::fs::File::open(&part).map_err(|e| ImageError::Io(e.to_string()))?;
-        f.sync_all().map_err(|e| ImageError::Io(e.to_string()))?;
-        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o444))
-            .map_err(|e| ImageError::Io(e.to_string()))?;
+        let (info, converted) = match result {
+            CheckResult::Refused { reason } => return Err(ImageError::InvalidImage(reason)),
+            CheckResult::Ready { info, converted } => (info, converted),
+        };
         let dest = self.image_path(id);
-        std::fs::rename(&part, &dest).map_err(|e| ImageError::Io(e.to_string()))?;
-        let info = qemu_img::info(&dest, Some(DiskFormat::Qcow2))?;
-        Ok((info, sha256))
+        tokio::task::spawn_blocking(move || {
+            let checked = work.dir.join(if converted {
+                check::OUTPUT
+            } else {
+                check::INPUT
+            });
+            let sha256 = if converted {
+                sha256_file(&checked)?
+            } else {
+                streamed_sha256
+            };
+            let io = |e: std::io::Error| ImageError::Io(format!("{}: {}", checked.display(), e));
+            let f = std::fs::File::open(&checked).map_err(io)?;
+            f.sync_all().map_err(io)?;
+            std::fs::set_permissions(&checked, std::fs::Permissions::from_mode(0o444))
+                .map_err(io)?;
+            std::fs::rename(&checked, &dest).map_err(io)?;
+            drop(work);
+            Ok((info, sha256))
+        })
+        .await
+        .map_err(|e| ImageError::Io(e.to_string()))?
     }
 }
+
+/// How long the check of one image may take, conversion included.
+const CHECK_LIMIT: Duration = Duration::from_secs(2 * 3600 + 300);
 
 /// What installing a kernel image found.
 pub(super) struct InstalledKernel {

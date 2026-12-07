@@ -221,6 +221,7 @@ mod tests {
             max_initrd_size: super::super::kernel::MAX_INITRD_SIZE,
             max_extractions: 1,
             kernel_extraction: false,
+            confined_check: false,
         };
         ImageManager::new(db, settings).unwrap()
     }

@@ -21,6 +21,7 @@
 //! id only.
 
 pub mod catalog;
+pub mod check;
 pub mod disk;
 pub mod download;
 pub mod extract;
@@ -1022,6 +1023,12 @@ pub struct ImageSettings {
     /// `GLIDEX_KERNEL_EXTRACTION=off`: never extract kernels (a host that
     /// can't download the extractor, or tests).
     pub kernel_extraction: bool,
+    /// Check downloads in the `glidex-image-check@` unit
+    /// (spec/36-image-service.md I5) rather than in this process: when
+    /// this process is the control-plane service, or
+    /// `GLIDEX_IMAGE_CHECK=unit`; `GLIDEX_IMAGE_CHECK=in-process` turns it
+    /// off (dev runs and tests have no unit).
+    pub confined_check: bool,
 }
 
 impl ImageSettings {
@@ -1066,6 +1073,11 @@ impl ImageSettings {
                 .unwrap_or(1),
             kernel_extraction: std::env::var("GLIDEX_KERNEL_EXTRACTION")
                 .map_or(true, |v| v != "off"),
+            confined_check: match std::env::var("GLIDEX_IMAGE_CHECK").as_deref() {
+                Ok("unit") => true,
+                Ok("in-process") => false,
+                _ => crate::instance::runner::runs_as_control_plane_service(),
+            },
         }
     }
 }
@@ -1940,6 +1952,7 @@ impl ImageManager {
                     backing_filename: None,
                     backing_format: None,
                     format_specific: None,
+                    encrypted: false,
                 }),
                 partition::read_table(&path, d.format, size.unwrap_or(d.size_bytes))
                     .ok()

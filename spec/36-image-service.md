@@ -1,7 +1,8 @@
 # Image service
 
-Status: **draft** (proposal); nothing built. Decisions I1–I11 are
-proposed and wait for the owner to settle them; §12 keeps the questions
+Status: **draft**; IM0 built (§15). I5 settled by the owner on
+2026-12-07, by going ahead with IM0; I1–I4 and I6–I11 are proposed and
+wait for the owner to settle them; §12 keeps the questions
 still open. Extends [10-images.md](10-images.md) (images, downloads, the
 VM's image fields), [23-kernel-boot.md](23-kernel-boot.md) (kernel images
 and the extractor VM), [24-storage.md](24-storage.md) (image copies per
@@ -76,7 +77,7 @@ This document makes images a service:
 | I2 | Project images | `Image.project`: none for a **cluster image** (today's, managed by `image.manage`), or the project that owns it. A project image's name is unique in its project. A name in a request resolves in the caller's project first, then among cluster images; `project/name` names another project's shared image. | Users manage their own images without operator rights, and today's images keep working unchanged. |
 | I3 | Sharing | A project image may be shared with other projects of its tenant (`shared_with`), with `shareImage`. Unsharing stops new uses only: VMs and disks already using the image keep working. Making an image available to everyone is publishing it as a cluster image, an operator's `image.manage`. | Sharing inside a tenant is the common case; across tenants it is the operator's call (§12 question 2). |
 | I4 | Upload | A resumable upload session: create it with the kind, name, size and optionally the sha256; send the bytes in ranges (`PUT` with `Content-Range`); finish it. glidex computes the sha256 itself and compares it with the one given. Sessions expire after 24 h. | Large images over unreliable links; the digest glidex stores is one it computed. |
-| I5 | Untrusted bytes are checked confined | Every `qemu-img` run on bytes glidex didn't make (uploads, URL and catalog downloads, image sources) runs in **`glidex-image-check`**: a transient systemd unit with its own dynamic user, no network, the input read-only, one output directory writable, and limits on memory, CPU time and wall time (as OpenStack limits `qemu-img info`). It refuses a backing file, an external data file, encryption, a format other than qcow2 or raw, and a virtual size over the limit, and converts raw to qcow2. Filesystems are still read only inside the extractor VM (23-kernel-boot.md K9). | qemu-img's parsers have had vulnerabilities, and a crafted qcow2 can point at host files; today these run as the control-plane user, which can read the store. |
+| I5 | Untrusted bytes are checked confined (*settled 2026-12-07*) | The `qemu-img` runs that read bytes glidex didn't make (uploads, URL and catalog downloads, image sources) run in **`glidex-image-check`**: the oneshot unit `glidex-image-check@<image id>.service`, started by the control plane over D-Bus, as its own system user `glidex-check`, with no network, only the image's work directory visible and writable, and limits on memory, CPU time, file size and wall time (as OpenStack limits `qemu-img info`). A static user, not a dynamic one: a dynamic user's uid can be given to another unit later, which could then write the image files it left. It refuses a backing file, an external data file, encryption, a format other than qcow2 or raw, and a virtual size over the limit, and converts raw to qcow2. Filesystems are still read only inside the extractor VM (23-kernel-boot.md K9). | qemu-img's parsers have had vulnerabilities, and a crafted qcow2 can point at host files; today these run as the control-plane user, which can read the store. |
 | I6 | Home copies | A cluster setting `images.home` names a shared datastore (`shared-dir` or `hyperstor`). Every Ready image then has a **home copy** there, made once when the image becomes Ready; node caches and other datastores' copies are filled from the home copy (24-storage.md §6 sources), not from the URL again. Without `images.home`, copies work as today. | One download per image, uploads stored once, and nodes fill their caches inside the cluster. |
 | I7 | Firmware and kernels from shared storage | A node launching a VM that boots a firmware or kernel image it has no copy of fetches it from the home copy: read from a `shared-dir`, or `StageFile` from a block datastore into the node's cache (35-extensions.md §5.2; hyperstor in-tree first). The sha256 is checked before launch. A node's cached copy is removed when no VM there has used it for a set time (default 7 days). | The hypervisor needs a file; the home copy needn't be one. |
 | I8 | What users may upload | Disk images and kernel images (with an initramfs). **Firmware stays operator-only** (`image.manage`) at first. | A guest can already hand the VMM a kernel of its own (23-kernel-boot.md K11), so a user's kernel adds no exposure; firmware runs earlier in the VMM's start and on QEMU comes with a variable store, so it waits for a review (§12 question 1). |
@@ -163,19 +164,39 @@ and `images.cache_idle_days` (I7).
 
 ## 6. The confined check
 
-`glidex-image-check` (a small binary run by the control plane as a
-transient unit, I5):
+`glidex-image-check` (a binary of the control plane's package,
+`images/check.rs`, run as `glidex-image-check@<image id>.service`, I5):
 
-- **Input:** one file, opened read-only and passed as a file
-  descriptor; **output:** one directory. No network (`PrivateNetwork`),
-  a dynamic user, `ProtectSystem=strict`, `NoNewPrivileges`, a seccomp
-  filter, memory and CPU limits, a wall-time limit scaled to the size.
+- **Work directory:** `<image dir>/check/<id>/`, made by the control
+  plane, group `glidex-check` (0770; the control plane's unit is in the
+  group). In it: the download as `in` (0640), an empty `out.qcow2` the
+  control plane made (0660, so a converted image stays the control
+  plane's file), `request.json` (the size limit) and the check's
+  `result.json`. The unit binds it at `/work` and hides the service home
+  (`InaccessiblePaths`); nothing else is writable.
+- **Unit:** user and group `glidex-check`, `PrivateNetwork`,
+  `IPAddressDeny=any`, only `AF_UNIX`, `ProtectSystem=strict`,
+  `ProtectHome`, `PrivateDevices`, `NoNewPrivileges`, no capabilities,
+  `MemoryDenyWriteExecute`, a seccomp filter (`@system-service` without
+  `@privileged`, `@mount`, `@debug` and the like), `MemoryMax=2G`,
+  `TasksMax=64`, `TimeoutStartSec=2h`. The binary also limits itself
+  (file size to what a converted image can reach, CPU time, open files,
+  no core dumps).
+- **Polkit:** the installer's rule lets the control plane's user start,
+  stop and kill `glidex-image-check@<uuid>.service`, as it does
+  `glidex-vm@` units.
+- **Without systemd** (dev runs, tests; `GLIDEX_IMAGE_CHECK=in-process`)
+  the same check runs in the control plane's process.
 - **Steps:** `qemu-img info --output=json` (format, virtual size,
-  backing file, data file, encryption); refuse what I5 lists; convert raw
-  to qcow2 (and, for a block home, qcow2 to raw) into the output
-  directory; `qemu-img check` on a qcow2.
-- **Answer:** a small JSON result the control plane parses with strict
-  limits, as it parses the extractor's stream (23-kernel-boot.md §10).
+  backing file, data file, encryption); refuse what I5 lists; on a
+  qcow2, `qemu-img info` again with the format given and `qemu-img
+  check`; convert raw to qcow2 into `out.qcow2` (and, for a block home,
+  qcow2 to raw: IM2). A tool's failure is answered as a refusal.
+- **Answer:** `result.json`, at most 64 KiB, which the control plane
+  parses (`ready` with the final `qemu-img info` and whether it
+  converted, or `refused` with the reason). A converted image is hashed
+  again; then the file is made read-only and renamed into place, and the
+  work directory removed.
 - The same check replaces steps 4–5 of 10-images.md §5 for downloads.
 - A kernel upload is checked by size and header only (the kernel's
   magic, the initramfs's compression), as a pulled kernel is.
@@ -293,7 +314,7 @@ transient unit, I5):
 
 | # | Scope | Needs | Acceptance |
 |---|---|---|---|
-| **IM0** confined check | `glidex-image-check` and I5, for today's downloads | | §11's check tests; every catalog image still pulls and boots |
+| **IM0** confined check | `glidex-image-check` and I5, for today's downloads (built) | | §11's check tests; every catalog image still pulls and boots (on a host: not run yet) |
 | **IM1** project images and upload | I1–I4, I8, I9, I11; §4 API, gxctl and UI | IM0 | §11 unit, cluster, security and UI tests |
 | **IM2** home copies | I6, §7, with `shared-dir` and hyperstor homes | IM1 | A VM from an uploaded image on a node without a copy, filled from the home copy |
 | **IM3** firmware and kernels from shared storage | I7, §8, `StageFile` for hyperstor | IM2 | A kernel image booted on a node that never had it, from a hyperstor home |
@@ -304,9 +325,9 @@ transient unit, I5):
 
 | | |
 |---|---|
-| **Spec \| Code** | Nothing built. |
-| **Tests** | None. |
-| **Not yet** | Everything; I1–I11 not settled. |
+| **Spec \| Code** | IM0 built: `glidex-image-check` (`images/check.rs`, binary `bin_image_check.rs`), the unit template `packaging/glidex-image-check@.service.in`, the polkit rule's new unit, the installer's `glidex-check` user and group (the control plane's unit in it), `runner::run_oneshot`; downloads go through it (`verify_and_install`), refusing also encryption and damaged qcow2 (`qemu-img check`). Settings `GLIDEX_IMAGE_CHECK` and `GLIDEX_IMAGE_CHECK_DIR`. |
+| **Tests** | IM0: unit tests of the check on crafted images (a qcow2 taken as it is; a raw image converted into the prepared output; refused: a backing file, an external data file, encryption, over the size limit, a damaged qcow2), of the result's size limit and of the work directory's cleanup; the binary on work directories (convert, refuse a backing file, answer a tool's failure); the oneshot unit through a real systemd, the user's manager (ignored by default: `image_check_unit_tests`, passed on a dev host 2026-12-07); the installer's rendered unit and its sandbox lines, the groups, the polkit rule, the user's creation and removal. |
+| **Not yet** | IM0 on a host: the installed unit's sandbox (its user, the bind, no network) not run yet. `qemu-img` on an image after its check (a disk's overlay, hyperstor's conversion to raw) still runs as the control plane's user, on a file the check passed. A pull cancelled while its check runs removes the work directory, but doesn't stop the unit, which ends on its own. I1–I4 and I6–I11 not settled; IM1–IM4. |
 
 ## 16. References
 

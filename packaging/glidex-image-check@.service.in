@@ -1,0 +1,59 @@
+# Rendered by glidex-install (@HOME@ and @BIN@ are filled in).
+# One run per downloaded image: glidex-image-check reads the image's
+# header with qemu-img and converts a raw image to qcow2, confined
+# (spec/36-image-service.md I5, §6). Started only by the control plane over
+# D-Bus (polkit rule 50-glidex-vm.rules); %i is the image's id. Its work
+# directory, made by the control plane, is the only path it can write, and
+# the only one under the service home it can see.
+[Unit]
+Description=glidex image check %i
+Documentation=https://github.com/CMKL-APEX/glidex
+
+[Service]
+Type=oneshot
+User=glidex-check
+Group=glidex-check
+BindPaths=@HOME@/.glidex/images/check/%i:/work
+ExecStart=@BIN@ /work
+# A conversion of the largest image allowed (64 GiB by default); the
+# control plane stops the unit a little after this.
+TimeoutStartSec=2h
+UMask=0007
+MemoryMax=2G
+TasksMax=64
+CPUQuota=200%
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+# Nothing it reads may reach it from the network, and nothing it parses may
+# get further than its work directory.
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-@HOME@
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount @module @reboot @swap @clock @debug
+SystemCallErrorNumber=EPERM

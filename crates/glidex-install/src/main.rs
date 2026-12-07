@@ -70,6 +70,9 @@ const UI_USER: &str = "glidex-ui";
 /// The metadata endpoint's own user (and group): only it may use the
 /// control plane's metad.sock (spec/29-workload-identity.md W11).
 pub(crate) const METAD_USER: &str = "glidex-metad";
+/// The confined image check's user; its own group of the same name, which
+/// the control plane is in (spec/36-image-service.md I5).
+pub(crate) const CHECK_USER: &str = "glidex-check";
 /// Humans allowed to use gxctl on the control plane's api.sock.
 const USERS_GROUP: &str = "glidex-users";
 /// Break-glass administrators (api.sock as system-admin, netd directly).
@@ -107,6 +110,9 @@ pub(crate) const STORD_CONFIG: &str = "/etc/glidex/stord.json";
 /// (spec/12-reconciliation.md §13).
 pub(crate) const VM_UNIT: &str = "/etc/systemd/system/glidex-vm@.service";
 pub(crate) const VMS_SLICE: &str = "/etc/systemd/system/glidex-vms.slice";
+/// One run per downloaded image, started by the control plane over D-Bus
+/// (spec/36-image-service.md I5).
+pub(crate) const IMAGE_CHECK_UNIT: &str = "/etc/systemd/system/glidex-image-check@.service";
 /// Lets the service user start/stop/kill exactly its glidex-vm@ units.
 pub(crate) const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-glidex-vm.rules";
 /// The hypervisor binaries glidex-vm-shim may run (root-owned, 0644).
@@ -3066,6 +3072,7 @@ fn build_ui(bun: &str) -> Result<()> {
 fn binaries(opts: &Options) -> Vec<&'static str> {
     let mut v = vec![
         "glidex-control-plane",
+        "glidex-image-check",
         "gxctl",
         "glidex-ui",
         "glidex-vm-shim",
@@ -3287,6 +3294,8 @@ struct UserState<'a> {
     ui_user: bool,
     metad_group: bool,
     metad_user: bool,
+    check_group: bool,
+    check_user: bool,
     /// The invoking user (not root).
     member: Option<Member<'a>>,
 }
@@ -3399,6 +3408,26 @@ fn service_user_commands(s: &UserState, shell: &str) -> Vec<Vec<String>> {
         ]));
         cmds.push(cmd);
     }
+    if !s.check_user {
+        let group: &[&str] = if s.check_group {
+            &["--gid", CHECK_USER]
+        } else {
+            &["--user-group"]
+        };
+        let mut cmd = argv(&["useradd", "--system"]);
+        cmd.extend(argv(group));
+        cmd.extend(argv(&[
+            "--home-dir",
+            "/nonexistent",
+            "--no-create-home",
+            "--shell",
+            shell,
+            "--comment",
+            "glidex image check",
+            CHECK_USER,
+        ]));
+        cmds.push(cmd);
+    }
     if let Some(m) = s.member {
         let missing: Vec<&str> = [(m.in_users, USERS_GROUP), (m.in_admin, ADMIN_GROUP)]
             .into_iter()
@@ -3443,6 +3472,8 @@ fn ensure_service_user(invoking: Option<&str>) -> Result<()> {
         ui_user: succeeds("getent", &["passwd", UI_USER]),
         metad_group: group_exists(METAD_USER),
         metad_user: succeeds("getent", &["passwd", METAD_USER]),
+        check_group: group_exists(CHECK_USER),
+        check_user: succeeds("getent", &["passwd", CHECK_USER]),
         member: invoking.map(|u| Member {
             name: u,
             in_netd_group: user_in_group(u, NETD_GROUP),
@@ -4201,6 +4232,17 @@ fn control_plane_groups(exists: impl Fn(&str) -> bool) -> Vec<&'static str> {
     ["kvm"].into_iter().filter(|g| exists(g)).collect()
 }
 
+/// The control plane's own unit adds `glidex-check`, so it can hand the
+/// image check its work directory (spec/36-image-service.md I5); VM units
+/// don't get it.
+fn control_plane_unit_groups(exists: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    let mut groups = control_plane_groups(&exists);
+    if exists(CHECK_USER) {
+        groups.push(CHECK_USER);
+    }
+    groups
+}
+
 /// Something answers on `addr` (e.g. a control plane started by hand).
 fn port_in_use(addr: &str) -> bool {
     addr.parse().ok().is_some_and(|a| {
@@ -4506,7 +4548,7 @@ fn install_services(
         SERVICE_USER,
         Path::new(SERVICE_HOME),
         &Path::new(BIN_DIR).join("glidex-control-plane"),
-        &control_plane_groups(group_exists),
+        &control_plane_unit_groups(group_exists),
     );
     let previous_unit = fs::read_to_string(CONTROL_PLANE_UNIT).ok();
     let cp_unit_changed = write_if_changed(CONTROL_PLANE_UNIT, &unit)?;
@@ -4733,6 +4775,19 @@ fn install_vm_units(root: &Path) -> Result<bool> {
     );
     let mut changed = write_if_changed(VM_UNIT, &unit)?;
     changed |= install_if_changed(&root.join("packaging/glidex-vms.slice"), VMS_SLICE, "0644")?;
+    let check = fs::read_to_string(root.join("packaging/glidex-image-check@.service.in"))
+        .context("packaging/glidex-image-check@.service.in")?;
+    let check = render_control_plane_unit(
+        &check,
+        SERVICE_USER,
+        Path::new(SERVICE_HOME),
+        &Path::new(BIN_DIR).join("glidex-image-check"),
+        &[],
+    );
+    if write_if_changed(IMAGE_CHECK_UNIT, &check)? {
+        println!("{} {}", "Updated:".green(), IMAGE_CHECK_UNIT);
+        changed = true;
+    }
     let rule = fs::read_to_string(root.join("packaging/50-glidex-vm.rules.in"))
         .context("packaging/50-glidex-vm.rules.in")?;
     if write_if_changed(POLKIT_RULE, &render_polkit_rule(&rule, SERVICE_USER))? {
@@ -4748,7 +4803,13 @@ fn install_vm_units(root: &Path) -> Result<bool> {
     // Not fatal: the check also complains about things it can't know yet.
     if let Err(e) = run_capture(
         "systemd-analyze",
-        &["verify", VM_UNIT, VMS_SLICE, CONTROL_PLANE_UNIT],
+        &[
+            "verify",
+            VM_UNIT,
+            VMS_SLICE,
+            IMAGE_CHECK_UNIT,
+            CONTROL_PLANE_UNIT,
+        ],
     ) {
         println!("{} systemd-analyze verify: {}", "Warning:".yellow(), e);
     }
@@ -5769,6 +5830,8 @@ mod tests {
         ui_user: true,
         metad_group: true,
         metad_user: true,
+        check_group: true,
+        check_user: true,
         member: Some(ALICE_DONE),
     };
 
@@ -5786,6 +5849,8 @@ mod tests {
             ui_user: false,
             metad_group: false,
             metad_user: false,
+            check_group: false,
+            check_user: false,
             member: Some(ALICE_NEW),
         };
         assert_eq!(
@@ -5799,6 +5864,7 @@ mod tests {
                 "groupadd --system glidex-admin",
                 "useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin --comment glidex web UI glidex-ui",
                 "useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin --comment glidex metadata endpoint glidex-metad",
+                "useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin --comment glidex image check glidex-check",
                 "usermod -aG glidex-users,glidex-admin alice",
             ]
         );
@@ -6011,6 +6077,37 @@ mod tests {
     }
 
     #[test]
+    fn the_image_check_unit_is_confined_to_its_work_directory() {
+        let unit = render_control_plane_unit(
+            &std::fs::read_to_string(
+                workspace_root().join("packaging/glidex-image-check@.service.in"),
+            )
+            .unwrap(),
+            SERVICE_USER,
+            Path::new(SERVICE_HOME),
+            &Path::new(BIN_DIR).join("glidex-image-check"),
+            &[],
+        );
+        assert!(!unit.contains("@HOME@") && !unit.contains("@BIN@"));
+        for line in [
+            "User=glidex-check",
+            "BindPaths=/var/lib/glidex-control-plane/.glidex/images/check/%i:/work",
+            "ExecStart=/usr/local/bin/glidex-image-check /work",
+            "PrivateNetwork=yes",
+            "InaccessiblePaths=-/var/lib/glidex-control-plane",
+            "NoNewPrivileges=yes",
+            "CapabilityBoundingSet=",
+        ] {
+            assert!(unit.lines().any(|l| l == line), "missing {line}");
+        }
+        assert_eq!(
+            control_plane_unit_groups(|g| g == "kvm" || g == CHECK_USER),
+            ["kvm", CHECK_USER]
+        );
+        assert_eq!(control_plane_groups(|_| true), ["kvm"]);
+    }
+
+    #[test]
     fn polkit_rule_and_shim_allowlist() {
         let rule = render_polkit_rule(
             &std::fs::read_to_string(workspace_root().join("packaging/50-glidex-vm.rules.in"))
@@ -6019,8 +6116,9 @@ mod tests {
         );
         assert!(rule.contains(r#"subject.user == "glidex""#) && !rule.contains("@USER@"));
         assert!(rule.contains(r#"["start", "stop", "kill"]"#));
-        // VM units, and kernel extraction jobs (spec/23-kernel-boot.md §10.2).
-        assert!(rule.contains(r"/^glidex-vm@(extract-)?[0-9a-f]{8}-"));
+        // VM units, kernel extraction jobs (spec/23-kernel-boot.md §10.2)
+        // and image checks (spec/36-image-service.md I5).
+        assert!(rule.contains(r"/^(glidex-vm@(extract-)?|glidex-image-check@)[0-9a-f]{8}-"));
         let list: serde_json::Value =
             serde_json::from_str(&shim_allowlist(|p| p == "/usr/local/bin/cloud-hypervisor"))
                 .unwrap();
@@ -6398,6 +6496,7 @@ mod tests {
             binaries(&Options::default()),
             [
                 "glidex-control-plane",
+                "glidex-image-check",
                 "gxctl",
                 "glidex-ui",
                 "glidex-vm-shim",

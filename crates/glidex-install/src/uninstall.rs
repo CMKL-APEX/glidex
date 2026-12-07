@@ -41,6 +41,7 @@ pub const NETD_DB: &str = "/var/lib/glidex/netd.db";
 pub const SYSTEM_BIN_DIR: &str = "/usr/local/bin";
 pub const BINARIES: &[&str] = &[
     "glidex-control-plane",
+    "glidex-image-check",
     "gxctl",
     "glidex-netd",
     "glidex-ui",
@@ -50,7 +51,11 @@ pub const BINARIES: &[&str] = &[
     "glidex-metad",
 ];
 /// The VM unit template and its slice (spec/12-reconciliation.md §13).
-pub const VM_UNIT_FILES: &[&str] = &["glidex-vm@.service", "glidex-vms.slice"];
+pub const VM_UNIT_FILES: &[&str] = &[
+    "glidex-vm@.service",
+    "glidex-vms.slice",
+    "glidex-image-check@.service",
+];
 pub const GROUP: &str = "glidex";
 /// The web UI's user; its own group of the same name.
 pub const UI_USER: &str = crate::UI_USER;
@@ -413,12 +418,15 @@ pub fn plan(host: &dyn HostView, opts: &Options, user_home: &Path) -> Vec<Step> 
     }
     // Users first: groupdel refuses a user's primary group. (userdel may
     // already remove a same-named group; groupdel then just warns.)
-    for user in [SERVICE_USER, UI_USER, METAD_USER] {
+    for user in [SERVICE_USER, UI_USER, METAD_USER, crate::CHECK_USER] {
         if host.user_exists(user) {
             steps.push(run(&["userdel", user]));
         }
     }
-    for group in [GROUP, UI_USER, METAD_USER].iter().chain(PEOPLE_GROUPS) {
+    for group in [GROUP, UI_USER, METAD_USER, crate::CHECK_USER]
+        .iter()
+        .chain(PEOPLE_GROUPS)
+    {
         if host.group_exists(group) {
             steps.push(run(&["groupdel", group]));
         }
