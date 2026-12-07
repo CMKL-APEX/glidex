@@ -318,8 +318,8 @@ current release in A5):
   pod's network namespace on the worker to the pod VM (VXLAN). A glidex
   provider in the adaptor makes the pod VM a glidex VM. The adaptor's
   providers are compiled into it, in Go; the glidex provider uses the Go
-  client (35-extensions.md §4) and goes upstream if the project takes
-  it.
+  API from Go (35-extensions.md §4, §9 question 5) and goes upstream if
+  the project takes it.
 - **The pod VM** boots an image with Kata's agent, which pulls the pod's
   container images and runs them. The Kubernetes app keeps this image
   per Kubernetes version, as a glidex image in its system project.
@@ -418,8 +418,9 @@ the VM is the boundary: glidex runs no container runtime on its hosts.
 4. **Object storage**: backups need an S3-compatible store; glidex has
    none. Bring-your-own for now; a managed one could itself be an
    application later.
-5. **Kinds defined at run time (A12):** settle that there are none.
-   Recommended.
+5. **Kinds defined at run time (A12):** kept open by the owner on
+   2026-12-07, until the first applications show whether one generic
+   kind is enough. A12 stays proposed.
 6. **What the cloud-api-adaptor puts in a pod VM's user-data** (its
    configuration, and in some setups keys or certificates for its
    tunnel): whatever is secret must move to workload identity or the
@@ -456,7 +457,7 @@ the VM is the boundary: glidex runs no container runtime on its hosts.
 | **A2** PostgreSQL | §8 | A1 | §11 PostgreSQL tests. |
 | **A3** Kubernetes | §9: management cluster, provider, cloud controller, CSI driver | A1, WI1, WI2 | §11 Kubernetes tests. |
 | **A4** more | Highly available PostgreSQL; applications on the Kubernetes app; third-party controllers (§6.4, 35-extensions.md §7) | A3 | Their own designs. |
-| **A5** peer pods | §9.1: first a prototype on the test cluster, with the glidex provider in the cloud-api-adaptor, measuring a pod's start time, the rate of pod starts a cluster sustains, and what the adaptor puts in user-data (§12 questions 6, 7); then the option in the Kubernetes app | A3, the Go client (35-extensions.md X0) | A `kata-remote` pod runs in its own VM in the pod project, reaches a Service and is reached from another pod, `kubectl logs` and `exec` work, and deleting the pod deletes its VM; the measurements recorded. |
+| **A5** peer pods | §9.1: first a prototype on the test cluster, with the glidex provider in the cloud-api-adaptor, measuring a pod's start time, the rate of pod starts a cluster sustains, and what the adaptor puts in user-data (§12 questions 6, 7); then the option in the Kubernetes app | A3, Go access to the API (35-extensions.md §9 question 5) | A `kata-remote` pod runs in its own VM in the pod project, reaches a Service and is reached from another pod, `kubectl logs` and `exec` work, and deleting the pod deletes its VM; the measurements recorded. |
 | **A6** container app | §9.2, its own design first | A1 | Its own design. |
 
 Workload identity (WI0, WI1) comes before A1: every application uses it.

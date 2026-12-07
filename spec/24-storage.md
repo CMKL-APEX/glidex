@@ -1374,11 +1374,14 @@ glidex uses before both are done.
 | `expand_volume` | `ControllerExpandVolume` + `NodeExpandVolume` |
 | `capacity` | `GetCapacity` |
 | (placement) | `ControllerPublishVolume` / `Unpublish` to the placed node, which gives exclusive attach where the plugin supports it |
-| `stage` / `unstage` | `NodeStageVolume` + `NodePublishVolume` (block target under `/run/glidex-stord/csi/<vol>`) / the reverse |
+| `stage` / `unstage` | `NodeStageVolume` + `NodePublishVolume` (block target in the adapter's directory) / the reverse |
 | images | an image becomes a CSI volume (or snapshot) per datastore, with disks as clones of it. Without clone support: a full copy, and linked clones are off. |
 
-The adapter would run in `glidex-stord`. Plugins run as plain processes
-or containers, with their socket under `/run/glidex-stord/csi/`.
+The adapter would be a storage provider of its own, a separate process
+speaking glidex's storage provider protocol
+([35-extensions.md](35-extensions.md) §5.2, §9 question 3, settled
+2026-12-07), not code in `glidex-stord`. Plugins run as plain processes
+or containers, with their socket under the adapter's directory.
 Credentials come from glidex's credential store and are passed as CSI
 `secrets`, never as files.
 

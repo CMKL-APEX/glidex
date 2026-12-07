@@ -1,12 +1,12 @@
 # Extensions
 
-Status: **draft** (proposal); nothing built. Decisions E1–E11 are
-proposed and wait for the owner to settle them; §9 keeps the questions
-still open. Builds on [26-apps.md](26-apps.md) (applications above the
+Status: **draft**; nothing built. Decisions E1–E11 settled by the owner
+on 2026-12-07 (E2 leaving room for sandboxed Wasm later); §9 keeps the
+questions still open. Builds on [26-apps.md](26-apps.md) (applications above the
 core), [29-workload-identity.md](29-workload-identity.md) (identities for
 machines), [11-security.md](11-security.md) (Cedar), [18-grpc.md](18-grpc.md)
 (the API and its compatibility rules) and [24-storage.md](24-storage.md)
-(the driver trait and the CSI adapter of S7).
+(the driver trait and the CSI adapter, milestone S7).
 
 People want to build on glidex (Kubernetes on its VMs, a container
 service, a partner's controller) and to put something else behind one
@@ -18,14 +18,14 @@ for anything outside it is the apps layer of
 This document says how glidex can be extended without loosening its
 security, and in what order. In short:
 
-- **Extensions talk to glidex; glidex never runs their code.** There are
-  two kinds: *clients* of the public API (controllers, applications,
+- **Extensions talk to glidex; glidex loads none of their code** (a
+  sandboxed Wasm hook may come later, E2). There are two kinds: *clients* of the public API (controllers, applications,
   Kubernetes integrations) and *providers* (out-of-process
   implementations of a component behind a versioned protocol).
 - **Every extension is a principal**: its own identity, its own Cedar
   rights, audited as itself.
 - **What clients need first** is in the core already planned by
-  26-apps.md A0, plus a watch that can resume and a Go client.
+  26-apps.md A0, plus a watch that can resume.
 - **The first provider protocol is storage's**, because its trait is
   already shaped like CSI and two of its drivers already work outside
   the control plane's process.
@@ -80,19 +80,22 @@ any protocol for an outside implementation of a component.
 - **Designed elsewhere:** applications, their descriptors and the apps
   service ([26-apps.md](26-apps.md)); third-party application controllers
   (26-apps.md §6.4), whose trust model §7 sketches; long operations a
-  controller follows (spec 34, long operations, draft in #704).
-- **Out:** code loaded into glidex's processes (E2); running glidex on
+  controller follows ([34-operations.md](34-operations.md)).
+- **Out:** shared libraries and scripts loaded into glidex's processes
+  (E2); running glidex on
   Kubernetes (glidex runs Kubernetes, not the reverse); a marketplace.
 
-## 2. Decisions (proposed)
+## 2. Decisions
+
+Settled by the owner on 2026-12-07.
 
 | # | Topic | Decision | Why |
 |---|---|---|---|
 | E1 | Kinds of extension | Two: **clients**, which use the public API (controllers, applications, Kubernetes integrations, automation), and **providers**, which implement a component (storage, network, a hypervisor) as a separate process behind a versioned protocol that glidex calls. | Each has one clear boundary: the API for clients, the provider's socket for providers. |
-| E2 | No code in glidex's processes | glidex loads no extension code: no shared libraries, no Wasm modules, no scripts or expression languages run in the control plane, netd or the shim. Site Cedar policies stay the only operator-written logic glidex evaluates. | Code in the control plane's process passes every Cedar check and can read sealed data and the store; in netd it is root. A separate process can be confined, restarted and audited. |
+| E2 | No native code in glidex's processes | glidex loads no shared libraries, scripts or expression languages from extensions into the control plane, netd or the shim. **Sandboxed Wasm may come later** for small hooks (scheduler scoring, say), with its own design, when a concrete need appears: a module would get only the data glidex passes it, no host calls, I/O or clock, bounded fuel and memory, and glidex would check its answer. Until then, site Cedar policies are the only operator-written logic glidex evaluates. | Code in the control plane's process passes every Cedar check and can read sealed data and the store; in netd it is root. A separate process can be confined, restarted and audited; a Wasm module without host calls can be bounded too, which is why the door stays open for it alone. |
 | E3 | Extensions are principals | A client authenticates as a service account (by workload identity or federation where it runs in a VM or a Kubernetes cluster, so no long-lived token), with Cedar rights granted for what it does. A provider is a Unix user named in its registration, identified by `SO_PEERCRED` on its socket. Every change an extension makes is audited under its identity. | Least privilege and accountability without a new mechanism. |
 | E4 | Provider protocols | One gRPC protocol per component kind, in `glidex-api` as `glidex.provider.<kind>.v1`, under the same `buf` lint and breaking checks as the public API. A connection starts with `Hello`: the protocol's version and the provider's features. glidex refuses a major version it doesn't know and uses only features both sides list, as with `hyperstor-vhost`'s `hello` (live_migration, standby_hold). | One versioned contract instead of a private protocol per daemon; providers and glidex upgrade independently. |
-| E5 | Registration | An operator registers a provider per node (`provider` records: name, kind, socket path, Unix user). A datastore, network backend or hypervisor type names the provider it uses. Sockets live under `/run/glidex/providers/`, owned by the provider's user and group `glidex`; glidex checks the peer's uid against the registration on each connection. | No provider runs because a file appeared; operators decide what runs on their hosts. |
+| E5 | Registration | An operator registers a provider per node (`provider` records: name, kind, socket path, Unix user). A datastore, network backend or hypervisor type names the provider it uses. Sockets live under `/run/glidex-providers/<name>/` (apart from netd's `/run/glidex`, as `glidex-stord` keeps its own), owned by the provider's user and group `glidex`; glidex checks the peer's uid against the registration on each connection. | No provider runs because a file appeared; operators decide what runs on their hosts. |
 | E6 | Traits stay | The in-tree traits stay. An `external` implementation of each trait speaks the provider protocol, so the control plane needs no other change. In-tree implementations move behind the protocol only when that gains something (a crash kept out of the control plane, a separate release). | Adding the protocol doesn't rewrite working drivers. |
 | E7 | Conformance | Each protocol comes with a conformance suite in the repository (`glidex-provider-tests`): the calls, their order, idempotency, errors and features, run against the in-tree implementations in CI and runnable by any provider's author. | A provider is "supported" when it passes the suite, not by review of its code. |
 | E8 | Storage first | The first protocol is storage's: the `StorageDriver` calls (CSI's controller and node split, 24-storage.md S1), with staging a volume behind a vhost-user-blk or file path as the node side. | The trait is already CSI-shaped, `lvm` and `hyperstor` already work over sockets, and storage vendors are the likeliest outside implementers. |
@@ -132,12 +135,13 @@ What a controller built on glidex needs, beyond what exists:
    `Watch`, owners and finalizers, `user_data`, fixed and allowed
    addresses, disk hot-plug (#685).
 2. **A resumable watch** (E10).
-3. **A Go client**, generated from the protos with `buf` and published as
-   its own module, since Cluster API, the Kata cloud-api-adaptor and most
-   Kubernetes controllers are Go. Its version follows the API packages
-   (`v1`).
+3. **The API from Go.** Cluster API's providers, the Kata
+   cloud-api-adaptor's providers and most Kubernetes controllers are
+   written in Go, so the glidex code in them (26-apps.md §9, §9.1) calls
+   the API from Go. Whether glidex publishes a Go client for that, or
+   those programs generate their own from the protos, is §9 question 5.
 4. **Long operations** that can be followed by id and watched
-   (spec 34, long operations, draft in #704), for migrations and disk
+   ([34-operations.md](34-operations.md)), for migrations and disk
    moves a controller starts.
 5. **Metrics:** a Prometheus endpoint (13-metering.md lists it as later),
    for autoscalers and dashboards. Not needed by the first clients.
@@ -174,9 +178,10 @@ Features name optional calls and properties (`snapshots`, `clone`,
 `external` names its provider; placement uses the topology the provider
 reports, as for `hyperstor`.
 
-24-storage.md S7, the CSI adapter, becomes a provider that bridges this
-protocol to CSI plugins, outside the control plane, instead of code in
-`glidex-stord` (§9 question 3).
+The CSI adapter (24-storage.md milestone S7), if its gate is ever met, is
+a provider that bridges this protocol to CSI plugins, outside the
+control plane, instead of code in `glidex-stord` (§9 question 3,
+settled).
 
 ### 5.3 Security
 
@@ -223,8 +228,9 @@ they will need, in the terms above:
 
 ## 8. Security considerations
 
-- No extension code runs in a glidex process (E2); the trusted base
-  stays glidex's own code and the operator's Cedar policies.
+- No extension's native code or scripts run in a glidex process (E2);
+  the trusted base stays glidex's own code and the operator's Cedar
+  policies, and a later Wasm hook would be bounded by its sandboxing.
 - Clients are confined by Cedar and quotas to their projects; tokens are
   short-lived and obtained by workload identity or federation (E3).
 - Providers are named by operators per node, identified by uid, and
@@ -235,24 +241,35 @@ they will need, in the terms above:
 
 ## 9. Open questions
 
-1. **E2 as a rule:** settle that glidex loads no extension code, ever,
-   or leave room for sandboxed Wasm for small hooks (scheduler scoring,
-   say). Recommended: the rule, until a concrete need appears.
-2. **Storage first (E8)**, or the hypervisor (Pylon's precedent).
-   Recommended: storage.
-3. **The CSI adapter (24-storage.md S7) as a provider** rather than code
-   in `glidex-stord`. Recommended: as a provider, if S7's gate is ever
-   met.
+1. *Settled (2026-12-07):* **E2** leaves room for sandboxed Wasm hooks
+   later, with their own design; no shared libraries or scripts.
+2. *Settled (2026-12-07):* **storage first (E8)**.
+3. *Settled (2026-12-07):* **the CSI adapter (24-storage.md milestone
+   S7) is a provider**, if its gate is ever met, not code in
+   `glidex-stord`.
 4. **Third-party descriptors:** signed by their publisher and checked
    at registration, or trusted because an operator registered them.
-5. **The Go client's home:** this repository (generated in CI) or its
-   own.
+5. **Go access to the API (under review).** Who needs it: the Cluster
+   API provider (26-apps.md A3) and the glidex provider in the
+   cloud-api-adaptor (A5), both Go by their ecosystems. The choices:
+   - *Nothing published:* each program generates Go code from the
+     protos itself (the protos need `go_package` options, a small
+     change) and writes its own authentication.
+   - *Generated stubs:* glidex's CI generates and publishes Go
+     packages from the protos; still no authentication helpers.
+   - *A client:* stubs plus what every caller otherwise rewrites:
+     tokens from workload identity or federation and their refresh,
+     the server's CA, retries, resuming a watch.
+   - *REST only:* Go programs call the REST API with an HTTP client.
+
+   Nothing needs this before A3, so it can be decided when the Cluster
+   API provider is written.
 
 ## 10. Milestones
 
 | # | Scope | Needs | Acceptance |
 |---|---|---|---|
-| **X0** API for controllers | Resumable `Watch` (E10); the Go client; 26-apps.md A0 is its own milestone | | Unit and cluster tests of resume inside and outside the window; the Go client lists and watches VMs in a test |
+| **X0** API for controllers | Resumable `Watch` (E10); 26-apps.md A0 is its own milestone; Go access as §9 question 5 settles it | | Unit and cluster tests of resume inside and outside the window |
 | **X1** provider framework and storage | `glidex.provider.storage.v1`, `Hello`, `provider` records and registration, the `external` storage driver, the conformance suite, an example provider (the `dir` driver run out of process) | | The suite passes against `dir`, `lvm`, `hyperstor` and the example; a VM boots from a disk on the example's datastore, and the disk is grown and deleted through it |
 | **X2** third-party controllers | §7, with 26-apps.md A4 | 26-apps.md A3 | Its own design |
 | **X3** hypervisor provider | E9 | X1 | Its own design |
@@ -263,17 +280,18 @@ they will need, in the terms above:
 |---|---|
 | **Spec \| Code** | Nothing built. |
 | **Tests** | None. |
-| **Not yet** | Everything; E1–E11 not settled. |
+| **Not yet** | Everything. Open: §9 questions 4 and 5. |
 
 ## 12. Changes to other specs (on acceptance)
 
 - **18-grpc.md:** `revision` and `since_revision` on `Watch`; the
-  `glidex.provider.*` packages and the Go client.
-- **24-storage.md:** driver `external`; S7 as a provider.
+  `glidex.provider.*` packages.
+- **24-storage.md:** driver `external`. §12.2's note that the CSI
+  adapter is a provider is in this PR.
 - **11-security.md:** provider registration (`registerProvider`, for
   operators); `SO_PEERCRED` on provider sockets.
 - **05-installer.md:** "no plugins" stays true of the installer; it
-  creates `/run/glidex/providers/`.
+  creates `/run/glidex-providers/`.
 - **26-apps.md:** A12 and §9.1–§9.2 (this PR).
 
 ## 13. References
