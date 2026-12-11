@@ -1,7 +1,8 @@
 # Extensions
 
 Status: **draft**; nothing built. Decisions E1–E11 settled by the owner
-on 2026-12-07 (E2 leaving room for sandboxed Wasm later); §9 keeps the
+on 2026-12-07 (E2 leaving room for sandboxed Wasm later), E12 on
+2026-12-12; §9 keeps the
 questions still open. Builds on [26-apps.md](26-apps.md) (applications above the
 core), [29-workload-identity.md](29-workload-identity.md) (identities for
 machines), [11-security.md](11-security.md) (Cedar), [18-grpc.md](18-grpc.md)
@@ -87,7 +88,7 @@ any protocol for an outside implementation of a component.
 
 ## 2. Decisions
 
-E1–E11 settled by the owner on 2026-12-07; E12 proposed the same day.
+E1–E11 settled by the owner on 2026-12-07; E12 on 2026-12-12.
 
 | # | Topic | Decision | Why |
 |---|---|---|---|
@@ -102,7 +103,7 @@ E1–E11 settled by the owner on 2026-12-07; E12 proposed the same day.
 | E9 | Order of the others | A hypervisor provider comes after storage, building on the shim (the shim already parents the VMM and speaks a socket protocol). The network comes last: netd is root and owns the datapath, so a network provider needs its own design. Directory sync sources stay in-tree. | Risk grows from storage to the network. |
 | E10 | Watch resumes | `Watch` gets a `revision` on each event and a `since_revision` on the request; a reconnect within the server's history window gets only what changed, and one outside it gets a fresh snapshot, as today. | Controllers (apps, Cluster API, peer pods) reconnect constantly; a full snapshot each time doesn't scale. |
 | E11 | No webhooks in the core | The core makes no outbound calls to extensions: no notification webhooks, no admission webhooks, no conversion webhooks. Notifications are a client that watches. Admission is Cedar (site policies) and schema validation. | An outbound call from the core to tenant-written code is a request-forgery and availability risk inside the control plane. |
-| E12 | Image sources (*proposed 2026-12-07, not settled*) | A second provider kind, **`image_source`**, fetches images from systems glidex doesn't know (OCI registries, S3 buckets, OpenStack Glance, another glidex). It only resolves a reference and streams bytes (§5.3); glidex hashes, checks and converts them, and writes the image to its datastore, as for a URL download. Image records, Cedar and quotas stay in the core ([36-image-service.md](36-image-service.md)). | A bad source can hand over bad bytes and nothing more, and glidex's checks already assume untrusted bytes; new sources need no core code. |
+| E12 | Image sources (*settled 2026-12-12*) | A second provider kind, **`image_source`**, fetches images from systems glidex doesn't know (OCI registries, S3 buckets, OpenStack Glance, another glidex). It only resolves a reference and streams bytes (§5.3); glidex hashes, checks and converts them, and writes the image to its datastore, as for a URL download. Image records, Cedar and quotas stay in the core ([36-image-service.md](36-image-service.md)). | A bad source can hand over bad bytes and nothing more, and glidex's checks already assume untrusted bytes; new sources need no core code. |
 
 The decision not to have kinds defined at run time (CRDs) is
 [26-apps.md](26-apps.md) A12.
@@ -311,7 +312,7 @@ they will need, in the terms above:
 |---|---|
 | **Spec \| Code** | Nothing built. |
 | **Tests** | None. |
-| **Not yet** | Everything. Open: §9 questions 4 and 5; E12 not settled. |
+| **Not yet** | Everything. Open: §9 questions 4 and 5. |
 
 ## 12. Changes to other specs (on acceptance)
 
