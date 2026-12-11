@@ -1,9 +1,10 @@
 # Image service
 
-Status: **draft**; IM0 built (§15). I5 settled by the owner on
-2026-12-07, by going ahead with IM0; I1–I4 and I6–I11 are proposed and
-wait for the owner to settle them; §12 keeps the questions
-still open. Extends [10-images.md](10-images.md) (images, downloads, the
+Status: **draft**; IM0 built (§15). Settled by the owner: I5 on
+2026-12-07, by going ahead with IM0; I1–I4, I8, I9 and I11 on
+2026-12-12, the last with the changes recorded in them. I6, I7 and I10
+are proposed, for the milestones that need them; §12 keeps the
+questions still open. Extends [10-images.md](10-images.md) (images, downloads, the
 VM's image fields), [23-kernel-boot.md](23-kernel-boot.md) (kernel images
 and the extractor VM), [24-storage.md](24-storage.md) (image copies per
 location, hyperstor's image volume), [11-security.md](11-security.md)
@@ -73,17 +74,17 @@ This document makes images a service:
 
 | # | Topic | Decision | Why |
 |---|---|---|---|
-| I1 | Where the service lives | Image records, upload, sharing, the checks, quotas and Cedar stay in the core. Only fetching from other systems is a provider (35-extensions.md E12). | Images gate VM creation (`readImage`, a firmware image never a disk, kernel extraction); an extension owning them would hold part of glidex's security. |
-| I2 | Project images | `Image.project`: none for a **cluster image** (today's, managed by `image.manage`), or the project that owns it. A project image's name is unique in its project. A name in a request resolves in the caller's project first, then among cluster images; `project/name` names another project's shared image. | Users manage their own images without operator rights, and today's images keep working unchanged. |
-| I3 | Sharing | A project image may be shared with other projects of its tenant (`shared_with`), with `shareImage`. Unsharing stops new uses only: VMs and disks already using the image keep working. Making an image available to everyone is publishing it as a cluster image, an operator's `image.manage`. | Sharing inside a tenant is the common case; across tenants it is the operator's call (§12 question 2). |
-| I4 | Upload | A resumable upload session: create it with the kind, name, size and optionally the sha256; send the bytes in ranges (`PUT` with `Content-Range`); finish it. glidex computes the sha256 itself and compares it with the one given. Sessions expire after 24 h. | Large images over unreliable links; the digest glidex stores is one it computed. |
+| I1 | Where the service lives (*settled 2026-12-12*) | Image records, upload, sharing, the checks, quotas and Cedar stay in the core. Only fetching from other systems is a provider (35-extensions.md E12). | Images gate VM creation (`readImage`, a firmware image never a disk, kernel extraction); an extension owning them would hold part of glidex's security. |
+| I2 | Project images (*settled 2026-12-12*) | `Image.project`: none for a **cluster image** (today's, managed by `image.manage`), or the project that owns it. A project image's name is unique in its project, and **may not be a cluster image's name**: creating one (or publishing a cluster image whose name a project image has) is refused (`409 conflict`). A bare name in a request resolves in the caller's project, then among cluster images; an image shared from another project is named `project/name`, never by its bare name. | Users manage their own images without operator rights, and today's images keep working unchanged. A bare name never means two images, so nobody can upload `ubuntu-24.04` into a project and have a teammate boot it in place of the cluster's. |
+| I3 | Sharing (*settled 2026-12-12*) | A project image may be shared with other projects of its tenant (`shared_with`), with `shareImage`. Unsharing stops new uses only: VMs and disks already using the image keep working. Making an image available to everyone is publishing it as a cluster image, an operator's `image.manage`. | Sharing inside a tenant is the common case; across tenants it is the operator's call (§12 question 2). |
+| I4 | Upload (*settled 2026-12-12*) | A resumable upload session: create it with the kind, name, size and optionally the sha256; send the bytes in ranges (`PUT` with `Content-Range`); finish it. glidex computes the sha256 itself and compares it with the one given. Sessions expire after 24 h. | Large images over unreliable links; the digest glidex stores is one it computed. |
 | I5 | Untrusted bytes are checked confined (*settled 2026-12-07*) | The `qemu-img` runs that read bytes glidex didn't make (uploads, URL and catalog downloads, image sources) run in **`glidex-image-check`**: the oneshot unit `glidex-image-check@<image id>.service`, started by the control plane over D-Bus, as its own system user `glidex-check`, with no network, only the image's work directory visible and writable, and limits on memory, CPU time, file size and wall time (as OpenStack limits `qemu-img info`). A static user, not a dynamic one: a dynamic user's uid can be given to another unit later, which could then write the image files it left. It refuses a backing file, an external data file, encryption, a format other than qcow2 or raw, and a virtual size over the limit, and converts raw to qcow2. Filesystems are still read only inside the extractor VM (23-kernel-boot.md K9). | qemu-img's parsers have had vulnerabilities, and a crafted qcow2 can point at host files; today these run as the control-plane user, which can read the store. |
 | I6 | Home copies | A cluster setting `images.home` names a shared datastore (`shared-dir` or `hyperstor`). Every Ready image then has a **home copy** there, made once when the image becomes Ready; node caches and other datastores' copies are filled from the home copy (24-storage.md §6 sources), not from the URL again. Without `images.home`, copies work as today. | One download per image, uploads stored once, and nodes fill their caches inside the cluster. |
 | I7 | Firmware and kernels from shared storage | A node launching a VM that boots a firmware or kernel image it has no copy of fetches it from the home copy: read from a `shared-dir`, or `StageFile` from a block datastore into the node's cache (35-extensions.md §5.2; hyperstor in-tree first). The sha256 is checked before launch. A node's cached copy is removed when no VM there has used it for a set time (default 7 days). | The hypervisor needs a file; the home copy needn't be one. |
-| I8 | What users may upload | Disk images and kernel images (with an initramfs). **Firmware stays operator-only** (`image.manage`) at first. | A guest can already hand the VMM a kernel of its own (23-kernel-boot.md K11), so a user's kernel adds no exposure; firmware runs earlier in the VMM's start and on QEMU comes with a variable store, so it waits for a review (§12 question 1). |
-| I9 | Quota | A project quota `image_gib`: the stored size of the project's images (the home copy, or the first Ready copy without a home), plus the declared size of its open upload sessions. Cache copies on nodes and datastores are not counted: they are the operator's. | Users can't fill shared storage with uploads; caching stays the operator's decision. |
+| I8 | What users may upload (*settled 2026-12-12*) | Disk images and kernel images (with an initramfs). **Firmware stays operator-only** (`image.manage`) at first. | A guest can already hand the VMM a kernel of its own (23-kernel-boot.md K11), so a user's kernel adds no exposure; firmware runs earlier in the VMM's start and on QEMU comes with a variable store, so it waits for a review (§12 question 1). |
+| I9 | Quota (*settled 2026-12-12*) | A project quota `image_gib`: the stored size of the project's images (the home copy, or the first Ready copy without a home), plus the declared size of its open upload sessions. Cache copies on nodes and datastores are not counted: they are the operator's. **Default 50 GiB**, through the site's `quotas.default` like the other quotas (11-security.md §6.3); `null` there makes it unlimited. | Users can't fill shared storage with uploads; caching stays the operator's decision. Without a default, uploads would be unlimited until an operator set one. |
 | I10 | Metering | A project image's home copy is metered to its project as `image.stored` with the project; cluster images stay host-level as today. | Usage follows who uploaded. |
-| I11 | Records | A project image is a record in the replicated store like a cluster image; its bytes never are. An upload session is a record too (its received ranges, size, expiry), so any server can take the next range after a restart or behind a load balancer (§5). | The same store rules as every resource. |
+| I11 | Records (*settled 2026-12-12*) | A project image is a record in the replicated store like a cluster image; its bytes never are. An upload session is a record too, **written when it is created and when it ends** (finished, cancelled or expired), naming the node that stages its bytes. The ranges received are kept by that node in a file beside the staging file, never in the store; a range sent to any other server is forwarded to the staging node (§5). | One write per range would load the cluster's single write lane (150–300 writes a second for everything, 33-agent-sandboxes.md §0; one disk looping at 25 a second was noticed cluster-wide, #643): a 10 GiB upload in 8 MiB ranges is about 1,300 ranges. The session record is enough to find the staging node and to count the quota. |
 
 ## 3. Data model
 
@@ -106,11 +107,14 @@ pub struct UploadSession {
     pub image: String,              // the Image record it fills, status Uploading
     pub project: String,
     pub size_bytes: u64,            // declared; the quota counts it (I9)
-    pub received: Vec<(u64, u64)>,  // ranges received, merged
-    pub staging: Staging,           // where the bytes go (§5)
-    pub expires_at: u64,            // 24 h after the last range
+    pub node: String,               // the node that stages its bytes (§5)
+    pub created_at: u64,
+    pub ended: Option<SessionEnd>,  // finished, cancelled or expired
 }
 ```
+
+Written twice: at creation and at its end (I11). The ranges received
+and the time of the last one are in `<staging>.ranges` on its node.
 
 `ImageStatus` gains `Uploading { received_bytes }` and `Checking` (I5),
 before `Ready`. The cluster settings gain `images.home` (a datastore id)
@@ -146,21 +150,26 @@ and `images.cache_idle_days` (I7).
 
 1. The session is created with the image (`Uploading`); the quota is
    checked against `size_bytes` (I9).
-2. **Staging.** With a `shared-dir` home, ranges are written to
-   `<home>/images/uploads/<session>.part` (any server can take the
-   next range). Otherwise to the receiving server's
-   `images/uploads/<session>.part`; a range sent to another server is
-   forwarded to that one over the cluster port, as the console relay
-   is (14-clustering.md §8.4).
-3. Each range is written at its offset and recorded; a range already
-   received is accepted again (retries).
+2. **Staging.** The server that creates the session stages it, and is
+   named in it (`node`): its bytes go to `images/uploads/<session>.part`
+   there, or with a `shared-dir` home to `<home>/images/uploads/`. A
+   range sent to another server is forwarded to the staging node over
+   the cluster port, as the console relay is (14-clustering.md §8.4).
+   If the staging node is gone, the session fails and the upload starts
+   again.
+3. Each range is written at its offset and noted in
+   `<session>.ranges` beside it (fsynced after the data), not in the
+   store; a range already received is accepted again (retries).
+   `GET /images/uploads/{id}` asks the staging node.
 4. **Finish** refuses a session with missing ranges. Then the sha256 is
    computed over the whole file (never from the ranges' digests), and
    compared with the declared one if given; the image goes to `Checking`.
 5. The check (§6) runs; a Ready image goes to its home copy (§7) and
    the staging file is removed.
-6. An expired session is removed with its staging file and its image
-   record (event `UploadExpired`).
+6. A session with no range for 24 h expires: the staging node removes
+   its files and ends the session and its image record in one write
+   (event `UploadExpired`). Finishing and cancelling end it with one
+   write each, too.
 
 ## 6. The confined check
 
@@ -240,9 +249,12 @@ and `images.cache_idle_days` (I7).
 - `base.read-shared` changes to cluster images only; a project image is
   read by its project's roles and by the projects it is shared with.
 - Firmware creation stays `image.manage` (I8).
-- `image_gib` joins the project quotas (11-security.md §6.3), checked
-  under the same lock as the others; `exceedQuota` applies as for every
-  quota.
+- `image_gib` joins the project quotas (11-security.md §6.3), with a
+  default of 50 GiB (I9), checked under the same lock as the others;
+  `exceedQuota` applies as for every quota.
+- Names (I2): a project image can't take a cluster image's name, and
+  publishing can't take a project image's; an image shared from
+  another project is named `project/name`.
 - `image.stored` carries the project for project images (I10).
 
 ## 10. Security considerations
@@ -327,7 +339,7 @@ and `images.cache_idle_days` (I7).
 |---|---|
 | **Spec \| Code** | IM0 built: `glidex-image-check` (`images/check.rs`, binary `bin_image_check.rs`), the unit template `packaging/glidex-image-check@.service.in`, the polkit rule's new unit, the installer's `glidex-check` user and group (the control plane's unit in it), `runner::run_oneshot`; downloads go through it (`verify_and_install`), refusing also encryption and damaged qcow2 (`qemu-img check`). Settings `GLIDEX_IMAGE_CHECK` and `GLIDEX_IMAGE_CHECK_DIR`. |
 | **Tests** | IM0: unit tests of the check on crafted images (a qcow2 taken as it is; a raw image converted into the prepared output; refused: a backing file, an external data file, encryption, over the size limit, a damaged qcow2), of the result's size limit and of the work directory's cleanup; the binary on work directories (convert, refuse a backing file, answer a tool's failure); the oneshot unit through a real systemd, the user's manager (ignored by default: `image_check_unit_tests`, passed on a dev host 2026-12-07); the installer's rendered unit and its sandbox lines, the groups, the polkit rule, the user's creation and removal. On a host: **pass** (the test cluster, 2026-12-07, glidex `461ad62` on the leader only, where a cluster's downloads run): the installer made the `glidex-check` user and group, the binary, the unit and the polkit rule, and put the control plane in the group. A catalog image pulled under a new name ran through `glidex-image-check@<id>` (as `glidex-check`, with no network and only its work directory writable; `Result=success`), went `ready`, and was installed read-only as the control plane's file, with the work directory removed. `systemd-analyze security` rated the unit 0.5, "SAFE". The test image was deleted afterwards. |
-| **Not yet** | IM0 on a host: a raw image's conversion and the refusals (covered by unit tests on crafted images only). `qemu-img` on an image after its check (a disk's overlay, hyperstor's conversion to raw) still runs as the control plane's user, on a file the check passed. A pull cancelled while its check runs removes the work directory, but doesn't stop the unit, which ends on its own. I1–I4 and I6–I11 not settled; IM1–IM4. |
+| **Not yet** | IM0 on a host: a raw image's conversion and the refusals (covered by unit tests on crafted images only). `qemu-img` on an image after its check (a disk's overlay, hyperstor's conversion to raw) still runs as the control plane's user, on a file the check passed. A pull cancelled while its check runs removes the work directory, but doesn't stop the unit, which ends on its own. I6, I7 and I10 not settled; IM1–IM4. |
 
 ## 16. References
 
