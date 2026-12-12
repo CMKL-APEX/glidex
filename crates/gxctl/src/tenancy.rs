@@ -145,6 +145,7 @@ fn cap_line(q: Option<&Quotas>) -> String {
         ("networks", q.networks),
         ("routers", q.routers),
         ("external_ips", q.external_ips),
+        ("image_gib", q.image_gib),
     ]
     .iter()
     .filter_map(|(k, v)| v.map(|v| format!("{k}={v}")))
@@ -753,6 +754,7 @@ fn parse_cap(args: &[&str]) -> Result<Option<Quotas>, String> {
             "networks" => &mut q.networks,
             "routers" => &mut q.routers,
             "external_ips" => &mut q.external_ips,
+            "image_gib" => &mut q.image_gib,
             // Devices of a pool (spec/22-host-topology.md §9.3).
             k if k.starts_with("devices.") && k.len() > "devices.".len() => {
                 q.devices.insert(k["devices.".len()..].to_string(), v);

@@ -156,13 +156,14 @@ A project's quotas cap what it may hold. Each is a number or unlimited:
 | `networks` | Project networks (2 by default) |
 | `routers` | Project routers (1 by default) |
 | `external_ips` | Outside addresses of routers (1 by default) |
+| `image_gib` | The project's own [images](images-and-disks.md#project-images), in GiB (50 by default) |
 | `devices.<pool>` | Devices VMs ask for from a [device pool](vms.md#devices-from-a-pool), per pool (for example `devices.a100`) |
 
 A request that would go over a quota is refused with the limit, what is
 in use and what was asked for. Administrators may go over a quota; that
 is recorded in the audit log. New projects get the site's default
-quotas: unless the operator changed them, only the last three are
-limited.
+quotas: unless the operator changed them, only `networks`, `routers`,
+`external_ips` and `image_gib` are limited.
 
 **Web UI:** the **Projects** list and the project's **Quotas and usage**
 card show use against each limit, with **Devices: &lt;pool&gt;** for each
@@ -179,7 +180,7 @@ gxctl project quota lab devices.a100=2
 ```
 
 `none` (or `unlimited`) removes a limit; keys you don't name keep their
-value. `gxctl` sets the first six quotas in the table and
+value. `gxctl` sets the first six quotas in the table, `image_gib` and
 `devices.<pool>`; `routers` and `external_ips` are set in the web UI or
 the API.
 

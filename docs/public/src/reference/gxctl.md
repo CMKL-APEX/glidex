@@ -291,7 +291,7 @@ and [Access control](../operator-guide/access-control.md).
 | `tenant opt-in <t> --cluster ID`, `tenant clusters <t> [--available]` | Opt in, with no offer, to a cluster the directory trusts as a whole: admitted or pending by the cluster's setting; `--available` lists those it may opt in to |
 | `directory clusters`, `directory trust-cluster [--offer-file PATH] [--auto-opt-in]`, `directory cluster-set <id> --auto-opt-in on\|off`, `directory untrust-cluster <id>` | Clusters of other organizations that trust the whole directory, with each tenant's status; redeem a directory offer (read from the file or a hidden prompt); opt every tenant in by itself; end the trust for every tenant. Trusting and ending need a recent login |
 | `admission list` | Tenants admitted on this site, with their caps |
-| `admission set <tenant> [key=value… \| unlimited] [--suspend \| --resume]` | Admit a tenant and set its caps: `vms`, `vcpus`, `memory_mib`, `disk_gib`, `running_vms`, `networks`, `routers`, `external_ips`, `devices.<pool>` |
+| `admission set <tenant> [key=value… \| unlimited] [--suspend \| --resume]` | Admit a tenant and set its caps: `vms`, `vcpus`, `memory_mib`, `disk_gib`, `running_vms`, `networks`, `routers`, `external_ips`, `image_gib`, `devices.<pool>` |
 | `admission remove <tenant>` | Remove an admission |
 | `admission offer <tenant> --directory ISSUER [--days N]` | Offer an admission to a tenant of another organization's directory; prints a token once, which its administrator redeems with `tenant opt-in` |
 | `admission offers`, `revoke-offer <id>` | Offers made, open or redeemed; revoke one |

@@ -300,13 +300,14 @@ pub async fn token(client: &ApiClient, args: &[&str]) {
 
 // ---- projects and bindings ----------------------------------------------------
 
-const QUOTA_KEYS: [&str; 6] = [
+const QUOTA_KEYS: [&str; 7] = [
     "vms",
     "vcpus",
     "memory_mib",
     "disk_gib",
     "running_vms",
     "networks",
+    "image_gib",
 ];
 
 fn quota_slot<'a>(q: &'a mut Quotas, k: &str) -> Option<&'a mut Option<u32>> {
@@ -317,6 +318,7 @@ fn quota_slot<'a>(q: &'a mut Quotas, k: &str) -> Option<&'a mut Option<u32>> {
         "disk_gib" => &mut q.disk_gib,
         "running_vms" => &mut q.running_vms,
         "networks" => &mut q.networks,
+        "image_gib" => &mut q.image_gib,
         _ => return None,
     })
 }
@@ -333,6 +335,7 @@ fn usage_of(u: &ProjectUsage, k: &str) -> u32 {
         "disk_gib" => u.disk_gib,
         "running_vms" => u.running_vms,
         "networks" => u.networks,
+        "image_gib" => u.image_gib,
         _ => 0,
     }
 }

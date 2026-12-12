@@ -356,6 +356,9 @@ message Quotas {
   optional uint32 external_ips = 8 [json_name = "external_ips"];
   // Devices of each PCI pool, by pool name; a pool not named is unlimited.
   map<string, uint32> devices = 9;
+  // GiB of the project's own images and open uploads
+  // (spec/36-image-service.md I9).
+  optional uint32 image_gib = 10 [json_name = "image_gib"];
 }
 
 enum AdmissionStatus {

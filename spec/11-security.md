@@ -496,16 +496,19 @@ by name need `?project=`, or resolve within the caller's default project.
 ### 6.3 Quotas
 
 Per project: `vms`, `vcpus`, `memory_mib`, `disk_gib`, `running_vms`,
-`networks` (project networks, default 2). New projects created without
+`networks` (project networks, default 2), `image_gib` (the project's
+own images and open uploads, default 50 GiB, 36-image-service.md I9).
+New projects created without
 explicit quotas get the site default `quotas.default` from
 `control-plane.json` (omitted limits are unlimited, except `networks`,
-which stays 2; `null` is unlimited); the `default` project takes it once,
+which stays 2, and `image_gib`, 50; `null` is unlimited); the `default` project takes it once,
 on the first start that sees it. Unknown quota names are refused. Checked under the `VmManager`
 write lock at create, start, disk create, resize and network create.
 In `control-plane.json`, `null` means unlimited. Over the API (the
 `glidex.tenancy.v1.Quotas` message, 06-rest-api.md) an absent limit is
-unlimited, except that `networks`, `routers` and `external_ips` left out
-of a project's quotas take their defaults; there is no `null`.
+unlimited, except that `networks`, `routers`, `external_ips` and
+`image_gib` left out of a project's quotas take their defaults; there is
+no `null`.
 
 Over quota, the control plane asks Cedar for `exceedQuota` on the
 project. If that is allowed (`system-admin`, through `quota.exceed`),
