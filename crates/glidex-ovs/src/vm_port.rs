@@ -66,7 +66,17 @@ pub struct VmPortSpec {
     /// host backend and by a fallback.
     #[serde(default, skip_serializing_if = "PortBackend::is_host")]
     pub backend: PortBackend,
+    /// Hold the port down (`Some(true)`: a fork's NIC until it is brought
+    /// up; spec/33-agent-sandboxes.md D14), or bring a held port up
+    /// (`Some(false)`); `None` leaves it as it is. Held down, it is plugged
+    /// in but its OpenFlow port is down, so nothing flows either way, and a
+    /// vhost-user NIC still connects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down: Option<bool>,
 }
+
+/// The interface's mark that glidex holds its port down.
+pub const DOWN_KEY: &str = "glidex-down";
 
 fn default_queue_pairs() -> u8 {
     1
@@ -254,7 +264,44 @@ pub fn attach(
             ["link", "set", "dev", port.as_str(), "up"],
         ))?;
     }
+    if let Some(down) = spec.down {
+        hold_down(exec, &spec.bridge, &port, down)?;
+    }
     Ok(binding)
+}
+
+/// Hold `port` down, or bring it up: the OpenFlow port's admin state, and
+/// a mark on the interface saying glidex holds it.
+fn hold_down(exec: &dyn Exec, bridge: &str, port: &str, down: bool) -> Result<(), OvsError> {
+    let state = if down { "down" } else { "up" };
+    if down {
+        vsctl::run(
+            exec,
+            vec![
+                "set".into(),
+                "Interface".into(),
+                port.to_string(),
+                format!("external_ids:{DOWN_KEY}=true"),
+            ],
+        )?;
+    }
+    exec.check(&Cmd::new(
+        Program::OvsOfctl,
+        ["mod-port", bridge, port, state],
+    ))?;
+    if !down {
+        vsctl::run(
+            exec,
+            vec![
+                "remove".into(),
+                "Interface".into(),
+                port.to_string(),
+                "external_ids".into(),
+                DOWN_KEY.to_string(),
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 /// Take a port out of OVS but keep its tap (or vhost-user socket): the first
@@ -350,6 +397,7 @@ mod tests {
             port_security: true,
             allowed_addresses: vec![],
             backend: PortBackend::Host,
+            down: None,
         }
     }
 
@@ -384,6 +432,86 @@ mod tests {
             "{calls:?}"
         );
         assert!(calls.contains(&format!("ovs-vsctl --may-exist add-port gxbr-nat gx1a2b3c4d-0 -- set Interface gx1a2b3c4d-0 external_ids:glidex-owner=glidex external_ids:glidex-role=vm external_ids:glidex-vm-id={VM} external_ids:glidex-nic=0 -- set Port gx1a2b3c4d-0 tag=10")), "{calls:?}");
+    }
+
+    /// A fork's NIC held down (spec/33-agent-sandboxes.md D14): plugged
+    /// in, marked, its OpenFlow port down. Brought up, the port comes up and
+    /// the mark goes. An ordinary NIC is left as it is.
+    #[test]
+    fn a_held_down_port_is_plugged_in_and_down_until_brought_up() {
+        let ofctl = |calls: &[String]| -> Vec<String> {
+            calls
+                .iter()
+                .filter(|c| c.starts_with("ovs-ofctl"))
+                .cloned()
+                .collect()
+        };
+        let exec = RecordingExec::new();
+        exec.on(FIND_BR, bridge("system", true));
+        attach(
+            &exec,
+            &HostCapabilities::default(),
+            &VmPortSpec {
+                down: Some(true),
+                ..spec(VmPortKind::Tap)
+            },
+            1000,
+        )
+        .unwrap();
+        let calls = exec.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains("add-port gxbr-nat gx1a2b3c4d-0")),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&format!(
+                "ovs-vsctl set Interface gx1a2b3c4d-0 external_ids:{DOWN_KEY}=true"
+            )),
+            "{calls:?}"
+        );
+        assert_eq!(
+            ofctl(&calls),
+            ["ovs-ofctl mod-port gxbr-nat gx1a2b3c4d-0 down"]
+        );
+
+        // Brought up.
+        let exec = RecordingExec::new();
+        exec.on(FIND_BR, bridge("system", true));
+        attach(
+            &exec,
+            &HostCapabilities::default(),
+            &VmPortSpec {
+                down: Some(false),
+                ..spec(VmPortKind::Tap)
+            },
+            1000,
+        )
+        .unwrap();
+        let calls = exec.calls();
+        assert_eq!(
+            ofctl(&calls),
+            ["ovs-ofctl mod-port gxbr-nat gx1a2b3c4d-0 up"]
+        );
+        assert!(
+            calls.contains(&format!(
+                "ovs-vsctl remove Interface gx1a2b3c4d-0 external_ids {DOWN_KEY}"
+            )),
+            "{calls:?}"
+        );
+
+        // An ordinary NIC: nothing asked, nothing done.
+        let exec = RecordingExec::new();
+        exec.on(FIND_BR, bridge("system", true));
+        attach(
+            &exec,
+            &HostCapabilities::default(),
+            &spec(VmPortKind::Tap),
+            1000,
+        )
+        .unwrap();
+        assert!(ofctl(&exec.calls()).is_empty(), "{:?}", exec.calls());
     }
 
     #[test]

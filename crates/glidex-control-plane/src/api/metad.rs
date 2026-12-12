@@ -317,6 +317,7 @@ mod tests {
                 metadata_index: Some(index),
                 backend: None,
                 vfio: None,
+                down: false,
             }],
             ..Default::default()
         }

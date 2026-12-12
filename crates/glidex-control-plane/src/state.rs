@@ -4285,6 +4285,22 @@ impl VmManager {
         self.set_networks(vm_id, nets).await
     }
 
+    /// Bring NIC `index` of VM `vm_id` up: a fork's NIC, held down until
+    /// now (spec/33-agent-sandboxes.md D14). Its node's controller plugs
+    /// its port in; one already up is left as it is.
+    pub async fn bring_nic_up(&self, vm_id: &str, index: usize) -> Result<Vm, VmManagerError> {
+        let vm = self.get_vm(vm_id).await?;
+        let mut networks = vm.config().networks.clone();
+        let Some(nic) = networks.get_mut(index) else {
+            return Err(NetError::Invalid(format!("VM {} has no NIC {index}", vm.name)).into());
+        };
+        if !nic.down {
+            return Ok(vm);
+        }
+        nic.down = false;
+        self.set_networks(&vm.id, networks).await
+    }
+
     async fn set_networks(
         &self,
         vm_id: &str,
@@ -7286,6 +7302,7 @@ mod tests {
                 queue_pairs: None,
                 port_security: true,
                 allowed_addresses: vec![],
+                down: false,
             },
             NetworkAttachment {
                 network: "b".into(),
@@ -7293,6 +7310,7 @@ mod tests {
                 queue_pairs: None,
                 port_security: true,
                 allowed_addresses: vec![],
+                down: false,
             },
         ];
         let first = derived(0);
@@ -7477,6 +7495,7 @@ mod tests {
                 metadata_index: None,
                 backend: Some(glidex_dpu::Backend::Dpu),
                 vfio: Some("0000:61:02.3".into()),
+                down: false,
             }];
         }
         let claims = manager.local_device_claims().await;
