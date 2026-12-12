@@ -236,6 +236,42 @@ pub async fn migrate(
     Ok(Proto(StatusCode::OK, svc::migrate_vm(&c, req).await?).into_response())
 }
 
+/// `POST /vms/{id}/checkpoints` (spec/33-agent-sandboxes.md §5.1): `202`
+/// with the checkpoint, pending; its node takes it.
+pub async fn create_checkpoint(c: Caller, Path(id): Path<String>) -> Result<Response, ApiErr> {
+    let req = pb::CreateCheckpointRequest {
+        id,
+        ..Default::default()
+    };
+    Ok(Proto(StatusCode::ACCEPTED, svc::create_checkpoint(&c, req).await?).into_response())
+}
+
+pub async fn list_checkpoints(c: Caller, Path(id): Path<String>) -> Result<Response, ApiErr> {
+    let req = pb::ListCheckpointsRequest {
+        id,
+        ..Default::default()
+    };
+    Ok(Proto(StatusCode::OK, svc::list_checkpoints(&c, req).await?).into_response())
+}
+
+pub async fn get_checkpoint(c: Caller, Path(id): Path<String>) -> Result<Response, ApiErr> {
+    let req = pb::GetCheckpointRequest {
+        id,
+        ..Default::default()
+    };
+    Ok(Proto(StatusCode::OK, svc::get_checkpoint(&c, req).await?).into_response())
+}
+
+/// `DELETE /checkpoints/{id}`: `202` with the checkpoint, its node
+/// removing it.
+pub async fn delete_checkpoint(c: Caller, Path(id): Path<String>) -> Result<Response, ApiErr> {
+    let req = pb::DeleteCheckpointRequest {
+        id,
+        ..Default::default()
+    };
+    Ok(Proto(StatusCode::ACCEPTED, svc::delete_checkpoint(&c, req).await?).into_response())
+}
+
 #[derive(Debug, serde::Deserialize)]
 pub struct StartParams {
     #[serde(default)]

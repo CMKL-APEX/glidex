@@ -218,6 +218,17 @@ pub fn filter_for(db: &Db, node: &str, ws: &WriteSet) -> WriteSet {
         } else if SHARED_DATASTORES.contains(&t) {
             *level.get_or_insert_with(|| node_level(db, node))
                 >= crate::datastore::record::DATASTORE_FEATURE_LEVEL
+        } else if t == TableId::Checkpoints {
+            // A checkpoint is its VM's node's (spec/33-agent-sandboxes.md
+            // D15), and only for a node that knows the table.
+            *level.get_or_insert_with(|| node_level(db, node))
+                >= crate::sandbox::checkpoint::CHECKPOINT_FEATURE_LEVEL
+                && match op {
+                    Op::Put { value, .. } => serde_json::from_slice::<Value>(value)
+                        .map(|v| v["node"] == node)
+                        .unwrap_or(false),
+                    Op::Delete { .. } => true,
+                }
         } else {
             match (t, op) {
                 (TableId::Vms, Op::Put { value, .. }) => serde_json::from_slice::<Value>(value)
@@ -348,7 +359,11 @@ pub fn snapshot_for(db: &Db, node: &str) -> Result<WriteSet, StoreError> {
             || SHARED_DATASTORES.contains(&t)
             || matches!(
                 t,
-                TableId::Vms | TableId::Disks | TableId::Events | TableId::Credentials
+                TableId::Vms
+                    | TableId::Disks
+                    | TableId::Events
+                    | TableId::Credentials
+                    | TableId::Checkpoints
             );
         if !relevant {
             continue;
@@ -625,6 +640,36 @@ pub fn check_status_write(
                         return Err(
                             "a node may not change its own status.awaiting_confirmation".into()
                         );
+                    }
+                }
+            }
+            // A checkpoint's node writes its progress, and removes it once
+            // asked (spec/33-agent-sandboxes.md §5.1).
+            (TableId::Checkpoints, op) => {
+                let cur = get(TableId::Checkpoints, key)?
+                    .ok_or_else(|| format!("checkpoint {key} does not exist"))?;
+                if cur["node"] != node {
+                    return Err(format!("checkpoint {key} is another node's"));
+                }
+                match op {
+                    Op::Delete { .. } => {
+                        if cur["deletion_requested_at"].is_null() {
+                            return Err(format!(
+                                "checkpoint {key} has not been asked to be deleted"
+                            ));
+                        }
+                    }
+                    Op::Put { value, .. } => {
+                        use crate::sandbox::checkpoint::Checkpoint;
+                        let parse = |v: &[u8]| {
+                            serde_json::from_slice::<Checkpoint>(v).map_err(|e| e.to_string())
+                        };
+                        let cur = parse(&serde_json::to_vec(&cur).map_err(|e| e.to_string())?)?;
+                        if !parse(value)?.same_request(&cur) {
+                            return Err(format!(
+                                "a node may change only checkpoint {key}'s progress"
+                            ));
+                        }
                     }
                 }
             }
@@ -1369,6 +1414,102 @@ mod tests {
         };
         assert!(check("new", &row("d1/new")).is_ok());
         assert!(check("new", &row("d1/old")).is_err());
+    }
+
+    /// A checkpoint goes only to its node, and only once that node knows
+    /// the table; that node writes its progress, not its request, and
+    /// removes it only once asked (spec/33-agent-sandboxes.md §5.1).
+    #[test]
+    fn checkpoints_are_their_nodes_and_it_writes_only_their_progress() {
+        use crate::sandbox::checkpoint::{CHECKPOINT_FEATURE_LEVEL, Checkpoint, CheckpointPhase};
+        const LEVEL: u32 = CHECKPOINT_FEATURE_LEVEL;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::create(dir.path().join("db")).unwrap();
+        let node = |level: u32| serde_json::json!({ "status": { "features": { "feature_level": level } } });
+        let c = Checkpoint::new("c1".into(), "vm1".into(), "p1".into(), "n3".into(), 1);
+        db.write(Origin::Api, |tx| -> Result<(), StoreError> {
+            let mut t = tx.open_table(TableId::Nodes.definition())?;
+            t.insert("n2", node(LEVEL - 1).to_string().as_bytes())?;
+            t.insert("n3", node(LEVEL).to_string().as_bytes())?;
+            t.insert("other", node(LEVEL).to_string().as_bytes())?;
+            tx.open_table(TableId::Checkpoints.definition())?
+                .insert("c1", serde_json::to_vec(&c).unwrap().as_slice())?;
+            Ok(())
+        })
+        .unwrap();
+        let cv = serde_json::to_value(&c).unwrap();
+        let ws = WriteSet {
+            format: WRITE_SET_FORMAT,
+            origin: Origin::Api,
+            ops: vec![put(TableId::Checkpoints, "c1", &cv)],
+        };
+        let kept = |n: &str| filter_for(&db, n, &ws).ops.len();
+        assert_eq!(kept("n3"), 1);
+        assert_eq!(kept("other"), 0, "another node's");
+        // A node below the level, even if it were the checkpoint's, gets none.
+        let mut on2 = cv.clone();
+        on2["node"] = "n2".into();
+        let ws2 = WriteSet {
+            ops: vec![put(TableId::Checkpoints, "c1", &on2)],
+            ..ws.clone()
+        };
+        assert_eq!(filter_for(&db, "n2", &ws2).ops.len(), 0);
+        let in_snapshot = |n: &str| {
+            snapshot_for(&db, n)
+                .unwrap()
+                .ops
+                .iter()
+                .filter(|o| o.table() == TableId::Checkpoints)
+                .count()
+        };
+        assert_eq!((in_snapshot("n3"), in_snapshot("other")), (1, 0));
+
+        let check = |n: &str, ws: &WriteSet| {
+            db.write(
+                Origin::Controller,
+                |tx| -> Result<Result<(), String>, StoreError> {
+                    Ok(check_status_write(tx, n, ws))
+                },
+            )
+            .unwrap()
+        };
+        let mut taken = c.clone();
+        taken.phase = CheckpointPhase::Ready;
+        taken.group = Some("g1".into());
+        let progress = WriteSet {
+            format: WRITE_SET_FORMAT,
+            origin: Origin::Controller,
+            ops: vec![put(
+                TableId::Checkpoints,
+                "c1",
+                &serde_json::to_value(&taken).unwrap(),
+            )],
+        };
+        assert!(check("n3", &progress).is_ok());
+        assert!(check("other", &progress).is_err(), "another node's");
+        let mut moved = taken.clone();
+        moved.vm = "vm2".into();
+        let request = WriteSet {
+            ops: vec![put(
+                TableId::Checkpoints,
+                "c1",
+                &serde_json::to_value(&moved).unwrap(),
+            )],
+            ..progress.clone()
+        };
+        assert!(check("n3", &request).unwrap_err().contains("progress"));
+        let removal = WriteSet {
+            ops: vec![Op::Delete {
+                table: TableId::Checkpoints,
+                key: b"c1".to_vec(),
+            }],
+            ..progress.clone()
+        };
+        assert!(
+            check("n3", &removal)
+                .unwrap_err()
+                .contains("not been asked")
+        );
     }
 
     /// spec/14-clustering.md D34: a node reports its own status, but its

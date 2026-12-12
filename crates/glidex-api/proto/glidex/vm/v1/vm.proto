@@ -203,6 +203,41 @@ service VmService {
       rest: "DELETE /vms/{id}/networks/{network}"
     };
   }
+  // Take a checkpoint of a running VM (spec/33-agent-sandboxes.md §5.1):
+  // its node pauses it, snapshots its memory and its hyperstor volumes, and
+  // resumes it. Answers the checkpoint, pending: its phase says when it is
+  // taken.
+  rpc CreateCheckpoint(CreateCheckpointRequest) returns (CreateCheckpointResponse) {
+    option (glidex.api.v1.op) = {
+      action: "checkpointVm"
+      kind: KIND_WRITE
+      rest: "POST /vms/{id}/checkpoints"
+    };
+  }
+  // A VM's checkpoints, oldest first.
+  rpc ListCheckpoints(ListCheckpointsRequest) returns (ListCheckpointsResponse) {
+    option (glidex.api.v1.op) = {
+      action: "readVm"
+      kind: KIND_READ
+      rest: "GET /vms/{id}/checkpoints"
+    };
+  }
+  rpc GetCheckpoint(GetCheckpointRequest) returns (GetCheckpointResponse) {
+    option (glidex.api.v1.op) = {
+      action: "readVm"
+      kind: KIND_READ
+      rest: "GET /checkpoints/{id}"
+    };
+  }
+  // Delete a checkpoint: its node removes its files and its hyperstor
+  // snapshots. Refused while forks made from it exist (spec/33 D21).
+  rpc DeleteCheckpoint(DeleteCheckpointRequest) returns (DeleteCheckpointResponse) {
+    option (glidex.api.v1.op) = {
+      action: "checkpointVm"
+      kind: KIND_WRITE
+      rest: "DELETE /checkpoints/{id}"
+    };
+  }
 }
 
 // The state the API shows, from the observed phase (§7.4).
@@ -910,4 +945,66 @@ message ConsoleRequest {
 message ConsoleResponse {
   // The console's bytes: the replayed log, then the guest's output.
   bytes output = 1;
+}
+
+// A checkpoint of a running VM (spec/33-agent-sandboxes.md §5.1).
+message Checkpoint {
+  string id = 1;
+  // The VM it was taken of, and its name.
+  string vm = 2;
+  string vm_name = 3 [json_name = "vm_name"];
+  // The node holding its memory file.
+  string node = 4;
+  string node_name = 5 [json_name = "node_name"];
+  CheckpointPhase phase = 6;
+  // Why it failed.
+  string message = 7;
+  // How long the VM was paused for it.
+  uint64 stall_ms = 8 [json_name = "stall_ms"];
+  repeated CheckpointDisk disks = 9;
+  google.protobuf.Timestamp created_at = 10 [json_name = "created_at"];
+  google.protobuf.Timestamp taken_at = 11 [json_name = "taken_at"];
+  // Its deletion was asked for; its node is removing it.
+  bool deleting = 12;
+}
+enum CheckpointPhase {
+  CHECKPOINT_PHASE_UNSPECIFIED = 0;
+  // Asked for; its node hasn't started.
+  CHECKPOINT_PHASE_PENDING = 1;
+  // Its node is pausing, snapshotting or resuming the VM.
+  CHECKPOINT_PHASE_TAKING = 2;
+  CHECKPOINT_PHASE_READY = 3;
+  // Not taken: `message` says why. The VM was resumed.
+  CHECKPOINT_PHASE_FAILED = 4;
+}
+// One of the VM's disks in a checkpoint: its hyperstor volume's snapshot.
+message CheckpointDisk {
+  string disk = 1;
+  string volume = 2;
+  uint64 epoch = 3;
+}
+message CreateCheckpointRequest {
+  // The VM, by id or name.
+  string id = 1;
+}
+message CreateCheckpointResponse {
+  Checkpoint checkpoint = 1;
+}
+message ListCheckpointsRequest {
+  string id = 1;
+}
+message ListCheckpointsResponse {
+  repeated Checkpoint checkpoints = 1;
+}
+message GetCheckpointRequest {
+  string id = 1;
+}
+message GetCheckpointResponse {
+  Checkpoint checkpoint = 1;
+}
+message DeleteCheckpointRequest {
+  string id = 1;
+}
+message DeleteCheckpointResponse {
+  Checkpoint checkpoint = 1;
 }

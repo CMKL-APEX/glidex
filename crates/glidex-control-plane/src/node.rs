@@ -249,8 +249,8 @@ pub struct BridgeAddr {
 /// disk's `operation`, kept when the mover writes the disk
 /// (spec/34-operations.md D30). 6: OP4's operation kinds, `detach`,
 /// `rotate-ca` and `evacuate`, whose rows a server of level 5 can't decode
-/// (D32).
-pub const FEATURE_LEVEL: u32 = 6;
+/// (D32). 7: checkpoints (spec/33-agent-sandboxes.md SB1).
+pub const FEATURE_LEVEL: u32 = 7;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Versions {

@@ -852,6 +852,21 @@ impl VmManager {
         if let Some(why) = self.gateway_blocker(&n) {
             return Err(DepartureError::Conflict(why));
         }
+        // A checkpoint's files are on its node, its forks' disks clone its
+        // snapshots here: it doesn't leave with the node
+        // (spec/33-agent-sandboxes.md D21).
+        let held: Vec<String> = crate::sandbox::checkpoint::list(&self.database())
+            .map_err(failed)?
+            .into_iter()
+            .filter(|c| c.node == n.meta.id)
+            .map(|c| c.id)
+            .collect();
+        if !held.is_empty() {
+            return Err(DepartureError::Conflict(format!(
+                "the node holds checkpoints: {}; delete them first",
+                held.join(", ")
+            )));
+        }
         // The other cluster has no record of a registered datastore
         // (spec/24-storage.md §14).
         let mut elsewhere: Vec<String> = self
