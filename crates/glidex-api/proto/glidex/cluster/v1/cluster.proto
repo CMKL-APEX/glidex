@@ -144,6 +144,25 @@ service ClusterService {
       rest: "PUT /cluster/settings/pci"
     };
   }
+  // Where every Ready image keeps its home copy
+  // (spec/36-image-service.md I6): a shared-dir or hyperstor datastore, or
+  // none.
+  rpc GetImageSettings(GetImageSettingsRequest) returns (GetImageSettingsResponse) {
+    option (glidex.api.v1.op) = {
+      action: "readCluster"
+      kind: KIND_READ
+      rest: "GET /cluster/settings/images"
+    };
+  }
+  // Set or clear the images' home. Refused without a cluster, and for a
+  // datastore that isn't shared-dir or hyperstor.
+  rpc PutImageSettings(PutImageSettingsRequest) returns (PutImageSettingsResponse) {
+    option (glidex.api.v1.op) = {
+      action: "configureImages"
+      kind: KIND_WRITE
+      rest: "PUT /cluster/settings/images"
+    };
+  }
   // A suggested shared edge for this cluster.
   rpc GetEdgeDefaults(GetEdgeDefaultsRequest) returns (GetEdgeDefaultsResponse) {
     option (glidex.api.v1.op) = {
@@ -640,6 +659,32 @@ message PutPciSettingsRequest {
 message PutPciSettingsResponse {
   PciSettingsSource source = 1;
   PciSettings settings = 2;
+}
+
+message ImageSettings {
+  // The home datastore's id; empty: no home.
+  string home = 1;
+  // Its name, for display.
+  string home_name = 2 [json_name = "home_name"];
+  string updated_by = 3 [json_name = "updated_by"];
+  google.protobuf.Timestamp updated_at = 4 [json_name = "updated_at"];
+}
+
+message GetImageSettingsRequest {}
+message GetImageSettingsResponse {
+  ImageSettings settings = 1;
+}
+
+message PutImageSettingsRequest {
+  // A datastore's id or name; empty clears the home.
+  string home = 1;
+  // Accepted and ignored, as in `PutOvnSettingsRequest`.
+  optional string home_name = 2 [json_name = "home_name"];
+  optional string updated_by = 3 [json_name = "updated_by"];
+  optional google.protobuf.Timestamp updated_at = 4 [json_name = "updated_at"];
+}
+message PutImageSettingsResponse {
+  ImageSettings settings = 1;
 }
 
 message GetEdgeDefaultsRequest {}

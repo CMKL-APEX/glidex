@@ -11,6 +11,7 @@ pub mod datastore;
 pub mod devaccess;
 pub mod directory;
 pub mod hypervisor;
+pub mod image_settings;
 pub mod images;
 pub mod instance;
 pub mod ipam;

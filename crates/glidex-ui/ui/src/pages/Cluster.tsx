@@ -15,6 +15,7 @@ import { PHASE_KIND } from "./HostDetail";
 import { ClusterCa, DangerZone, InitCluster } from "../components/ClusterLifecycle";
 import { OvnCard, TunnelMatrix, useOvnOverview, useTunnels } from "../components/OvnViews";
 import DevicePools from "../components/DevicePools";
+import ImageHome from "../components/ImageHome";
 import { OvnOff, OvnOutdated, OvnSettingsDialog } from "../components/OvnSettings";
 import type { OvnSettingsView } from "../types";
 
@@ -424,6 +425,7 @@ export default function Cluster() {
       )}
       {ovnSettingsOpen && ovnView && <OvnSettingsDialog view={ovnView} onClose={() => setOvnSettingsOpen(false)} onDone={() => setOvnTick((x) => x + 1)} />}
       <DevicePools />
+      <ImageHome />
       <ClusterCa status={summary} nodes={current} onDone={refreshAll} />
       <DangerZone status={summary} onDone={refreshAll} />
 

@@ -74,6 +74,8 @@ const HOST_ACTION_RESOURCE = {
   configureOvn: "Cluster",
   // Device pools and grants as a cluster setting (spec/22-host-topology.md H20).
   configurePciPools: "Cluster",
+  // The images' home datastore (spec/36-image-service.md I6).
+  configureImages: "Cluster",
   // Tenants, admissions and login connectors (spec/19-tenancy.md §14); the
   // per-tenant actions are checked on each tenant by its page.
   listTenants: "Directory",

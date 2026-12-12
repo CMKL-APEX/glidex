@@ -779,6 +779,18 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
     )
     .add(
         "GET",
+        "/cluster/settings/images",
+        "readCluster",
+        get(cluster::get_image_settings),
+    )
+    .add(
+        "PUT",
+        "/cluster/settings/images",
+        "configureImages",
+        axum::routing::put(cluster::put_image_settings),
+    )
+    .add(
+        "GET",
         "/cluster/settings/ovn/edge-defaults",
         "readCluster",
         get(cluster::edge_defaults),
