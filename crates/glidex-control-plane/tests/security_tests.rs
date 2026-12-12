@@ -3616,3 +3616,117 @@ async fn a_kernel_upload_carries_its_initramfs() {
         assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     }
 }
+
+/// Publishing (spec/36-image-service.md §4, IM1 task 7): an image admin
+/// who can read a project image publishes it as a cluster image, under a
+/// name no image has; a project's editor can't, nor an image admin who
+/// can't read it. Everyone then reads it; the project image stays.
+#[tokio::test]
+async fn a_project_image_is_published_as_a_cluster_image() {
+    let h = harness();
+    let (pa, pb) = (h.project("pa"), h.project("pb"));
+    let (alice, bob, carol, dave) = (
+        h.user("alice"),
+        h.user("bob"),
+        h.user("carol"),
+        h.user("dave"),
+    );
+    h.link(
+        "role.editor",
+        Ent::User(alice.clone()),
+        Ent::Project(pa.clone()),
+    );
+    h.link(
+        "role.editor",
+        Ent::User(bob.clone()),
+        Ent::Project(pb.clone()),
+    );
+    h.link("role.image-admin", Ent::User(carol.clone()), Ent::Cluster);
+    h.link(
+        "role.viewer",
+        Ent::User(carol.clone()),
+        Ent::Project(pa.clone()),
+    );
+    h.link("role.image-admin", Ent::User(dave.clone()), Ent::Cluster);
+    let [a, b, c, d] = [&alice, &bob, &carol, &dave].map(|u| As::Bearer(h.token(u)));
+    h.app
+        .manager
+        .__put_image_for_tests(&image_record("img-base", "base", None));
+
+    // A kernel uploaded into pa (no qemu-img needed).
+    let hex = |d: &[u8]| -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(d)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let mut kernel = vec![0u8; 32 * 1024];
+    kernel[0x202..0x206].copy_from_slice(b"HdrS");
+    kernel[0x206..0x208].copy_from_slice(&0x020fu16.to_le_bytes());
+    kernel[0x236..0x238].copy_from_slice(&0x7fu16.to_le_bytes());
+    let start = json!({"name": "vmlinuz", "kind": "IMAGE_KIND_KERNEL", "arch": "ARCH_X86_64",
+        "size_bytes": kernel.len(), "sha256": hex(&kernel)});
+    let (s, v, _) = h
+        .call(
+            "POST",
+            &format!("/projects/{pa}/images/uploads"),
+            Some(start),
+            &a,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["image"]["id"].as_str().unwrap().to_string();
+    let hd = [(
+        "content-range",
+        format!("bytes 0-{}/{}", kernel.len() - 1, kernel.len()),
+    )];
+    let uri = format!("/images/uploads/{id}");
+    let (s, v) = h.call_raw("PUT", &uri, kernel.clone(), &hd, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v, _) = h.call("POST", &format!("{uri}/finish"), None, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let publish = format!("/images/{id}/publish");
+    let named = |n: &str| Some(json!({"name": n}));
+    // Its project's editor isn't an image admin; an image admin who can't
+    // read it doesn't find it; another project can't see it yet.
+    let (s, _, _) = h.call("POST", &publish, named("vmlinuz-shared"), &a).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = h.call("POST", &publish, named("vmlinuz-shared"), &d).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _, _) = h.call("GET", &format!("/images/{id}"), None, &b).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // A name an image has, the project image's own included (I2).
+    for taken in ["vmlinuz", "base"] {
+        let (s, v, _) = h.call("POST", &publish, named(taken), &c).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{taken}: {v}");
+    }
+
+    let (s, v, _) = h.call("POST", &publish, named("vmlinuz-shared"), &c).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let img = &v["image"];
+    let pid = img["id"].as_str().unwrap().to_string();
+    assert_ne!(pid, id);
+    assert!(img["project"].is_null(), "a cluster image: {v}");
+    assert_eq!(img["status"]["state"], "IMAGE_STATE_READY", "{v}");
+    assert_eq!(img["sha256"], hex(&kernel), "the same bytes: {v}");
+    assert_eq!(img["source"]["published"]["image_id"], id.as_str(), "{v}");
+    assert_eq!(img["source"]["published"]["project"], pa.as_str(), "{v}");
+    // Another project reads it, by id and by name; pa's image stays its own.
+    let (s, v, _) = h.call("GET", "/images/vmlinuz-shared", None, &b).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v, _) = h.call("GET", &format!("/images/{id}"), None, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["image"]["project"], pa.as_str(), "{v}");
+    // A cluster image isn't published again.
+    let (s, _, _) = h
+        .call(
+            "POST",
+            &format!("/images/{pid}/publish"),
+            named("again"),
+            &c,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}

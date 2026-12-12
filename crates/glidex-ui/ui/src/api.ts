@@ -1116,6 +1116,9 @@ export const uploadImageRange = (id: string, start: number, bytes: Blob, total: 
 /** End an upload: the image is checked, then ready or failed. */
 export const finishImageUpload = (id: string) =>
   rpc(ImageService.method.finishImageUpload, { id }).then((r) => r.image as ImageInfo);
+/** A project image as a new cluster image `name`, with the same bytes (spec/36-image-service.md §4). */
+export const publishImage = (id: string, name: string) =>
+  rpc(ImageService.method.publishImage, { id, name }).then((r) => r.image as ImageInfo);
 /** The projects a project image is shared with, all of them (I3). */
 export const shareImage = (id: string, sharedWith: string[]) =>
   rpc(ImageService.method.shareImage, { id, shared_with: sharedWith }).then((r) => r.image as ImageInfo);

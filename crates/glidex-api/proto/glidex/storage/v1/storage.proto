@@ -204,6 +204,16 @@ service ImageService {
       rest: "PATCH /images/{id}"
     };
   }
+  // Publish a project image as a cluster image (spec/36-image-service.md
+  // §4): a new image, everyone's, with the same bytes, under a name no
+  // image has (I2). The project image stays as it is.
+  rpc PublishImage(PublishImageRequest) returns (PublishImageResponse) {
+    option (glidex.api.v1.op) = {
+      action: "publishImage"
+      kind: KIND_WRITE
+      rest: "POST /images/{id}/publish"
+    };
+  }
   // Start uploading a disk image into a project (spec/36-image-service.md
   // §4, §5): the image, `Uploading`. Its bytes go in ranges, over REST only
   // (`PUT /images/uploads/{id}` with `Content-Range`, at most
@@ -288,7 +298,14 @@ message ImageSource {
     ExtractedSource extracted = 5;
     // Uploaded into its project (spec/36-image-service.md I4).
     UploadSource upload = 6;
+    // A project image published as a cluster image.
+    PublishedSource published = 7;
   }
+}
+message PublishedSource {
+  // The project image, and its project, at the time.
+  string image_id = 1 [json_name = "image_id"];
+  string project = 2;
 }
 message UploadSource {
   // What the uploader declared; the image's own sha256 is computed.
@@ -784,6 +801,7 @@ message CreateDiskRequest {
   // else `local` (spec/24-storage.md S13).
   optional string datastore = 11;
 }
+
 // The answer to a disk write (spec/12-reconciliation.md §12.3).
 message CreateDiskResponse {
   Disk disk = 1;
@@ -1099,6 +1117,16 @@ message ShareImageResponse {
   Image image = 1;
 }
 
+message PublishImageRequest {
+  // Id, or `<project>/<name>`.
+  string id = 1;
+  // The cluster image's name: one no image has, the project image's
+  // included (I2).
+  string name = 2;
+}
+message PublishImageResponse {
+  Image image = 1;
+}
 message CreateImageUploadRequest {
   // Id or name.
   string project = 1;

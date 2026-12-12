@@ -518,7 +518,9 @@ impl ImageManager {
                 }
                 // `kernel_from` names its own (extract.rs); an upload is
                 // never pulled.
-                ImageSource::Extracted { .. } | ImageSource::Upload { .. } => "kernel".to_string(),
+                ImageSource::Extracted { .. }
+                | ImageSource::Upload { .. }
+                | ImageSource::Published { .. } => "kernel".to_string(),
                 ImageSource::Url { url, .. } => {
                     let file = catalog::url_file_name(url);
                     let stem = file.split('.').next().unwrap_or(file);
@@ -576,6 +578,7 @@ impl ImageManager {
                     | ImageSource::Catalog { .. }
                     | ImageSource::Host { .. }
                     | ImageSource::Upload { .. }
+                    | ImageSource::Published { .. }
                     | ImageSource::Extracted { .. } => String::new(),
                 },
                 vars_url,

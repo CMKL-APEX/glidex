@@ -366,6 +366,15 @@ impl VmManager {
             .iter()
             .filter(|(p, _)| *p == "main")
             .all(|(_, f)| f.exists());
+        // A published image whose project image this node has: linked
+        // (spec/36-image-service.md §4), needed here or not, so that every
+        // node with the bytes holds it.
+        if !have && matches!(img.status, ImageStatus::Ready) {
+            match self.images.link_published(img) {
+                Ok(linked) => have = linked,
+                Err(e) => tracing::warn!(image = %img.name, "linking its files: {e}"),
+            }
+        }
         // A file this node already has for it, unrecorded (a host that
         // joined, §9.2.3): adopted, whether or not it is needed here.
         if !have && matches!(img.status, ImageStatus::Ready) {

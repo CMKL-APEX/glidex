@@ -4958,6 +4958,33 @@ impl VmManager {
         Ok(self.images.image_response(&img, false))
     }
 
+    /// Publish project image `key` (an id) as cluster image `name`
+    /// (spec/36-image-service.md §4): a new image with the same bytes,
+    /// linked where the project image's files are.
+    pub async fn publish_image(
+        &self,
+        key: &str,
+        name: &str,
+    ) -> Result<ImageResponse, VmManagerError> {
+        let images = self.images.clone();
+        let (key, name) = (key.to_string(), name.to_string());
+        let img = tokio::task::spawn_blocking(move || images.publish_image(&key, &name))
+            .await
+            .map_err(|e| VmManagerError::PersistenceError(e.to_string()))??;
+        if let crate::images::ImageSource::Published {
+            image_id, project, ..
+        } = &img.source
+        {
+            self.image_event(
+                &img.id,
+                crate::store::EventKind::Normal,
+                "Published",
+                format!("from image {image_id} of project {project}"),
+            );
+        }
+        Ok(self.images.image_response(&img, false))
+    }
+
     pub async fn delete_image(
         &self,
         key: &str,

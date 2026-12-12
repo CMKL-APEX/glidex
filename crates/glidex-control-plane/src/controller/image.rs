@@ -190,6 +190,24 @@ impl VmManager {
                     // Another node has the file: this leader fetches it only if it needs it.
                     return again(self.reconcile_image_cache(&img).await);
                 }
+                // A published image's files are linked where its project
+                // image's are: here, or by the nodes that have them;
+                // missing once the project image is gone and no node linked them.
+                if let crate::images::ImageSource::Published { image_id, .. } = &img.source
+                    && !self.images.image_file(&img).exists()
+                {
+                    match self.images.link_published(&img) {
+                        Ok(true) => {}
+                        Err(e) => return Err(e.into()),
+                        Ok(false)
+                            if self.cluster().is_some()
+                                && self.images.get_image(image_id).is_ok() =>
+                        {
+                            return Ok(Some(Duration::from_secs(5)));
+                        }
+                        Ok(false) => {}
+                    }
+                }
                 if !self.images.image_file(&img).exists() {
                     img.status = ImageStatus::Missing;
                     self.images.put_image(&img)?;

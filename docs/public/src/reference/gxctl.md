@@ -150,6 +150,7 @@ Private key files are refused before anything is sent. See
 | `image retry <image> [--no-wait]` | Download a failed image again, or run a failed kernel extraction again: a new [long operation](#long-operations), followed as `image pull` follows one |
 | `image upload <file> [--name N] [--project P] [--sha256 H] [--arch x86_64\|aarch64]` | Upload a disk image (qcow2 or raw) into a project (your default one without `--project`; [Project images](../user-guide/images-and-disks.md#project-images)). The name defaults to the file's. It computes the file's sha256 unless you give it, sends the file in ranges with progress, and finishes it: `Image ready: <name>`, or the check's reason. An interrupted upload goes on with the same command and `--resume <upload id>` (printed when it starts) |
 | `image upload <kernel> --kernel [--initrd F] [--cmdline C]` | Upload a kernel image, with its initramfs |
+| `image publish <image> --name N` | Publish a project image as cluster image `N` (an image admin who can read it); the project image stays |
 | `image share <image> [<project>…]` | Share a project image with those projects of its tenant; the list replaces the one before, and no project stops sharing it |
 | `image rm <image>` | Delete an image; refused (`409`) while a disk uses it, or a VM boots or keeps a kernel image |
 | `disk list`, `disks` | List disks |

@@ -819,6 +819,18 @@ fn help_text() -> String {
         "  {} - Take the kernel out of a disk image",
         "image extract-kernel <name|id>".cyan()
     );
+    line!(
+        "  {} - Upload an image into a project (--resume <id> sends what's missing)",
+        "image upload <file> [--project P] [--name N] [--kernel [--initrd F]]".cyan()
+    );
+    line!(
+        "  {} - Share a project image with other projects of its tenant",
+        "image share <image> [<project>…]".cyan()
+    );
+    line!(
+        "  {} - Publish a project image as a cluster image",
+        "image publish <image> --name N".cyan()
+    );
     line!("  {}   - Delete an image", "image rm <name|id>".cyan());
     line!(
         "  {}    - Datastores, and what each node finds",

@@ -385,6 +385,10 @@ namespace Glidex {
     appliesTo { principal: [User, Token], resource: [Cluster], context: Ctx };
   action deleteImage in ["image.manage", "host-scoped"]
     appliesTo { principal: [User, Token], resource: [Image], context: Ctx };
+  // A project image published as a cluster image, a copy everyone may use
+  // (spec/36-image-service.md §4); the caller must read it too.
+  action publishImage in ["image.manage", "host-scoped"]
+    appliesTo { principal: [User, Token], resource: [Image], context: Ctx };
   // Project images (spec/36-image-service.md §9): readImage, pullImage and
   // deleteImage stay the cluster images'.
   action readProjectImage in ["disk.read", "tenant-scoped"]

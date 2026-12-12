@@ -5,9 +5,10 @@ import { api, del, expect, field, test } from "../fixtures";
 
 const NAME = "e2e-upload.raw";
 const OTHER = "e2e-upload-share";
+const PUBLISHED = "e2e-upload-published";
 
 async function cleanup() {
-  for (const i of ((await api<{ images?: any[] }>("/images")).images ?? []).filter((x) => x.name === NAME)) await del(`/images/${i.id}`);
+  for (const i of ((await api<{ images?: any[] }>("/images")).images ?? []).filter((x) => [NAME, PUBLISHED].includes(x.name))) await del(`/images/${i.id}`);
   for (const p of ((await api<{ projects?: any[] }>("/projects")).projects ?? []).filter((x) => x.name === OTHER)) await del(`/projects/${p.id}`);
 }
 
@@ -70,4 +71,37 @@ test("a stopped upload is resumed from its row", async ({ page }) => {
   await expect(row).toContainText("Ready");
   const img = await api(`/images/${id}`);
   expect(img.status?.state ?? img.image?.status?.state, JSON.stringify(img)).toBe("IMAGE_STATE_READY");
+});
+
+test("publishes a project image as a cluster image", async ({ page }) => {
+  // Uploaded over the API, then published from its row.
+  const size = 2 << 20;
+  const started = await api("/projects/default/images/uploads", { method: "POST", body: { name: NAME, size_bytes: size } });
+  const id = started.image.id;
+  await page.goto("/images");
+  const row = page.getByTestId("disk-images").locator("tr").filter({ hasText: NAME });
+  await row.getByRole("button", { name: "Resume upload…" }).click();
+  await field(page, "Image file").setInputFiles({ name: NAME, mimeType: "application/octet-stream", buffer: Buffer.alloc(size) });
+  await page.getByTestId("image-upload").getByRole("button", { name: "Resume" }).click();
+  await expect(row).toContainText("Ready", { timeout: 60_000 });
+
+  await row.getByRole("button", { name: "Publish…" }).click();
+  const dialog = page.getByTestId("image-publish");
+  // Its own name is taken: a name means one image.
+  await field(page, "Cluster image name").fill(NAME);
+  await dialog.getByRole("button", { name: "Publish" }).click();
+  await expect(dialog).toContainText("publish under another name");
+  await field(page, "Cluster image name").fill(PUBLISHED);
+  await dialog.getByRole("button", { name: "Publish" }).click();
+  await expect(dialog).toBeHidden();
+
+  const published = page.getByTestId("disk-images").locator("tr").filter({ hasText: PUBLISHED });
+  await expect(published).toContainText("Ready");
+  await expect(published).toContainText("published from project default");
+  await expect(published.getByTestId("image-project")).toHaveCount(0);
+  await expect(row.getByTestId("image-project")).toHaveText("in default");
+  const img = ((await api<{ images?: any[] }>("/images")).images ?? []).find((x) => x.name === PUBLISHED);
+  expect(img?.project, JSON.stringify(img)).toBeUndefined();
+  expect(img?.source?.published?.image_id, JSON.stringify(img)).toBe(id);
+  if (process.env.UI_SHOTS) await page.screenshot({ path: `${process.env.UI_SHOTS}/published.png`, fullPage: true });
 });

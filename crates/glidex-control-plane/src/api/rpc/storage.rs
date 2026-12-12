@@ -193,6 +193,14 @@ impl ImageService for Svc {
         op_async!(self, ctx, req, svc::share_image)
     }
 
+    async fn publish_image(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, PublishImageRequest>,
+    ) -> ServiceResult<PublishImageResponse> {
+        op_async!(self, ctx, req, svc::publish_image)
+    }
+
     async fn create_image_upload(
         &self,
         ctx: RequestContext,

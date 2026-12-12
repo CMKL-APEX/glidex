@@ -251,6 +251,20 @@ pub async fn share_image(
     Ok(Proto(StatusCode::OK, svc::share_image(&c, req).await?))
 }
 
+/// `POST /images/{id}/publish` (`publishImage`): `{name}`.
+pub async fn publish_image(
+    c: Caller,
+    Path(id): Path<String>,
+    Json(v): Json<Value>,
+) -> Result<impl IntoResponse, ApiErr> {
+    let mut req: pb::PublishImageRequest = body(v)?;
+    req.id = id;
+    Ok(Proto(
+        StatusCode::CREATED,
+        svc::publish_image(&c, req).await?,
+    ))
+}
+
 pub async fn image_events(c: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, ApiErr> {
     let req = pb::ListImageEventsRequest {
         id,

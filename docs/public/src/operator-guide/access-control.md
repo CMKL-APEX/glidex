@@ -109,7 +109,7 @@ on [one host](#on-one-host-of-a-cluster) instead). Only members of the
 | Role | May |
 |---|---|
 | `auditor` | Read everything (as `viewer` on every project), the policies, the audit log and usage. |
-| `image-admin` | Manage the shared image library. |
+| `image-admin` | Manage the shared image library, and publish a project image it can read as a cluster image. |
 | `monitoring` | Only: read `GET /metrics` ([Metrics](metrics.md)). For a Prometheus scraper's service account. |
 | `net-admin` | Manage host networking: bridges, uplinks, Open vSwitch, PCI devices (prepare, release, cordon) and device pools; read host topology. |
 | `system-admin` | Everything above, as `owner` on every project, plus policies, bindings, cluster membership and admissions, datastores, placing VMs on another node, host paths, and going over quotas. |
