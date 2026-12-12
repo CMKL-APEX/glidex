@@ -1487,6 +1487,25 @@ impl VmManager {
                 .map_err(before_intent)?
                 .map_err(before_intent)?
         };
+        // A fork's first launch restores it instead (spec/33 §5.4).
+        let (args, restore) = if vm.spec.fork_of.is_some() && vm.status.restore_pending {
+            let me = self.arc();
+            let (v, c, api) = (vm.clone(), config.clone(), paths.api_socket.clone());
+            match blocking(move || me.fork_restore(&v, &c, &api))
+                .await
+                .map_err(before_intent)?
+            {
+                Ok(Some((a, r))) => (a, Some(r)),
+                Ok(None) => (args, None),
+                Err(why) => {
+                    return Err(before_intent(HypervisorError::Unsupported(format!(
+                        "restoring the fork: {why}"
+                    ))));
+                }
+            }
+        } else {
+            (args, None)
+        };
         let settings = self.settings();
         let bar_mib = {
             let devices = config.vfio_devices.clone();
@@ -1535,7 +1554,7 @@ impl VmManager {
             cpu_weight: config.effective_cpu_weight(),
             job: false,
             receive: None,
-            restore: None,
+            restore,
         };
         launch
             .write(&paths.launch)
@@ -2177,6 +2196,16 @@ impl VmManager {
         } else {
             VmPhase::Running
         };
+        // A fork's guest runs: restored; it boots from its disks from now
+        // on (spec/33 D12), and its restore directory goes.
+        if st.restore_pending && guest == GuestState::Running {
+            st.restore_pending = false;
+            let dir = crate::sandbox::checkpoint::fork_dir_of(
+                self.db_path().parent().unwrap_or(std::path::Path::new("/")),
+                &vm.id,
+            );
+            let _ = blocking(move || std::fs::remove_dir_all(dir)).await;
+        }
         let now = crate::tenancy::now();
         if let Some(inst) = st.instance.as_mut() {
             if now.saturating_sub(inst.launched_at) >= STABLE_SECS {
