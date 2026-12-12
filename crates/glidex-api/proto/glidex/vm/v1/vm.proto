@@ -247,6 +247,17 @@ service VmService {
       rest: "DELETE /checkpoints/{id}"
     };
   }
+  // Fork a ready checkpoint (spec/33-agent-sandboxes.md §5.4): `count` new
+  // VMs in its VM's project, named `<root>-fork-<n>`, on the checkpoint's
+  // node, each with clones of its disks and its NICs held down, each
+  // restored from it on its first launch. All or none.
+  rpc CreateForks(CreateForksRequest) returns (CreateForksResponse) {
+    option (glidex.api.v1.op) = {
+      action: "forkCheckpoint"
+      kind: KIND_WRITE
+      rest: "POST /checkpoints/{id}/forks"
+    };
+  }
 }
 
 // The state the API shows, from the observed phase (§7.4).
@@ -456,6 +467,21 @@ message Vm {
   // The long operation running on the VM, if any: its migration's
   // (spec/34-operations.md D7). Follow it with `OperationService`.
   optional string operation = 49;
+  // A fork's lineage (spec/33-agent-sandboxes.md D23); unset for a VM
+  // that isn't one.
+  ForkOf fork_of = 50 [json_name = "fork_of"];
+  // A fork not yet restored from its checkpoint: its first launch
+  // restores it.
+  bool restore_pending = 51 [json_name = "restore_pending"];
+}
+
+// What a fork was made from.
+message ForkOf {
+  // The checkpoint, and the VM it is of.
+  string checkpoint = 1;
+  string vm = 2;
+  // The first VM of its lineage.
+  string root = 3;
 }
 
 // A VM's live migration (spec/32-live-migration.md §4).
@@ -1019,6 +1045,15 @@ message DeleteCheckpointRequest {
 }
 message DeleteCheckpointResponse {
   Checkpoint checkpoint = 1;
+}
+message CreateForksRequest {
+  // The checkpoint.
+  string id = 1;
+  // How many forks, 1 to 16.
+  uint32 count = 2;
+}
+message CreateForksResponse {
+  repeated Vm vms = 1;
 }
 message BringNicUpRequest {
   // The VM, by id or name.

@@ -290,6 +290,7 @@ same ids and names.
 |  | `ListCheckpoints` | `GET /vms/{id}/checkpoints` |
 |  | `GetCheckpoint` | `GET /checkpoints/{id}` |
 |  | `DeleteCheckpoint` | `DELETE /checkpoints/{id}` |
+|  | `CreateForks` | `POST /checkpoints/{id}/forks` |
 
 ### `glidex.storage.v1`
 

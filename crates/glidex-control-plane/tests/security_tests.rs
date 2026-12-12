@@ -3277,6 +3277,110 @@ async fn checkpoints_are_their_vms_operators() {
     );
 }
 
+/// Forking a checkpoint (spec/33-agent-sandboxes.md §5.4) is its VM's
+/// operators' (`forkCheckpoint`, D11, D19, D20); a checkpoint not ready is
+/// refused, a count out of range is invalid; a checkpoint with forks can't
+/// be deleted, and says which they are (D21).
+#[tokio::test(flavor = "multi_thread")]
+async fn forking_takes_fork_checkpoint_and_holds_the_checkpoint() {
+    use glidex_control_plane::images::qemu_img::DiskFormat;
+    use glidex_control_plane::images::{Disk, DiskOrigin};
+    use glidex_control_plane::sandbox::checkpoint::{
+        self, Checkpoint, CheckpointDisk, CheckpointPhase,
+    };
+    use glidex_control_plane::store::{Origin, TableId};
+    let h = harness();
+    let pa = h.project("pa");
+    let owner = h.user("owner");
+    let viewer = h.user("viewer");
+    let stranger = h.user("stranger");
+    h.link(
+        "role.owner",
+        Ent::User(owner.clone()),
+        Ent::Project(pa.clone()),
+    );
+    h.link("grant.host-paths", Ent::User(owner.clone()), Ent::Cluster);
+    h.link(
+        "role.viewer",
+        Ent::User(viewer.clone()),
+        Ent::Project(pa.clone()),
+    );
+    let (o, v, x) = (
+        As::Bearer(h.token(&owner)),
+        As::Bearer(h.token(&viewer)),
+        As::Bearer(h.token(&stranger)),
+    );
+    let m = &h.app.manager;
+    let disk = Disk::new(
+        "d-root".into(),
+        "labkit-root".into(),
+        pa.clone(),
+        DiskFormat::Raw,
+        1 << 30,
+        DiskOrigin::Blank,
+    );
+    m.database()
+        .write(
+            Origin::Api,
+            |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                tx.open_table(TableId::Disks.definition())?
+                    .insert("d-root", serde_json::to_vec(&disk).unwrap().as_slice())?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    m.images()
+        .sync_keys(TableId::Disks, &["d-root".to_string()]);
+    let body = json!({
+        "name": "labkit", "project": "pa", "vcpu_count": 1, "mem_size_mib": 128,
+        "kernel_image_path": "/tmp/vmlinux", "kernel_args": "root=/dev/vda1",
+        "root_disk": "d-root",
+    });
+    let (s, vm, _) = h.call("POST", "/vms", Some(body), &o).await;
+    assert_eq!(s, StatusCode::CREATED, "{vm}");
+    let id = vm_of(&vm)["id"].as_str().unwrap().to_string();
+    let mut c = Checkpoint::new("c1".into(), id.clone(), pa.clone(), m.local_node_id(), 1);
+    c.disks = vec![CheckpointDisk {
+        disk: "d-root".into(),
+        volume: "vol-root".into(),
+        epoch: 1,
+    }];
+    checkpoint::create(&m.database(), &c).unwrap();
+
+    let fork = "/checkpoints/c1/forks";
+    let one = || Some(json!({"count": 1}));
+    let (s, e, _) = h.call("POST", fork, one(), &o).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("isn't ready"),
+        "{e}"
+    );
+    c.phase = CheckpointPhase::Ready;
+    checkpoint::put_status(&m.database(), &c).unwrap();
+    let (s, _, _) = h.call("POST", fork, one(), &v).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = h.call("POST", fork, one(), &x).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    for n in [0, 17] {
+        let (s, e, _) = h.call("POST", fork, Some(json!({"count": n})), &o).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    }
+    let (s, f, _) = h.call("POST", fork, one(), &o).await;
+    assert_eq!(s, StatusCode::CREATED, "{f}");
+    let f = &f["vms"][0];
+    assert_eq!(f["name"], "labkit-fork-1", "{f}");
+    assert_eq!(f["fork_of"]["checkpoint"], "c1", "{f}");
+    assert_eq!(f["fork_of"]["root"], id.as_str(), "{f}");
+    assert_eq!(f["restore_pending"], true, "{f}");
+
+    let (s, e, _) = h.call("DELETE", "/checkpoints/c1", None, &o).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("labkit-fork-1"),
+        "{e}"
+    );
+}
+
 /// Bringing a fork's NIC up (spec/33-agent-sandboxes.md D14) changes the
 /// VM: an editor's (`updateVm`), not a viewer's; a NIC the VM doesn't have
 /// is refused.

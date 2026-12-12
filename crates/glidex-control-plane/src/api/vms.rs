@@ -275,6 +275,18 @@ pub async fn get_checkpoint(c: Caller, Path(id): Path<String>) -> Result<Respons
     Ok(Proto(StatusCode::OK, svc::get_checkpoint(&c, req).await?).into_response())
 }
 
+/// `POST /checkpoints/{id}/forks {count}` (spec/33-agent-sandboxes.md
+/// §5.4): `201` with the new VMs.
+pub async fn create_forks(
+    c: Caller,
+    Path(id): Path<String>,
+    Json(v): Json<serde_json::Value>,
+) -> Result<Response, ApiErr> {
+    let mut req: pb::CreateForksRequest = proto_body(v)?;
+    req.id = id;
+    Ok(Proto(StatusCode::CREATED, svc::create_forks(&c, req).await?).into_response())
+}
+
 /// `DELETE /checkpoints/{id}`: `202` with the checkpoint, its node
 /// removing it.
 pub async fn delete_checkpoint(c: Caller, Path(id): Path<String>) -> Result<Response, ApiErr> {

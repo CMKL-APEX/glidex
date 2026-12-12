@@ -253,6 +253,18 @@ pub fn vm_pb_plain(vm: &Vm) -> pb::Vm {
         booted_kernel: vm.status.disk_kernel.as_ref().map(|k| k.image.clone()),
         migration: vm.status.migration.as_ref().map(migration_pb).into(),
         operation: vm.status.operation.clone(),
+        fork_of: vm
+            .spec
+            .fork_of
+            .as_ref()
+            .map(|f| pb::ForkOf {
+                checkpoint: f.checkpoint.clone(),
+                vm: f.vm.clone(),
+                root: f.root.clone(),
+                ..Default::default()
+            })
+            .into(),
+        restore_pending: vm.status.restore_pending,
         previous_kernel: vm
             .status
             .disk_kernel
@@ -972,6 +984,7 @@ pub async fn create_vm(call: &Call, mut req: pb::CreateVmRequest) -> ServiceResu
         stop_grace_secs: req.stop_grace_secs,
         node: req.node.clone(),
         device_nodes,
+        fork: None,
     };
     let config = VmConfig {
         gpus,
@@ -1830,6 +1843,19 @@ pub async fn delete_checkpoint(
     req: pb::DeleteCheckpointRequest,
 ) -> ServiceResult<pb::DeleteCheckpointResponse> {
     let (c, vm) = visible_checkpoint(call, &req.id).await?;
+    // Its forks' disks are clones of its snapshots (D21).
+    let forks = call.manager().forks_of(&c.id).await;
+    if !forks.is_empty() {
+        return Err(ServiceError::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            format!(
+                "checkpoint {} has forks; delete them first: {}",
+                c.id,
+                forks.join(", ")
+            ),
+        ));
+    }
     let asked = crate::sandbox::checkpoint::request_delete(
         &call.manager().database(),
         &c.id,
@@ -1840,6 +1866,40 @@ pub async fn delete_checkpoint(
     call.audit_always();
     Ok(pb::DeleteCheckpointResponse {
         checkpoint: checkpoint_pb(call, &asked, &vm.name).into(),
+        ..Default::default()
+    })
+}
+
+/// `POST /checkpoints/{id}/forks` (spec/33-agent-sandboxes.md §5.4):
+/// the new VMs, each restored from the checkpoint on its first launch.
+pub async fn create_forks(
+    call: &Call,
+    req: pb::CreateForksRequest,
+) -> ServiceResult<pb::CreateForksResponse> {
+    use crate::controller::checkpoint::{FORKS_PER_FAMILY, ForkError};
+    let (c, vm) = visible_checkpoint(call, &req.id).await?;
+    let count = req.count as usize;
+    if !(1..=FORKS_PER_FAMILY).contains(&count) {
+        return Err(ServiceError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+            format!("count must be 1 to {FORKS_PER_FAMILY}"),
+        ));
+    }
+    call.require_admitted(&vm.project)?;
+    let quota = call.quota_mode(&vm.project);
+    let (vms, over) = call
+        .manager()
+        .create_forks(&c, count, quota, &call.actor())
+        .await
+        .map_err(|e| match e {
+            ForkError::Refused(why) => ServiceError::new(StatusCode::CONFLICT, "conflict", why),
+            ForkError::Manager(e) => manager_err(e),
+        })?;
+    call.note_overruns(&over);
+    call.audit_always();
+    Ok(pb::CreateForksResponse {
+        vms: vms.iter().map(|v| vm_pb(call, v)).collect(),
         ..Default::default()
     })
 }

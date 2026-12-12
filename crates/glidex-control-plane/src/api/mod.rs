@@ -280,6 +280,12 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
         "checkpointVm",
         delete(vms::delete_checkpoint),
     )
+    .add(
+        "POST",
+        "/checkpoints/{id}/forks",
+        "forkCheckpoint",
+        post(vms::create_forks),
+    )
     .add("POST", "/vms/{id}/pause", "pauseVm", post(vms::pause))
     .add(
         "POST",
