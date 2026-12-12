@@ -3,7 +3,8 @@
 Status: **draft**; IM0 and IM1 built (§15). Settled by the owner: I5
 on 2026-12-07, by going ahead with IM0; I1–I4, I8, I9 and I11 on
 2026-12-12, the last with the changes recorded in them; I6, I7, I10 and
-I12 (§12's former question 4) on 2026-12-12, as proposed. §12 keeps the
+I12 (§12's former question 4) on 2026-12-12, as proposed; I13 on
+2026-12-12, for IM2's hyperstor home. §12 keeps the
 questions still open. Extends [10-images.md](10-images.md) (images, downloads, the
 VM's image fields), [23-kernel-boot.md](23-kernel-boot.md) (kernel images
 and the extractor VM), [24-storage.md](24-storage.md) (image copies per
@@ -86,6 +87,7 @@ This document makes images a service:
 | I10 | Metering (*settled 2026-12-12*) | A project image's home copy is metered to its project as `image.stored` with the project; cluster images stay host-level as today. | Usage follows who uploaded. |
 | I11 | Records (*settled 2026-12-12*) | A project image is a record in the replicated store like a cluster image; its bytes never are. An upload session is a record too, **written when it is created and when it ends** (finished, cancelled or expired), naming the node that stages its bytes. The ranges received are kept by that node in a file beside the staging file, never in the store; a range sent to any other server is forwarded to the staging node (§5). | One write per range would load the cluster's single write lane (150–300 writes a second for everything, 33-agent-sandboxes.md §0; one disk looping at 25 a second was noticed cluster-wide, #643): a 10 GiB upload in 8 MiB ranges is about 1,300 ranges. The session record is enough to find the staging node and to count the quota. |
 | I12 | The home copy's format on a block datastore (*settled 2026-12-12*) | **Raw**: what hyperstor's image volume holds and its clones need. A node's qcow2 cache copy is converted from it. | One form at home, the one clones use; the conversion is the node's, once per cached copy. |
+| I13 | A cache copy converted from a raw home (*settled 2026-12-12*) | When a raw home copy is written, glidex records the sha256 of its raw content (`raw_sha256`). A node filling its qcow2 cache from a raw home checks what it read against that before converting. Its qcow2 is not the original's bytes, so its copy is marked **derived** and is never a source for another node: they fill from the home or from a copy of the original bytes. | The image's sha256 is of the checked qcow2 and can't verify a converted file; a derived copy serving others would need a second way to check it. |
 
 ## 3. Data model
 
@@ -224,6 +226,10 @@ and `images.cache_idle_days` (I7).
   hyperstor, the image volume of S28).
 - Copies elsewhere (a node's cache, another datastore) name the home
   copy as their source first.
+- A raw home copy (I12) records the sha256 of its raw content
+  (`raw_sha256` on its row); a node's cache filled from it is checked
+  against that and marked derived, never a source for another node
+  (I13).
 - The home copy is pinned: it is removed only with the image.
 - Changing `images.home` makes copies on the new home for every image,
   then lets the old ones go when none is still needed.
@@ -345,7 +351,7 @@ and `images.cache_idle_days` (I7).
 |---|---|---|---|
 | **IM0** confined check | `glidex-image-check` and I5, for today's downloads (built) | | §11's check tests; every catalog image still pulls and boots (on a host: pass, 2026-12-07) |
 | **IM1** project images and upload | I1–I4, I8, I9, I11; §4 API, gxctl and UI, in the tasks below | IM0 | §11 unit, cluster, security and UI tests |
-| **IM2** home copies | I6, I12, §7, with `shared-dir` and hyperstor homes | IM1 | A VM from an uploaded image on a node without a copy, filled from the home copy |
+| **IM2** home copies | I6, I12, I13, §7, with `shared-dir` and hyperstor homes | IM1 | A VM from an uploaded image on a node without a copy, filled from the home copy |
 | **IM3** firmware and kernels from shared storage | I7, §8, `StageFile` for hyperstor | IM2 | A kernel image booted on a node that never had it, from a hyperstor home |
 | **IM4** image sources | 35-extensions.md X4 | IM1, 35-extensions.md X1 | 35-extensions.md X4 |
 | — | Metering by project (I10) | IM1 | The project's usage shows its images' stored size |
@@ -369,6 +375,45 @@ IM1's tasks, one PR each:
    a project image has the name (I2).
 8. **A test in a cluster** (built): an upload staged on one server and
    finished through another, then published.
+
+IM2's tasks, one PR each:
+
+1. **The setting**: `images.home` (a datastore id, or none), kept as
+   one value in the store's settings like the OVN and PCI settings,
+   with who set it and when; `GET`/`PUT /cluster/settings/images`
+   (Cedar `configureImages`, in `image.manage`); refused for a
+   datastore that doesn't exist or isn't `shared-dir` or `hyperstor`,
+   and without a cluster. gxctl `cluster settings images [--home <ds>]`,
+   and the field on the web UI's cluster settings. Nothing uses it yet.
+2. **A `shared-dir` home**: with one set, every Ready image gets its
+   home copy, the row `ds:<home>`, made by a node that holds the file
+   (the store-copy code of 24-storage.md §4.5, now started by the home
+   as well as by a linked disk). The home copy is pinned: it goes only
+   with the image. Existing images get theirs in the background, at
+   most `GLIDEX_MAX_DOWNLOADS` at a time. Changing the home makes the
+   new copies, then lets the old ones go once no linked disk uses them.
+   An image's copies mark the home one (`home: true` in the API, a mark
+   in the UI and in `gxctl image show`).
+3. **Filling from a `shared-dir` home**: a node's cache, and another
+   `shared-dir` datastore's copy, are filled from the home copy first
+   when the node mounts the home (sha256 checked), else from a peer as
+   today. Once the home copy is Ready, the node that downloaded or
+   staged the image lets its own copy go unless it needs it, so an
+   upload is stored once.
+4. **A `hyperstor` home** (I12, I13): the home copy is the image's
+   volume (`image_volume_id`, raw, with its `golden` snapshot), made
+   when the image becomes Ready by a server holding the file, and
+   recorded as `ds:<home>` with the `raw_sha256` computed while it is
+   converted. Linked hyperstor disks clone it as today. A node fills
+   its cache with `hsctl read-volume` into a raw file, checks
+   `raw_sha256`, and converts it to qcow2; that copy is derived (I13)
+   and never a source for another node.
+5. **A test in a cluster** (IM2's acceptance): with a `shared-dir`
+   home, an image uploaded on one server, whose staging copy is let go
+   once the home copy is Ready, is used by a disk on a node that never
+   had it, and that node's copy comes from the home copy (no peer holds
+   one). The `hyperstor` home is a check on a host, in §15, run when
+   the owner agrees.
 
 ## 15. Status
 
