@@ -982,7 +982,15 @@ async fn usage_is_project_scoped_and_exports_are_audited() {
         .unwrap();
     let (pa, pb) = (h.project("pa"), h.project("pb"));
     let meter = h.app.manager.meter().unwrap();
-    let now = glidex_control_plane::metering::now_ms();
+    // The samples below, from a minute ago, must fall in one UTC day:
+    // `GET /usage` is per day by default, and samples either side of
+    // midnight would give the project two rows (#813).
+    let mut now = glidex_control_plane::metering::now_ms();
+    let into_day = now % 86_400_000;
+    if into_day < 90_000 {
+        tokio::time::sleep(std::time::Duration::from_millis(90_000 - into_day)).await;
+        now = glidex_control_plane::metering::now_ms();
+    }
     let mut r = meter.ledger().begin_round(now).unwrap();
     for (p, id) in [(&pa, "vm-a"), (&pb, "vm-b")] {
         let s = Subject::new(SubjectKind::Vm, id, id, Some(p.clone()));
