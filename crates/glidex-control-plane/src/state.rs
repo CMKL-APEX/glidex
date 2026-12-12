@@ -4830,6 +4830,13 @@ impl VmManager {
         )
     }
 
+    /// Put an image record as is (tests: a project image without an
+    /// upload, spec/36-image-service.md).
+    #[doc(hidden)]
+    pub fn __put_image_for_tests(&self, img: &crate::images::Image) {
+        self.images.insert_image_with(img, None).unwrap();
+    }
+
     /// A pull's start as [`VmManager::pull_image`] writes it for a new
     /// download, image `img` (`Downloading`) and, with import operations on,
     /// its operation in one write, and the kernel image named `kernel` a
@@ -4918,6 +4925,39 @@ impl VmManager {
     /// Deleting an image whose pull runs is that pull's cancel
     /// (spec/34-operations.md D29): its operation is asked to stop, as
     /// `actor`, before the delete is written, so it ends `cancelled`.
+    /// Share project image `key` (an id) with `shared_with`, projects of
+    /// its tenant (spec/36-image-service.md I3), replacing the list. Only
+    /// new VMs and disks are affected: those already made keep their image.
+    pub async fn share_image(
+        &self,
+        key: &str,
+        shared_with: Vec<String>,
+    ) -> Result<ImageResponse, VmManagerError> {
+        let mut img = self.images.get_image(key)?;
+        let Some(project) = img.project.clone() else {
+            return Err(invalid(format!(
+                "{} is a cluster image, which every project may use already: only a project image is shared",
+                img.name
+            )));
+        };
+        let same_tenant = self.tenant_scope(&project);
+        let mut list: Vec<String> = Vec::new();
+        for p in shared_with {
+            if p == project || list.contains(&p) {
+                continue;
+            }
+            if !same_tenant(&p) {
+                return Err(invalid(format!(
+                    "project {p} is not of {project}'s tenant: an image is shared within a tenant only"
+                )));
+            }
+            list.push(p);
+        }
+        img.shared_with = list;
+        self.images.put_image(&img)?;
+        Ok(self.images.image_response(&img, false))
+    }
+
     pub async fn delete_image(
         &self,
         key: &str,

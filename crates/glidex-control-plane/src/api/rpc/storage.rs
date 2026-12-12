@@ -184,6 +184,14 @@ impl ImageService for Svc {
     ) -> ServiceResult<ListImageEventsResponse> {
         op_async!(self, ctx, req, svc::image_events)
     }
+
+    async fn share_image(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, ShareImageRequest>,
+    ) -> ServiceResult<ShareImageResponse> {
+        op_async!(self, ctx, req, svc::share_image)
+    }
 }
 
 #[allow(refining_impl_trait)]

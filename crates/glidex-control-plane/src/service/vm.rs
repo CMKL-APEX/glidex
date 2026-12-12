@@ -932,15 +932,13 @@ pub async fn create_vm(call: &Call, mut req: pb::CreateVmRequest) -> ServiceResu
     if names_host_path(&req) {
         call.require_action("useHostPath", Ent::Host, EntitySet::new(), &[])?;
     }
-    for image in req
-        .image
-        .iter()
-        .chain(req.firmware.iter())
-        .chain(req.kernel.iter())
+    // Each image as this project names it, checked for it; the create
+    // then uses what they resolved to (spec/36-image-service.md I2).
+    for key in [&mut req.image, &mut req.firmware, &mut req.kernel]
+        .into_iter()
+        .flatten()
     {
-        let mut es = EntitySet::new();
-        es.image(image);
-        call.require_action("readImage", Ent::Image(image.clone()), es, &[])?;
+        *key = crate::service::storage::image_for(call, key, &project)?.id;
     }
     if let Some(k) = &req.kernel {
         crate::service::storage::require_kernel_for(call, k, &project).await?;
@@ -1424,6 +1422,9 @@ pub async fn update_vm(call: &Call, req: pb::UpdateVmRequest) -> ServiceResult<V
     if let Some(rs) = patch.config.as_mut().and_then(|c| c.devices.as_mut()) {
         resolve_tenant_pools(call, &project, rs)?;
     }
+    if let Some(k) = patch.config.as_mut().and_then(|c| c.kernel.as_mut()) {
+        *k = crate::service::storage::image_for(call, k, &project)?.id;
+    }
     if let Some(p) = patch.power
         && p != vm.spec.power
     {
@@ -1472,9 +1473,6 @@ pub async fn update_vm(call: &Call, req: pb::UpdateVmRequest) -> ServiceResult<V
             .is_some_and(|v| v != cur.kernel_from_disk);
         if let Some(k) = &cp.kernel {
             update = true;
-            let mut kes = EntitySet::new();
-            kes.image(k);
-            call.require_action("readImage", Ent::Image(k.clone()), kes, &[])?;
             crate::service::storage::require_kernel_for(call, k, &project).await?;
         }
         if let Some(cred) = &cp.credential {

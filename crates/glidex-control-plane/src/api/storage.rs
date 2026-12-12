@@ -172,11 +172,17 @@ pub async fn firmware_catalog(
     Ok(Proto(StatusCode::OK, svc::firmware_catalog(&c, req)?))
 }
 
-pub async fn list_images(c: Caller) -> Result<impl IntoResponse, ApiErr> {
-    Ok(Proto(
-        StatusCode::OK,
-        svc::list_images(&c, Default::default()).await?,
-    ))
+/// `?project=`: also the project images shared with that project
+/// (spec/36-image-service.md I3).
+pub async fn list_images(
+    c: Caller,
+    Query(q): Query<ProjectQuery>,
+) -> Result<impl IntoResponse, ApiErr> {
+    let req = pb::ListImagesRequest {
+        project: q.project,
+        ..Default::default()
+    };
+    Ok(Proto(StatusCode::OK, svc::list_images(&c, req).await?))
 }
 
 pub async fn get_image(c: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, ApiErr> {
@@ -232,6 +238,17 @@ pub async fn delete_image(
         None => proto_no_content(),
         Some(_) => Proto(StatusCode::ACCEPTED, r).into_response(),
     })
+}
+
+/// `PATCH /images/{id} {"shared_with": [...]}` (`shareImage`).
+pub async fn share_image(
+    c: Caller,
+    Path(id): Path<String>,
+    Json(v): Json<Value>,
+) -> Result<impl IntoResponse, ApiErr> {
+    let mut req: pb::ShareImageRequest = body(v)?;
+    req.id = id;
+    Ok(Proto(StatusCode::OK, svc::share_image(&c, req).await?))
 }
 
 pub async fn image_events(c: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, ApiErr> {

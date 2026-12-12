@@ -196,6 +196,8 @@ pub fn image_pb(i: &ImageResponse) -> pb::Image {
         deleting: i.deleting.then_some(true),
         for_image: i.for_image.clone(),
         operation: i.operation.clone(),
+        project: i.project.clone(),
+        shared_with: i.shared_with.clone(),
         owner: i.owner.clone(),
         kernel: i
             .kernel
@@ -491,6 +493,10 @@ pub fn firmware_catalog(
 pub(crate) struct ImageScope {
     /// VM id → whether the caller may read it.
     owners: std::collections::HashMap<String, bool>,
+    /// Projects whose shared images the caller lists too
+    /// (spec/36-image-service.md I3): a project it may read, given in the
+    /// request.
+    shared_to: Option<String>,
     vm_names: std::collections::HashSet<String>,
     disk_names: std::collections::HashSet<String>,
 }
@@ -499,6 +505,7 @@ impl ImageScope {
     pub(crate) async fn new(call: &Call) -> Self {
         let mut s = ImageScope {
             owners: Default::default(),
+            shared_to: None,
             vm_names: Default::default(),
             disk_names: Default::default(),
         };
@@ -521,13 +528,25 @@ impl ImageScope {
 
     /// `i` as the caller may see it; `None` if it may not see it at all.
     /// An owned image whose VM is gone is left to those who may delete it.
+    /// A project image is seen by those who may read it in its project,
+    /// and, when it is shared with [`Self::shared_to`], in that listing.
     pub(crate) fn view(&self, call: &Call, mut i: ImageResponse) -> Option<ImageResponse> {
+        if let Some(p) = &i.project {
+            let shared = self
+                .shared_to
+                .as_ref()
+                .is_some_and(|to| i.shared_with.contains(to));
+            let (e, es) = image_entities(&i.id, Some(p), &i.shared_with);
+            if !shared && !call.allowed("readProjectImage", e, es) {
+                return None;
+            }
+        }
         if let Some(owner) = &i.owner {
             let ok = match self.owners.get(owner) {
                 Some(ok) => *ok,
                 None => {
                     let mut es = EntitySet::new();
-                    es.image(&i.id);
+                    es.image(&i.id, None, &[]);
                     call.allowed("deleteImage", Ent::Image(i.id.clone()), es)
                 }
             };
@@ -543,10 +562,13 @@ impl ImageScope {
 
 pub async fn list_images(
     call: &Call,
-    _req: pb::ListImagesRequest,
+    req: pb::ListImagesRequest,
 ) -> ServiceResult<pb::ListImagesResponse> {
     call.require(Ent::Cluster, EntitySet::new())?;
-    let scope = ImageScope::new(call).await;
+    let mut scope = ImageScope::new(call).await;
+    if let Some(p) = req.project.as_deref() {
+        scope.shared_to = Some(call.target_project(Some(p))?);
+    }
     Ok(pb::ListImagesResponse {
         images: call
             .manager()
@@ -560,12 +582,89 @@ pub async fn list_images(
     })
 }
 
-fn require_image(call: &Call, id: &str) -> ServiceResult<()> {
+/// Image `id`'s Cedar entity: a cluster image, or a project image in its
+/// project and shared with `shared_with` (spec/36-image-service.md §9).
+pub(crate) fn image_entities(
+    id: &str,
+    project: Option<&str>,
+    shared_with: &[String],
+) -> (Ent, EntitySet) {
     let mut es = EntitySet::new();
-    es.image(id);
+    es.image(id, project, shared_with);
+    (Ent::Image(id.into()), es)
+}
+
+/// The route's action on image `id` (an id, or a cluster image's name).
+/// On a project image, reading and deleting are its project's actions
+/// (`readProjectImage`, `deleteProjectImage`), and one the caller can't
+/// read is not found.
+fn require_image(call: &Call, id: &str) -> ServiceResult<()> {
     call.set_target(format!("image:{}", id));
-    call.require(Ent::Image(id.into()), es)?;
+    let record = call.manager().images.get_image(id).ok();
+    let Some((i, p)) = record.and_then(|i| i.project.clone().map(|p| (i, p))) else {
+        let (e, es) = image_entities(id, None, &[]);
+        call.require(e, es)?;
+        return Ok(());
+    };
+    call.set_project(&p);
+    let (e, es) = image_entities(&i.id, Some(&p), &i.shared_with);
+    call.require_readable("readProjectImage", e.clone(), es.clone(), "image")?;
+    let action = match call.action {
+        "readImage" => "readProjectImage",
+        "deleteImage" => "deleteProjectImage",
+        other => other,
+    };
+    call.require_action(action, e, es, &[])?;
     Ok(())
+}
+
+/// `<project>/<name>` with the project named by id or by name, a name
+/// being one of `project`'s tenant (names are unique per tenant,
+/// spec/19-tenancy.md D24): as images record it, `<project id>/<name>`.
+/// Any other key is returned as it is.
+fn qualified_image_key(call: &Call, key: &str, project: &str) -> String {
+    let Some((p, name)) = key.split_once('/') else {
+        return key.to_string();
+    };
+    let m = call.manager();
+    let in_tenant = m.tenant_scope(project);
+    let projects = m.projects().list().unwrap_or_default();
+    let id = projects
+        .iter()
+        .find(|x| x.id == p)
+        .or_else(|| projects.iter().find(|x| x.name == p && in_tenant(&x.id)))
+        .map_or(p, |x| x.id.as_str());
+    format!("{id}/{name}")
+}
+
+/// Image `key` as a VM or disk of `project` names it, checked for that
+/// project (spec/36-image-service.md I2, I3): a cluster image the caller
+/// may read, or a project image of that project or shared with it
+/// (`useImage`). What it resolved to is what the create must use.
+pub(crate) fn image_for(call: &Call, key: &str, project: &str) -> ServiceResult<img::Image> {
+    let key = qualified_image_key(call, key, project);
+    let i = call
+        .manager()
+        .images
+        .get_image_in(&key, Some(project))
+        .map_err(|_| {
+            ServiceError::from(crate::api::err(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("image {key} not found"),
+            ))
+        })?;
+    let (e, es) = image_entities(&i.id, i.project.as_deref(), &i.shared_with);
+    if i.project.is_none() {
+        call.require_action("readImage", e.clone(), es.clone(), &[])?;
+    }
+    call.require_action(
+        "useImage",
+        e,
+        es,
+        &[("project", Ent::Project(project.to_string()))],
+    )?;
+    Ok(i)
 }
 
 /// An image by id or name, as the caller may see it: one it may not see
@@ -583,8 +682,20 @@ pub(crate) async fn visible_image(call: &Call, key: &str) -> ServiceResult<Image
 
 /// A VM in `project` may boot kernel image `key`: a kernel another VM owns
 /// (taken from its disk) only in that VM's project.
+/// `key` is an id [`image_for`] resolved and checked.
 pub(crate) async fn require_kernel_for(call: &Call, key: &str, project: &str) -> ServiceResult<()> {
-    let i = visible_image(call, key).await?;
+    let i = call.manager().images.get_image(key).map_err(|_| {
+        ServiceError::from(crate::api::err(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("image {key} not found"),
+        ))
+    })?;
+    // A VM's own kernel another project's VM has is not found, as when
+    // listing (ImageScope).
+    if i.owner.is_some() {
+        visible_image(call, key).await?;
+    }
     if let Some(owner) = &i.owner {
         let same = call
             .manager()
@@ -904,10 +1015,9 @@ pub async fn create_disk(call: &Call, req: pb::CreateDiskRequest) -> ServiceResu
     call.set_project(&project);
     call.require(Ent::Project(project.clone()), project_entities(&project))?;
     call.require_admitted(&project)?;
+    let mut req = req;
     if let Some(image) = &req.image {
-        let mut es = EntitySet::new();
-        es.image(image);
-        call.require_action("readImage", Ent::Image(image.clone()), es, &[])?;
+        req.image = Some(image_for(call, image, &project)?.id);
     }
     let datastore = disk_datastore(call, req.datastore.as_deref())?;
     let r = img::CreateDiskRequest {
@@ -1351,4 +1461,45 @@ pub async fn delete_datastore(
         .await
         .map_err(manager_err)?;
     Ok(pb::DeleteDatastoreResponse::default())
+}
+
+pub async fn share_image(
+    call: &Call,
+    req: pb::ShareImageRequest,
+) -> ServiceResult<pb::ShareImageResponse> {
+    let id = call
+        .manager()
+        .images
+        .get_image(&req.id)
+        .or_else(|e| match req.id.split_once('/') {
+            Some((p, _)) => call
+                .target_project(Some(p))
+                .ok()
+                .and_then(|p| call.manager().images.get_image_in(&req.id, Some(&p)).ok())
+                .ok_or(e),
+            None => Err(e),
+        })
+        .map(|i| i.id)
+        .map_err(|_| {
+            ServiceError::from(crate::api::err(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("image {} not found", req.id),
+            ))
+        })?;
+    require_image(call, &id)?;
+    let targets = req
+        .shared_with
+        .iter()
+        .map(|p| call.target_project(Some(p)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let i = call
+        .manager()
+        .share_image(&id, targets)
+        .await
+        .map_err(manager_err)?;
+    Ok(pb::ShareImageResponse {
+        image: image_pb(&i).into(),
+        ..Default::default()
+    })
 }

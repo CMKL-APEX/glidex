@@ -470,8 +470,26 @@ impl EntitySet {
         self.add(e, json!({ "project": p.json_ref() }), vec![p])
     }
 
-    pub fn image(&mut self, id: &str) -> &mut Self {
-        self.add(Ent::Image(id.into()), json!({}), vec![Ent::Cluster])
+    /// Image `id`: a cluster image (`project: None`), or a project image
+    /// in its project, shared with `shared_with`
+    /// (spec/36-image-service.md I2, I3).
+    pub fn image(&mut self, id: &str, project: Option<&str>, shared_with: &[String]) -> &mut Self {
+        for p in shared_with.iter().map(String::as_str).chain(project) {
+            self.project(p);
+        }
+        let mut attrs = json!({
+            "shared_with": Value::Array(
+                shared_with.iter().map(|p| Ent::Project(p.clone()).json_ref()).collect(),
+            ),
+        });
+        let parent = match project {
+            Some(p) => {
+                attrs["project"] = Ent::Project(p.into()).json_ref();
+                Ent::Project(p.into())
+            }
+            None => Ent::Cluster,
+        };
+        self.add(Ent::Image(id.into()), attrs, vec![parent])
     }
 
     pub fn datastore(&mut self, id: &str) -> &mut Self {

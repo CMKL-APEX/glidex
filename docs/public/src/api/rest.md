@@ -370,12 +370,13 @@ for an aarch64 VM.
 |---|---|---|
 | `GET` | `/images/catalog` | Built-in cloud images for this host's architecture |
 | `GET` | `/images/firmware-catalog` | Built-in UEFI firmware images |
-| `GET` | `/images` | List images |
+| `GET` | `/images` | List images: the cluster's, and the project images you may read. `?project=` also lists the images shared with that project |
 | `POST` | `/images` | Download and verify an image (`catalog`, `url` + `sha256`, or `firmware`); `202` for a new one, `200` with one already in flight. Answers `{image, created, operation}`: `operation` is the `import-image` [operation](#long-operations) that follows a download (a new one, or the running one of the download in flight, which the same pull again answers); absent while some server runs a release before feature level 5, and for a pull that downloads nothing (a host file's import, `kernel_from`). Kernel images: `kind: IMAGE_KIND_KERNEL` with `url`, `initrd_url`, `initrd_sha256` and `cmdline`; `kernel_path` and `initrd_path` (host files); `kernel_from` (extract from a disk image); `with_kernel` (also extract a pulled disk image's kernel). See [Kernel boot](../user-guide/kernel-boot.md#kernel-images) |
 | `GET` | `/images/{id}` | Get an image and its download progress |
 | `DELETE` | `/images/{id}` | Delete, or cancel a download (`?wait=`; `409` while a disk uses it, or a VM boots or keeps a kernel image). Deleting an image whose pull runs cancels the pull's operation, as you |
 | `POST` | `/images/{id}/retry` | Download a failed image again, or run a failed kernel extraction again. Answers `{image, operation}`: a new `import-image` operation, or the running one when the download is in flight already; `409 conflict` with `details.operation` while the operation of the pull that failed hasn't ended yet (a moment) |
 | `GET` | `/images/{id}/events` | The image's last events |
+| `PATCH` | `/images/{id}` | Share a project image with projects of its tenant: `{"shared_with": ["<project>", …]}` replaces the list (`shareImage`, a project editor). VMs and disks already made from it keep it. A cluster image can't be shared: everyone may use it already |
 | `POST` | `/images/{id}/copies` | Cluster: keep a copy on a node (`{node}`) |
 | `DELETE` | `/images/{id}/copies/{node}` | Cluster: drop a node's copy |
 

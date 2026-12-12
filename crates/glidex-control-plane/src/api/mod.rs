@@ -403,6 +403,12 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
         delete(storage::delete_image),
     )
     .add(
+        "PATCH",
+        "/images/{id}",
+        "shareImage",
+        patch(storage::share_image),
+    )
+    .add(
         "POST",
         "/images/{id}/retry",
         "pullImage",

@@ -606,6 +606,8 @@ impl ImageManager {
             owner: None,
             extract_node: None,
             operation: None,
+            project: None,
+            shared_with: Vec::new(),
         };
         if let Some((kernel_file, initrd_file)) = kernel_import {
             // Copied before the record exists, so a failure leaves nothing.

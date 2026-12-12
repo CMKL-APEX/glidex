@@ -128,6 +128,28 @@ image kept in that datastore. The **Images** page lists these copies
 apart from the node copies (*in 1 shared datastore*); they go when the
 image is deleted.
 
+## Project images
+
+Besides the cluster's library, a project can have images of its own.
+Its members will make them by uploading; that isn't available yet, so
+for now this section only says how such images are named, seen and
+shared. A project image is seen and used only in its project, unless it
+is shared:
+
+- In a request, a bare name means a cluster image or your project's own
+  image. A project image can't take a cluster image's name, so a bare
+  name never means two images.
+- Name an image another project shares with yours as
+  `<project>/<name>`, or by its id.
+- A project's editors share its image with other projects of the same
+  tenant: `PATCH /images/{id}` with `{"shared_with": ["<project>"]}`
+  replaces the list. Stopping a share keeps the VMs and disks already
+  made from the image working.
+- `GET /images?project=<project>` lists the images shared with that
+  project, with the cluster's and your own.
+- A project's editors can delete its images; an image a disk still uses
+  can't be deleted, as with any image.
+
 ## Firmware images
 
 VMs that boot a cloud image start through UEFI firmware built for their
