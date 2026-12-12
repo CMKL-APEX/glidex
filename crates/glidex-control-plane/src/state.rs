@@ -7108,9 +7108,18 @@ fn pool_counts(devices: &[crate::models::DeviceRequest]) -> BTreeMap<String, u64
 #[derive(Debug, Clone)]
 pub struct NewUpload {
     pub name: String,
+    /// A disk image's size, or a kernel's alone.
     pub size_bytes: u64,
+    /// A disk image's sha256, or a kernel's.
     pub sha256: Option<String>,
     pub arch: crate::images::catalog::Arch,
+    /// `Disk` or `Kernel`; firmware is operators' (I8).
+    pub kind: crate::images::ImageKind,
+    /// A kernel's initramfs, sent after the kernel in the same upload.
+    pub initrd_size_bytes: Option<u64>,
+    pub initrd_sha256: Option<String>,
+    /// A kernel image's default `kernel_args`.
+    pub cmdline: Option<String>,
 }
 
 /// Uploads into a project (spec/36-image-service.md I4, §5): the record
@@ -7132,39 +7141,77 @@ impl VmManager {
             .get(project)?
             .ok_or_else(|| TenancyError::NotFound(project.to_string()))?;
         crate::images::validate_name("image", &req.name)?;
-        let max = self.images.settings.max_image_size;
+        let settings = &self.images.settings;
+        let kernel = match req.kind {
+            ImageKind::Disk => false,
+            ImageKind::Kernel => true,
+            ImageKind::Firmware => {
+                return Err(invalid(
+                    "firmware isn't uploaded into a project: an operator pulls it (spec/36-image-service.md I8)",
+                ));
+            }
+        };
+        let (max, what) = if kernel {
+            (settings.max_kernel_size, "GLIDEX_MAX_KERNEL_SIZE")
+        } else {
+            (settings.max_image_size, "GLIDEX_MAX_IMAGE_SIZE")
+        };
         if req.size_bytes == 0 || req.size_bytes > max {
             return Err(invalid(format!(
-                "an upload is 1 byte to {} GiB (GLIDEX_MAX_IMAGE_SIZE)",
-                max >> 30
+                "the upload is 1 byte to {} MiB ({what})",
+                max >> 20
             )));
         }
-        let declared = match &req.sha256 {
-            Some(s) => {
-                let s = s.trim().to_ascii_lowercase();
-                if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return Err(invalid("sha256 must be 64 hex characters"));
+        if !kernel && (req.initrd_size_bytes.is_some() || req.cmdline.is_some()) {
+            return Err(invalid(
+                "an initramfs and a command line go with a kernel upload",
+            ));
+        }
+        let initrd = req.initrd_size_bytes.unwrap_or(0);
+        if initrd > settings.max_initrd_size {
+            return Err(invalid(format!(
+                "the initramfs is up to {} MiB (GLIDEX_MAX_INITRD_SIZE)",
+                settings.max_initrd_size >> 20
+            )));
+        }
+        let sha = |v: &Option<String>| -> Result<Option<String>, VmManagerError> {
+            match v {
+                Some(s) => {
+                    let s = s.trim().to_ascii_lowercase();
+                    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(invalid("a sha256 is 64 hex characters"));
+                    }
+                    Ok(Some(s))
                 }
-                Some(s)
+                None => Ok(None),
             }
-            None => None,
         };
+        let declared = sha(&req.sha256)?;
+        let initrd_sha = sha(&req.initrd_sha256)?;
+        if initrd == 0 && initrd_sha.is_some() {
+            return Err(invalid("initrd_sha256 goes with initrd_size_bytes"));
+        }
+        let total = req.size_bytes + initrd;
         let vms = self.vms.write().await;
         self.images.project_image_name_free(project, &req.name)?;
         let usage = self.usage_locked(project, &vms)?;
         let mut bypassed = Vec::new();
         let delta = Delta {
-            image_gib: gib_ceil(req.size_bytes),
+            image_gib: gib_ceil(total),
             ..Default::default()
         };
         self.apply_quotas(&p, &usage, &delta, quota, &mut bypassed, &vms)?;
-        let img: Image = serde_json::from_value(serde_json::json!({
+        let mut img: Image = serde_json::from_value(serde_json::json!({
             "id": uuid::Uuid::new_v4().to_string(),
             "name": req.name,
-            "kind": ImageKind::Disk,
+            "kind": req.kind,
             "source": ImageSource::Upload { declared_sha256: declared },
             "status": ImageStatus::Uploading,
-            "format": crate::images::qemu_img::DiskFormat::Qcow2,
+            "format": if kernel {
+                crate::images::qemu_img::DiskFormat::Raw
+            } else {
+                crate::images::qemu_img::DiskFormat::Qcow2
+            },
             "virtual_size_bytes": 0,
             "file_size_bytes": 0,
             "sha256": "",
@@ -7173,10 +7220,13 @@ impl VmManager {
             "project": project,
             "upload": UploadInfo {
                 node: if self.cluster().is_some() { self.local_node_id() } else { String::new() },
-                size_bytes: req.size_bytes,
+                size_bytes: total,
+                kernel_bytes: kernel.then_some(req.size_bytes),
             },
         }))
         .map_err(|e| VmManagerError::Image(ImageError::Io(e.to_string())))?;
+        img.cmdline = req.cmdline;
+        img.download.initrd_sha256 = initrd_sha;
         self.images.insert_image_with(&img, None)?;
         drop(vms);
         let images = self.images.clone();
@@ -7323,10 +7373,7 @@ impl VmManager {
             .into());
         }
         let done = if self.staged_here(&img) {
-            self.images
-                .finish_upload_files(&img)
-                .await
-                .map(|(info, sha)| (info.virtual_size, info.actual_size, sha))
+            self.images.finish_upload_files(&img).await
         } else {
             let path = format!("/cluster/v1/uploads/{}/finish", img.id);
             match self
@@ -7339,11 +7386,8 @@ impl VmManager {
                 )
                 .await
             {
-                Ok(v) => Ok((
-                    v["virtual_size"].as_u64().unwrap_or(0),
-                    v["actual_size"].as_u64().unwrap_or(0),
-                    v["sha256"].as_str().unwrap_or_default().to_string(),
-                )),
+                Ok(v) => serde_json::from_value::<crate::images::upload::Finished>(v)
+                    .map_err(|e| ImageError::Io(format!("the upload's node answered: {e}"))),
                 Err(VmManagerError::Image(e)) => Err(e),
                 Err(e) => Err(ImageError::Io(e.to_string())),
             }
@@ -7351,12 +7395,8 @@ impl VmManager {
         let mut now = self.images.get_image(id)?;
         now.upload = None;
         let result = match done {
-            Ok((virtual_size, actual_size, sha)) => {
-                now.status = crate::images::ImageStatus::Ready;
-                now.virtual_size_bytes = virtual_size;
-                now.file_size_bytes = actual_size;
-                now.sha256 = sha;
-                now.format = crate::images::qemu_img::DiskFormat::Qcow2;
+            Ok(finished) => {
+                finished.apply(&mut now);
                 Ok(())
             }
             Err(e) => {
@@ -7431,16 +7471,12 @@ impl crate::cluster::runtime::NodeHandlers for HandlersOf {
         Box::pin(async move {
             let m = self.0.upgrade().ok_or((503, "shutting down".to_string()))?;
             let img = staged_upload(&m, id)?;
-            let (info, sha) = m
+            let finished = m
                 .images
                 .finish_upload_files(&img)
                 .await
                 .map_err(upload_err)?;
-            Ok(serde_json::json!({
-                "virtual_size": info.virtual_size,
-                "actual_size": info.actual_size,
-                "sha256": sha,
-            }))
+            serde_json::to_value(finished).map_err(|e| (500, e.to_string()))
         })
     }
 

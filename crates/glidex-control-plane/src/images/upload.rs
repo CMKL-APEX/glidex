@@ -8,7 +8,8 @@
 //! that every byte came, computes the sha256 over the whole file, and gives
 //! it to the confined check (I5) as a download is.
 
-use super::{Image, ImageError, ImageManager, ImageStatus, qemu_img::ImgInfo, safe_stem};
+use super::qemu_img::DiskFormat;
+use super::{FileMeta, Image, ImageError, ImageManager, ImageStatus, safe_stem};
 use std::io::Write;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::PathBuf;
@@ -19,6 +20,36 @@ use std::sync::Arc;
 pub const MAX_RANGE: u64 = 16 << 20;
 /// A session not finished by then is ended, with its image (§5).
 pub const EXPIRY_SECS: u64 = 24 * 3600;
+
+/// What finishing an upload made of it: what the image's record takes
+/// (sent from the staging node to the leader when they differ).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Finished {
+    pub virtual_size: u64,
+    pub file_size: u64,
+    pub sha256: String,
+    pub format: DiskFormat,
+    #[serde(default)]
+    pub kernel_release: Option<String>,
+    #[serde(default)]
+    pub initrd: Option<FileMeta>,
+}
+
+impl Finished {
+    /// `img` as it is once finished: `Ready`, its session ended.
+    pub fn apply(self, img: &mut Image) {
+        img.virtual_size_bytes = self.virtual_size;
+        img.file_size_bytes = self.file_size;
+        img.sha256 = self.sha256;
+        img.format = self.format;
+        if img.is_kernel() {
+            img.kernel_release = self.kernel_release;
+            img.initrd = self.initrd;
+        }
+        img.status = ImageStatus::Ready;
+        img.upload = None;
+    }
+}
 
 /// What an upload has received so far.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -161,7 +192,7 @@ impl ImageManager {
     pub async fn finish_upload_files(
         self: &Arc<Self>,
         img: &Image,
-    ) -> Result<(ImgInfo, String), ImageError> {
+    ) -> Result<Finished, ImageError> {
         let size = uploading(img)?;
         let declared = match &img.source {
             super::ImageSource::Upload { declared_sha256 } => declared_sha256.clone(),
@@ -181,19 +212,120 @@ impl ImageManager {
         let sha = tokio::task::spawn_blocking(move || super::download::sha256_of(&p))
             .await
             .map_err(|e| ImageError::Io(e.to_string()))??;
+        let kernel = img.upload.as_ref().and_then(|u| u.kernel_bytes).is_some();
         if let Some(want) = declared
+            && !kernel
             && !want.eq_ignore_ascii_case(&sha)
         {
             return Err(ImageError::InvalidImage(format!(
                 "the upload's sha256 is {sha}, not the {want} declared"
             )));
         }
+        if let Some(kernel_bytes) = img.upload.as_ref().and_then(|u| u.kernel_bytes) {
+            return self.finish_kernel_upload(img, kernel_bytes, sha).await;
+        }
         // From here the download's steps take it: its `.part`, its check.
         std::fs::rename(&part, self.part_path(&img.id))
             .map_err(|e| ImageError::Io(format!("{}: {}", part.display(), e)))?;
         let _ = std::fs::remove_file(self.upload_ranges(&img.id));
-        self.verify_and_install(&img.id, sha, self.settings.max_image_size)
-            .await
+        let (info, sha) = self
+            .verify_and_install(&img.id, sha, self.settings.max_image_size)
+            .await?;
+        Ok(Finished {
+            virtual_size: info.virtual_size,
+            file_size: info.actual_size,
+            sha256: sha,
+            format: DiskFormat::Qcow2,
+            kernel_release: None,
+            initrd: None,
+        })
+    }
+
+    /// A kernel upload's end (spec/36-image-service.md §4): the kernel and
+    /// the initramfs after it are split into the files a pulled kernel
+    /// image has, each checked against the digest declared for it, then
+    /// installed with a pulled kernel's checks (its header and
+    /// architecture, the size limits; 23-kernel-boot.md K8).
+    async fn finish_kernel_upload(
+        self: &Arc<Self>,
+        img: &Image,
+        kernel_bytes: u64,
+        whole_sha: String,
+    ) -> Result<Finished, ImageError> {
+        let mgr = self.clone();
+        let img = img.clone();
+        tokio::task::spawn_blocking(move || {
+            let part = mgr.upload_part(&img.id);
+            let io = |p: &std::path::Path, e: std::io::Error| {
+                ImageError::Io(format!("{}: {}", p.display(), e))
+            };
+            let size = std::fs::metadata(&part).map_err(|e| io(&part, e))?.len();
+            let initrd_len = size.saturating_sub(kernel_bytes);
+            // The initramfs's bytes go to its own file; the kernel's stay.
+            let initrd = if initrd_len > 0 {
+                let to = mgr.initrd_part_path(&img.id);
+                let mut from = std::fs::File::open(&part).map_err(|e| io(&part, e))?;
+                std::io::Seek::seek(&mut from, std::io::SeekFrom::Start(kernel_bytes))
+                    .map_err(|e| io(&part, e))?;
+                let mut out = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&to)
+                    .map_err(|e| io(&to, e))?;
+                std::io::copy(&mut from, &mut out).map_err(|e| io(&to, e))?;
+                out.sync_all().map_err(|e| io(&to, e))?;
+                let sha = super::download::sha256_of(&to)?;
+                if let Some(want) = &img.download.initrd_sha256
+                    && !want.eq_ignore_ascii_case(&sha)
+                {
+                    return Err(ImageError::InvalidImage(format!(
+                        "the initramfs's sha256 is {sha}, not the {want} declared"
+                    )));
+                }
+                Some(FileMeta {
+                    sha256: sha,
+                    size_bytes: initrd_len,
+                })
+            } else {
+                None
+            };
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&part)
+                .map_err(|e| io(&part, e))?;
+            f.set_len(kernel_bytes).map_err(|e| io(&part, e))?;
+            f.sync_all().map_err(|e| io(&part, e))?;
+            drop(f);
+            let ksha = if initrd.is_some() {
+                super::download::sha256_of(&part)?
+            } else {
+                whole_sha
+            };
+            if let super::ImageSource::Upload {
+                declared_sha256: Some(want),
+            } = &img.source
+                && !want.eq_ignore_ascii_case(&ksha)
+            {
+                return Err(ImageError::InvalidImage(format!(
+                    "the kernel's sha256 is {ksha}, not the {want} declared"
+                )));
+            }
+            std::fs::rename(&part, mgr.part_path(&img.id)).map_err(|e| io(&part, e))?;
+            let _ = std::fs::remove_file(mgr.upload_ranges(&img.id));
+            let k = mgr.install_kernel(&img.id, img.arch, ksha, initrd)?;
+            Ok(Finished {
+                virtual_size: k.size,
+                file_size: k.size + k.initrd.as_ref().map_or(0, |i| i.size_bytes),
+                sha256: k.sha256,
+                format: DiskFormat::Raw,
+                kernel_release: k.release,
+                initrd: k.initrd,
+            })
+        })
+        .await
+        .map_err(|e| ImageError::Io(e.to_string()))?
     }
 
     /// Removes the staged files of uploads that have ended (finished,
