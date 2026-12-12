@@ -99,9 +99,29 @@ forbid (principal, action == Glidex::Action::"offerNetworkShare", resource)
 when { resource has project && resource.project == context.project };
 
 // The shared image library, network names and datastores are visible to
-// every user.
+// every user. A project image is its project's (readProjectImage), not
+// part of the library (spec/36-image-service.md I2).
 @id("base.read-shared")
-permit (principal, action in [Glidex::Action::"readImage", Glidex::Action::"readNetwork", Glidex::Action::"readDatastore"], resource);
+permit (principal, action in [Glidex::Action::"readNetwork", Glidex::Action::"readDatastore"], resource);
+
+@id("base.read-cluster-images")
+permit (principal, action == Glidex::Action::"readImage", resource)
+when { !(resource has project) };
+
+// Which images a project may make VMs and disks from (I3): a cluster
+// image, its own, or one shared with it. A forbid, so no role can widen it.
+@id("base.image-use")
+forbid (principal, action == Glidex::Action::"useImage", resource)
+unless {
+  !(resource has project) ||
+  (resource has project && resource.project == context.project) ||
+  resource.shared_with.contains(context.project)
+};
+
+// Who may create is decided by createVm and createDisk; useImage only
+// checks the image against the project.
+@id("base.image-use-permit")
+permit (principal, action == Glidex::Action::"useImage", resource);
 
 // Every user may put disks on any datastore; a site policy can forbid one
 // to some (spec/24-storage.md §13).

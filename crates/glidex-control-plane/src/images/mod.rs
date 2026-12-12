@@ -328,6 +328,13 @@ pub struct Image {
     /// only once every server has feature level 5 (D30).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
+    /// The project a **project image** belongs to; `None` for a cluster
+    /// image, everyone's (spec/36-image-service.md I2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Projects of the same tenant a project image is shared with (I3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_with: Vec<String>,
 }
 
 impl Image {
@@ -896,6 +903,12 @@ pub struct ImageResponse {
     /// (spec/34-operations.md D29).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
+    /// A project image's project (spec/36-image-service.md I2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The projects a project image is shared with (I3).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared_with: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1768,14 +1781,48 @@ impl ImageManager {
         v
     }
 
-    /// By id, then by name.
+    /// By id, then by a cluster image's name. A project image's name
+    /// means it only within a project: [`get_image_in`](Self::get_image_in).
     pub fn get_image(&self, key: &str) -> Result<Image, ImageError> {
+        self.get_image_in(key, None)
+    }
+
+    /// Image `key` as a request in `project` names it
+    /// (spec/36-image-service.md I2): an id; `<project>/<name>`, that
+    /// project's image; or a bare name, a cluster image's or, with a
+    /// project, that project's own. A cluster image and a project image
+    /// never share a name, so a bare name means one image at most. Whether
+    /// the caller may use what this finds is for the caller to check.
+    pub fn get_image_in(&self, key: &str, project: Option<&str>) -> Result<Image, ImageError> {
         let images = glidex_raftstore::wait::read(&self.images).unwrap();
-        images
-            .get(key)
-            .or_else(|| images.values().find(|i| i.name == key))
+        let found = images.get(key).or_else(|| match key.split_once('/') {
+            Some((p, name)) => images
+                .values()
+                .find(|i| i.project.as_deref() == Some(p) && i.name == name),
+            None => images.values().find(|i| {
+                i.name == key && (i.project.is_none() || i.project.as_deref() == project)
+            }),
+        });
+        found
             .cloned()
             .ok_or_else(|| ImageError::NotFound(format!("image not found: {}", key)))
+    }
+
+    /// Whether `name` is free for a new project image of `project` (I2):
+    /// no cluster image has it, nor another image of that project.
+    pub fn project_image_name_free(&self, project: &str, name: &str) -> Result<(), ImageError> {
+        let images = glidex_raftstore::wait::read(&self.images).unwrap();
+        match images.values().find(|i| {
+            i.name == name && (i.project.is_none() || i.project.as_deref() == Some(project))
+        }) {
+            Some(i) if i.project.is_none() => Err(ImageError::AlreadyExists(format!(
+                "{name} is a cluster image's name: a project image may not take it"
+            ))),
+            Some(_) => Err(ImageError::AlreadyExists(format!(
+                "project {project} already has an image named {name}"
+            ))),
+            None => Ok(()),
+        }
     }
 
     pub fn list_disks(&self) -> Vec<Disk> {
@@ -1913,6 +1960,8 @@ impl ImageManager {
             info,
             deleting: img.deletion_requested_at.is_some(),
             operation: img.operation.clone(),
+            project: img.project.clone(),
+            shared_with: img.shared_with.clone(),
         }
     }
 
@@ -2355,6 +2404,56 @@ mod tests {
         assert!(mgr.disk_response(&d, false).partition_table.is_none());
     }
 
+    /// Names of project images (spec/36-image-service.md I2): a bare name
+    /// is a cluster image's or the project's own, `<project>/<name>` names
+    /// another project's, and a project image can't take a cluster
+    /// image's name.
+    #[test]
+    fn project_image_names_mean_one_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::create(dir.path().join("t.db")).unwrap());
+        let mgr = ImageManager::new(db, ImageSettings::from_env(dir.path())).unwrap();
+        let record = |id: &str, name: &str, project: Option<&str>| -> Image {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": name, "project": project,
+                "source": {"kind": "url", "url": "https://example.com/x", "expected_sha256": null},
+                "status": {"state": "ready"}, "format": "qcow2",
+                "virtual_size_bytes": 1, "file_size_bytes": 1, "sha256": "",
+                "arch": "x86_64", "created_at": 1,
+            }))
+            .unwrap()
+        };
+        mgr.insert_image(&record("c1", "base", None)).unwrap();
+        mgr.insert_image(&record("a1", "mine", Some("pa"))).unwrap();
+        mgr.insert_image(&record("b1", "mine", Some("pb"))).unwrap();
+        let id = |k: &str, p: Option<&str>| mgr.get_image_in(k, p).map(|i| i.id).ok();
+        assert_eq!(id("base", None).as_deref(), Some("c1"));
+        assert_eq!(id("base", Some("pa")).as_deref(), Some("c1"));
+        assert_eq!(id("mine", Some("pa")).as_deref(), Some("a1"));
+        assert_eq!(id("mine", Some("pb")).as_deref(), Some("b1"));
+        // Without a project, or from a third one, a bare name finds no
+        // project's image.
+        assert_eq!(id("mine", None), None);
+        assert_eq!(id("mine", Some("pc")), None);
+        assert_eq!(id("pb/mine", Some("pa")).as_deref(), Some("b1"));
+        assert_eq!(
+            id("b1", Some("pa")).as_deref(),
+            Some("b1"),
+            "by id: the caller checks"
+        );
+        assert_eq!(mgr.get_image("mine").ok().map(|i| i.id), None);
+
+        assert!(matches!(
+            mgr.project_image_name_free("pa", "base"),
+            Err(ImageError::AlreadyExists(_))
+        ));
+        assert!(matches!(
+            mgr.project_image_name_free("pa", "mine"),
+            Err(ImageError::AlreadyExists(_))
+        ));
+        assert!(mgr.project_image_name_free("pc", "mine").is_ok());
+    }
+
     #[test]
     fn image_cannot_be_deleted_while_a_clone_holds_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -2391,6 +2490,8 @@ mod tests {
             owner: None,
             extract_node: None,
             operation: None,
+            project: None,
+            shared_with: Vec::new(),
         };
         mgr.insert_image(&img).unwrap();
         let hold = mgr.hold_image("img-1");

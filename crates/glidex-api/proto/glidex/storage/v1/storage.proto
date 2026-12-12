@@ -194,6 +194,16 @@ service ImageService {
       rest: "GET /images/{id}/events"
     };
   }
+  // Share a project image with other projects of its tenant, or stop
+  // sharing it (spec/36-image-service.md I3): `shared_with` replaces the
+  // list. VMs and disks already made from it keep working.
+  rpc ShareImage(ShareImageRequest) returns (ShareImageResponse) {
+    option (glidex.api.v1.op) = {
+      action: "shareImage"
+      kind: KIND_WRITE
+      rest: "PATCH /images/{id}"
+    };
+  }
 }
 
 enum ImageKind {
@@ -333,6 +343,11 @@ message Image {
   // set while a pull (a download, a retry, or a catalog pull's kernel
   // extraction) that an `import-image` operation follows runs.
   optional string operation = 24;
+  // A project image's project; absent for a cluster image
+  // (spec/36-image-service.md I2).
+  optional string project = 25;
+  // The projects a project image is shared with (I3).
+  repeated string shared_with = 26 [json_name = "shared_with"];
 }
 
 message KernelInfo {
@@ -389,7 +404,11 @@ message GetFirmwareCatalogResponse {
   repeated FirmwareCatalogItem items = 1;
 }
 
-message ListImagesRequest {}
+message ListImagesRequest {
+  // A project the caller may read: also list the project images shared
+  // with it (spec/36-image-service.md I3).
+  optional string project = 1;
+}
 message ListImagesResponse {
   repeated Image images = 1;
 }
@@ -1021,4 +1040,13 @@ message CreateHostTokenResponse {
   google.protobuf.Timestamp expires_at = 5 [json_name = "expires_at"];
   // What to run on the node, with the token in `host.token`.
   string command = 6;
+}
+
+message ShareImageRequest {
+  // Id, or `<project>/<name>`.
+  string id = 1;
+  repeated string shared_with = 2 [json_name = "shared_with"];
+}
+message ShareImageResponse {
+  Image image = 1;
 }

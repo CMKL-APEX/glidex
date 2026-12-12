@@ -2433,8 +2433,13 @@ pub async fn resource_entities(call: &Call, e: &Ent) -> Option<EntitySet> {
             es
         }
         Ent::Image(id) => {
+            let i = m.images.get_image(id).ok();
             let mut es = EntitySet::new();
-            es.image(id);
+            es.image(
+                id,
+                i.as_ref().and_then(|i| i.project.as_deref()),
+                i.as_ref().map_or(&[][..], |i| &i.shared_with[..]),
+            );
             es
         }
         Ent::Datastore(id) => {

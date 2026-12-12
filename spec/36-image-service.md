@@ -240,14 +240,28 @@ and `images.cache_idle_days` (I7).
 
 ## 9. Cedar, quotas, metering
 
-- `entity Image in [Cluster, Project]`: a project image is in its
-  project, so project roles reach it.
-- New actions: `createImage` (Project, group `image.write`),
-  `shareImage` (Image, `image.write`). `deleteImage` on a project image
-  is `image.write` on its project; on a cluster image `image.manage` as
-  today.
-- `base.read-shared` changes to cluster images only; a project image is
-  read by its project's roles and by the projects it is shared with.
+- `entity Image in [Cluster, Project] { project?, shared_with }`: a
+  project image is in its project, so project roles reach it.
+- Every action is in exactly one marker group (tenant-scoped,
+  host-scoped, shared), so a project image has actions of its own,
+  tenant-scoped, beside the cluster images' (`readImage`, `pullImage`,
+  `deleteImage`, which stay as they are):
+  - `readProjectImage` (Image, group `disk.read`);
+  - `createImage` (Project), `shareImage` and `deleteProjectImage`
+    (Image), group `disk.write`: a project's editors manage its images
+    as they manage its disks;
+  - `useImage` (Image, context `project`, marker `shared`, in no group,
+    like `useNetwork`): whether a VM or disk of that project may be made
+    from it. A base forbid allows a cluster image, the project's own, or
+    one shared with it, and a base permit leaves who may create to
+    `createVm` and `createDisk`.
+- `base.read-shared` no longer covers images; `base.read-cluster-images`
+  lets everyone read a cluster image, as before. A project image is read
+  by its project's roles; a project it is shared with lists it with
+  `GET /images?project=<it>`, and uses it by `project/name` or id.
+- A VM or disk create resolves each image as its project names it, checks
+  `readImage` (cluster images) and `useImage`, and creates from the id it
+  resolved to.
 - Firmware creation stays `image.manage` (I8).
 - `image_gib` joins the project quotas (11-security.md §6.3), with a
   default of 50 GiB (I9), checked under the same lock as the others;
@@ -327,19 +341,35 @@ and `images.cache_idle_days` (I7).
 | # | Scope | Needs | Acceptance |
 |---|---|---|---|
 | **IM0** confined check | `glidex-image-check` and I5, for today's downloads (built) | | §11's check tests; every catalog image still pulls and boots (on a host: pass, 2026-12-07) |
-| **IM1** project images and upload | I1–I4, I8, I9, I11; §4 API, gxctl and UI | IM0 | §11 unit, cluster, security and UI tests |
+| **IM1** project images and upload | I1–I4, I8, I9, I11; §4 API, gxctl and UI, in the tasks below | IM0 | §11 unit, cluster, security and UI tests |
 | **IM2** home copies | I6, §7, with `shared-dir` and hyperstor homes | IM1 | A VM from an uploaded image on a node without a copy, filled from the home copy |
 | **IM3** firmware and kernels from shared storage | I7, §8, `StageFile` for hyperstor | IM2 | A kernel image booted on a node that never had it, from a hyperstor home |
 | **IM4** image sources | 35-extensions.md X4 | IM1, 35-extensions.md X1 | 35-extensions.md X4 |
 | — | Metering by project (I10) | IM1 | The project's usage shows its images' stored size |
 
+IM1's tasks, one PR each:
+
+1. **Project images** (built): `Image.project` and `shared_with`, names
+   (I2), the Cedar of §9, `PATCH /images/{id}` (`ShareImage`) and
+   `GET /images?project=`.
+2. **The quota**: `image_gib` end to end (config, API, gxctl, UI), with
+   its 50 GiB default (I9).
+3. **Upload of disk images**: sessions (§3), ranges at the staging node
+   (§5), finish through the check (§6), expiry; `createImage`.
+4. **Upload of kernel images**: the kernel and its initramfs in one
+   session (§4).
+5. **gxctl**: `image upload`, `image share`, the project in `image list`.
+6. **Web UI**: upload from the Images page, sharing, the project.
+7. **Publishing** a project image as a cluster image (§4), refused when
+   a project image has the name (I2).
+
 ## 15. Status
 
 | | |
 |---|---|
-| **Spec \| Code** | IM0 built: `glidex-image-check` (`images/check.rs`, binary `bin_image_check.rs`), the unit template `packaging/glidex-image-check@.service.in`, the polkit rule's new unit, the installer's `glidex-check` user and group (the control plane's unit in it), `runner::run_oneshot`; downloads go through it (`verify_and_install`), refusing also encryption and damaged qcow2 (`qemu-img check`). Settings `GLIDEX_IMAGE_CHECK` and `GLIDEX_IMAGE_CHECK_DIR`. |
-| **Tests** | IM0: unit tests of the check on crafted images (a qcow2 taken as it is; a raw image converted into the prepared output; refused: a backing file, an external data file, encryption, over the size limit, a damaged qcow2), of the result's size limit and of the work directory's cleanup; the binary on work directories (convert, refuse a backing file, answer a tool's failure); the oneshot unit through a real systemd, the user's manager (ignored by default: `image_check_unit_tests`, passed on a dev host 2026-12-07); the installer's rendered unit and its sandbox lines, the groups, the polkit rule, the user's creation and removal. On a host: **pass** (the test cluster, 2026-12-07, glidex `461ad62` on the leader only, where a cluster's downloads run): the installer made the `glidex-check` user and group, the binary, the unit and the polkit rule, and put the control plane in the group. A catalog image pulled under a new name ran through `glidex-image-check@<id>` (as `glidex-check`, with no network and only its work directory writable; `Result=success`), went `ready`, and was installed read-only as the control plane's file, with the work directory removed. `systemd-analyze security` rated the unit 0.5, "SAFE". The test image was deleted afterwards. |
-| **Not yet** | IM0 on a host: a raw image's conversion and the refusals (covered by unit tests on crafted images only). `qemu-img` on an image after its check (a disk's overlay, hyperstor's conversion to raw) still runs as the control plane's user, on a file the check passed. A pull cancelled while its check runs removes the work directory, but doesn't stop the unit, which ends on its own. I6, I7 and I10 not settled; IM1–IM4. |
+| **Spec \| Code** | IM1 task 1 built: `Image.project` and `shared_with`; `get_image_in` resolves a bare name to a cluster image or the project's own and `<project>/<name>` (project by id or by name in the tenant) to another's, and `get_image` without a project finds only cluster images by name; `project_image_name_free` (I2); Cedar `Image in [Cluster, Project]`, `readProjectImage`, `shareImage`, `deleteProjectImage`, `useImage`, `base.read-cluster-images`, `base.image-use`; VM and disk creates and a VM's kernel update resolve each image for their project (`image_for`) and use the id; `ShareImage` (`PATCH /images/{id}`, within the tenant); `ListImages` with `project`. No project image can be made yet (task 3). IM0 built: `glidex-image-check` (`images/check.rs`, binary `bin_image_check.rs`), the unit template `packaging/glidex-image-check@.service.in`, the polkit rule's new unit, the installer's `glidex-check` user and group (the control plane's unit in it), `runner::run_oneshot`; downloads go through it (`verify_and_install`), refusing also encryption and damaged qcow2 (`qemu-img check`). Settings `GLIDEX_IMAGE_CHECK` and `GLIDEX_IMAGE_CHECK_DIR`. |
+| **Tests** | IM1 task 1: a unit test of names (bare, `<project>/<name>`, by id, from another project, the free-name rule); a security test: a project image is listed and read only in its project, can't be used by another project by id, `project/name` or bare name until shared, is shared only by its project's editors, only within the tenant and only as a project image, is then listed with `?project=` and used by `project/name`, and isn't deleted by another project's editor. IM0: unit tests of the check on crafted images (a qcow2 taken as it is; a raw image converted into the prepared output; refused: a backing file, an external data file, encryption, over the size limit, a damaged qcow2), of the result's size limit and of the work directory's cleanup; the binary on work directories (convert, refuse a backing file, answer a tool's failure); the oneshot unit through a real systemd, the user's manager (ignored by default: `image_check_unit_tests`, passed on a dev host 2026-12-07); the installer's rendered unit and its sandbox lines, the groups, the polkit rule, the user's creation and removal. On a host: **pass** (the test cluster, 2026-12-07, glidex `461ad62` on the leader only, where a cluster's downloads run): the installer made the `glidex-check` user and group, the binary, the unit and the polkit rule, and put the control plane in the group. A catalog image pulled under a new name ran through `glidex-image-check@<id>` (as `glidex-check`, with no network and only its work directory writable; `Result=success`), went `ready`, and was installed read-only as the control plane's file, with the work directory removed. `systemd-analyze security` rated the unit 0.5, "SAFE". The test image was deleted afterwards. |
+| **Not yet** | IM0 on a host: a raw image's conversion and the refusals (covered by unit tests on crafted images only). `qemu-img` on an image after its check (a disk's overlay, hyperstor's conversion to raw) still runs as the control plane's user, on a file the check passed. A pull cancelled while its check runs removes the work directory, but doesn't stop the unit, which ends on its own. I6, I7 and I10 not settled; IM1's tasks 2–7, IM2–IM4. |
 
 ## 16. References
 

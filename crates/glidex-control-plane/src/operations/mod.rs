@@ -303,7 +303,7 @@ impl Work {
             // Images aren't a project's: reading one is `readImage` on it.
             Work::ImportImage { image, .. } => {
                 let mut es = EntitySet::new();
-                es.image(image);
+                es.image(image, None, &[]);
                 ("readImage", Ent::Image(image.clone()), es)
             }
             // A node's: reading it is `readNode` on its host (D36, D33).

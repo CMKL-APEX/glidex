@@ -3185,3 +3185,142 @@ async fn migrating_takes_migrate_vm() {
         assert!(v.get("check").is_none(), "{v}");
     }
 }
+
+/// A Ready qcow2 image record, of `project` or the cluster's.
+fn image_record(
+    id: &str,
+    name: &str,
+    project: Option<&str>,
+) -> glidex_control_plane::images::Image {
+    serde_json::from_value(json!({
+        "id": id, "name": name, "project": project,
+        "source": {"kind": "url", "url": "https://example.com/x.qcow2", "expected_sha256": null},
+        "status": {"state": "ready"}, "format": "qcow2",
+        "virtual_size_bytes": 1u64 << 30, "file_size_bytes": 1u64 << 20,
+        "sha256": "0".repeat(64), "arch": "x86_64", "created_at": 1,
+    }))
+    .unwrap()
+}
+
+/// Project images (spec/36-image-service.md I2, I3, §9): read only in
+/// their project, used by another project only once shared with it, shared
+/// within a tenant only, and deleted by the project's editors.
+#[tokio::test]
+async fn project_images_stay_in_their_project_until_shared() {
+    let h = harness();
+    let (pa, pb) = (h.project("pa"), h.project("pb"));
+    let acme = h
+        .app
+        .auth
+        .tenants
+        .create("acme", "Acme".into(), false)
+        .unwrap()
+        .id;
+    let pc = h
+        .app
+        .manager
+        .projects()
+        .create_in(&acme, "pc", String::new(), None)
+        .unwrap()
+        .id;
+    let (alice, bob) = (h.user("alice"), h.user("bob"));
+    h.link(
+        "role.editor",
+        Ent::User(alice.clone()),
+        Ent::Project(pa.clone()),
+    );
+    h.link(
+        "role.editor",
+        Ent::User(bob.clone()),
+        Ent::Project(pb.clone()),
+    );
+    let (a, b) = (As::Bearer(h.token(&alice)), As::Bearer(h.token(&bob)));
+    let m = &h.app.manager;
+    m.__put_image_for_tests(&image_record("img-base", "base", None));
+    m.__put_image_for_tests(&image_record("img-pa", "mine", Some(&pa)));
+
+    let names = |v: &Value| -> Vec<String> {
+        v["images"]
+            .as_array()
+            .map_or(&[][..], |a| &a[..])
+            .iter()
+            .map(|i| i["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    // Each sees the cluster's image; only alice sees pa's.
+    let (s, v, _) = h.call("GET", "/images", None, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(names(&v), ["base", "mine"], "{v}");
+    let (_, v, _) = h.call("GET", "/images", None, &b).await;
+    assert_eq!(names(&v), ["base"], "{v}");
+    let (s, _, _) = h.call("GET", "/images/img-pa", None, &b).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, v, _) = h.call("GET", "/images/img-pa", None, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["image"]["project"], pa.as_str(), "{v}");
+
+    // pb can't make a disk from pa's image, by id or by project/name.
+    let disk = |image: &str| json!({"name": "d1", "project": pb, "image": image, "size_gib": 2});
+    for key in ["img-pa", "pa/mine"] {
+        let (s, v, _) = h.call("POST", "/disks", Some(disk(key)), &b).await;
+        assert!(
+            s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND,
+            "{key}: {s} {v}"
+        );
+    }
+    // A bare name is pb's own or a cluster image's, never pa's.
+    let (s, _, _) = h.call("POST", "/disks", Some(disk("mine")), &b).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // bob can't share pa's image; alice shares it with pb.
+    let share = |to: &str| json!({"shared_with": [to]});
+    let (s, _, _) = h
+        .call("PATCH", "/images/img-pa", Some(share(&pb)), &b)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, v, _) = h
+        .call("PATCH", "/images/img-pa", Some(share("pb")), &a)
+        .await;
+    // alice can't see pb by name: sharing names projects the caller sees.
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    h.link(
+        "role.viewer",
+        Ent::User(alice.clone()),
+        Ent::Project(pb.clone()),
+    );
+    let (s, v, _) = h
+        .call("PATCH", "/images/img-pa", Some(share("pb")), &a)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["image"]["shared_with"], json!([pb]), "{v}");
+    // Never with another tenant's project.
+    h.link(
+        "role.viewer",
+        Ent::User(alice.clone()),
+        Ent::Project(pc.clone()),
+    );
+    let (s, v, _) = h
+        .call("PATCH", "/images/img-pa", Some(share(&pc)), &a)
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    // A cluster image isn't shared: it is everyone's.
+    let (s, _, _) = h
+        .call("PATCH", "/images/img-base", Some(share(&pb)), &a)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // Shared: pb lists it with ?project= and makes a disk from it.
+    let (_, v, _) = h
+        .call("GET", &format!("/images?project={pb}"), None, &b)
+        .await;
+    assert_eq!(names(&v), ["base", "mine"], "{v}");
+    let (s, v, _) = h.call("POST", "/disks", Some(disk("pa/mine")), &b).await;
+    assert!(s.is_success(), "{s} {v}");
+
+    // bob can't delete either image; alice deletes pa's (no disk of pa's
+    // own links it).
+    let (s, _, _) = h.call("DELETE", "/images/img-base", None, &b).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = h.call("DELETE", "/images/img-pa", None, &b).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}

@@ -42,7 +42,10 @@ namespace Glidex {
   entity Vm in [Project] { project: Project };
   entity Disk in [Project] { project: Project };
   entity Credential in [Project] { project: Project };
-  entity Image in [Cluster];
+  // Cluster images: parent Cluster, no `project`. Project images
+  // (spec/36-image-service.md I2): parent Project; shared_with: projects of
+  // the same tenant it is shared with (I3).
+  entity Image in [Cluster, Project] { project?: Project, shared_with: Set<Project> };
   // Where disks live (spec/24-storage.md §13); `local` is built in.
   entity Datastore in [Cluster];
   // Host networks: parent Cluster, no `project`. Project networks: parent Project.
@@ -382,6 +385,17 @@ namespace Glidex {
     appliesTo { principal: [User, Token], resource: [Cluster], context: Ctx };
   action deleteImage in ["image.manage", "host-scoped"]
     appliesTo { principal: [User, Token], resource: [Image], context: Ctx };
+  // Project images (spec/36-image-service.md §9): readImage, pullImage and
+  // deleteImage stay the cluster images'.
+  action readProjectImage in ["disk.read", "tenant-scoped"]
+    appliesTo { principal: [User, Token], resource: [Image], context: Ctx };
+  action shareImage, deleteProjectImage in ["disk.write", "tenant-scoped"]
+    appliesTo { principal: [User, Token], resource: [Image], context: Ctx };
+  // Whether a VM or disk of `context.project` may be made from the image:
+  // a cluster image, or one of that project's or shared with it. In no
+  // group: who may create is createVm or createDisk (like useNetwork).
+  action useImage in ["shared"]
+    appliesTo { principal: [User, Token], resource: [Image], context: ProjectCtx };
 
   // ---- datastores (spec/24-storage.md §13) ----------------------------------
   action readDatastore in ["shared"]
