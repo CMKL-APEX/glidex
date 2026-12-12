@@ -309,6 +309,8 @@ async fn forward(
     let rpc_headers: &[&str] = if rpc { RPC_REQUEST_HEADERS } else { &[] };
     for name in [
         "content-type",
+        // An upload's range (`PUT /images/uploads/{id}`).
+        "content-range",
         "accept",
         "if-match",
         "x-request-id",

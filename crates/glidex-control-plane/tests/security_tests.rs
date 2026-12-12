@@ -3729,4 +3729,24 @@ async fn a_project_image_is_published_as_a_cluster_image() {
         )
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // A published image whose link this node hasn't made yet (as on a node
+    // of a cluster) keeps the bytes when its project image is deleted: the
+    // link is made before the project image's files go.
+    let (s, v, _) = h.call("GET", &format!("/images/{pid}"), None, &c).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let linked = std::path::PathBuf::from(v["image"]["path"].as_str().expect("a path"));
+    std::fs::remove_file(&linked).unwrap();
+    let (s, v, _) = h.call("DELETE", &format!("/images/{id}"), None, &a).await;
+    assert!(s.is_success(), "{s} {v}");
+    let (s, _, _) = h.call("GET", &format!("/images/{id}"), None, &a).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "the project image is gone");
+    assert_eq!(
+        std::fs::read(&linked).unwrap(),
+        kernel,
+        "linked before it went"
+    );
+    let (s, v, _) = h.call("GET", &format!("/images/{pid}"), None, &b).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["image"]["status"]["state"], "IMAGE_STATE_READY", "{v}");
 }
