@@ -360,6 +360,10 @@ pub struct UploadInfo {
     pub node: String,
     /// The size declared, which the quota counts until it ends (I9).
     pub size_bytes: u64,
+    /// A kernel upload (spec/36-image-service.md §4): the kernel's
+    /// bytes, followed in the same upload by its initramfs's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel_bytes: Option<u64>,
 }
 
 impl Image {

@@ -3519,3 +3519,100 @@ async fn an_upload_becomes_a_checked_project_image() {
         "over the quota or the size limit: {s} {v}"
     );
 }
+
+/// A kernel upload (spec/36-image-service.md §4, IM1 task 4): the kernel
+/// and its initramfs in one upload, split and checked as a pulled kernel
+/// image is; a wrong initramfs digest fails it; firmware isn't uploaded.
+#[tokio::test]
+async fn a_kernel_upload_carries_its_initramfs() {
+    let h = harness();
+    let pa = h.project("pa");
+    let alice = h.user("alice");
+    h.link(
+        "role.editor",
+        Ent::User(alice.clone()),
+        Ent::Project(pa.clone()),
+    );
+    let a = As::Bearer(h.token(&alice));
+    let hex = |d: &[u8]| -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(d)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    // A stand-in x86_64 bzImage header (never booted).
+    let mut kernel = vec![0u8; 32 * 1024];
+    kernel[0x202..0x206].copy_from_slice(b"HdrS");
+    kernel[0x206..0x208].copy_from_slice(&0x020fu16.to_le_bytes());
+    kernel[0x236..0x238].copy_from_slice(&0x7fu16.to_le_bytes());
+    kernel[0x20e..0x210].copy_from_slice(&0x200u16.to_le_bytes());
+    let v = b"6.8.0-90-generic (buildd@test) #1 SMP";
+    kernel[0x400..0x400 + v.len()].copy_from_slice(v);
+    let initrd: Vec<u8> = (0..5000u32).map(|i| (i % 7) as u8).collect();
+    let both: Vec<u8> = kernel.iter().chain(&initrd).copied().collect();
+    let path = format!("/projects/{pa}/images/uploads");
+    let start = |name: &str, initrd_sha: String| {
+        json!({
+            "name": name, "kind": "IMAGE_KIND_KERNEL", "arch": "ARCH_X86_64",
+            "size_bytes": kernel.len(), "sha256": hex(&kernel),
+            "initrd_size_bytes": initrd.len(), "initrd_sha256": initrd_sha,
+            "cmdline": "console=ttyS0",
+        })
+    };
+    let send = |id: &str| {
+        let id = id.to_string();
+        let body = both.clone();
+        let hd = vec![(
+            "content-range",
+            format!("bytes 0-{}/{}", body.len() - 1, body.len()),
+        )];
+        (format!("/images/uploads/{id}"), body, hd)
+    };
+
+    let (s, v, _) = h
+        .call("POST", &path, Some(start("vmlinuz", hex(&initrd))), &a)
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["image"]["id"].as_str().unwrap().to_string();
+    assert_eq!(v["image"]["kind"], "IMAGE_KIND_KERNEL", "{v}");
+    let (uri, body, hd) = send(&id);
+    let (s, v) = h.call_raw("PUT", &uri, body, &hd, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v, _) = h.call("POST", &format!("{uri}/finish"), None, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let img = &v["image"];
+    assert_eq!(img["status"]["state"], "IMAGE_STATE_READY", "{v}");
+    assert_eq!(img["kernel"]["release"], "6.8.0-90-generic", "{v}");
+    assert_eq!(img["kernel"]["cmdline"], "console=ttyS0", "{v}");
+    assert_eq!(img["kernel"]["initrd"]["sha256"], hex(&initrd), "{v}");
+    assert_eq!(img["sha256"], hex(&kernel), "the kernel's own digest: {v}");
+
+    // A wrong initramfs digest fails the image.
+    let (s, v, _) = h
+        .call(
+            "POST",
+            &path,
+            Some(start("vmlinuz-bad", "0".repeat(64))),
+            &a,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let bad = v["image"]["id"].as_str().unwrap().to_string();
+    let (uri, body, hd) = send(&bad);
+    let (s, _) = h.call_raw("PUT", &uri, body, &hd, &a).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v, _) = h.call("POST", &format!("{uri}/finish"), None, &a).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("initramfs"), "{v}");
+
+    // Firmware is pulled by an operator, never uploaded; an initramfs goes
+    // only with a kernel.
+    for body in [
+        json!({"name": "fw", "kind": "IMAGE_KIND_FIRMWARE", "size_bytes": 4096}),
+        json!({"name": "d", "size_bytes": 4096, "initrd_size_bytes": 10}),
+    ] {
+        let (s, v, _) = h.call("POST", &path, Some(body), &a).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    }
+}

@@ -392,7 +392,10 @@ message Image {
 message ImageUpload {
   // The node staging its bytes.
   string node = 1;
+  // All of them: a kernel's, then its initramfs's.
   uint64 size_bytes = 2 [json_name = "size_bytes"];
+  // A kernel upload: where the kernel's bytes end.
+  optional uint64 kernel_bytes = 3 [json_name = "kernel_bytes"];
 }
 
 message KernelInfo {
@@ -1106,6 +1109,15 @@ message CreateImageUploadRequest {
   optional string sha256 = 4;
   // Default: this host's.
   glidex.common.v1.Arch arch = 5;
+  // A disk image (the default) or a kernel; firmware is pulled by an
+  // operator (spec/36-image-service.md I8).
+  ImageKind kind = 6;
+  // A kernel's initramfs, sent after the kernel in the same upload: the
+  // upload's bytes are `size_bytes` of kernel, then these.
+  optional uint64 initrd_size_bytes = 7 [json_name = "initrd_size_bytes"];
+  optional string initrd_sha256 = 8 [json_name = "initrd_sha256"];
+  // A kernel image's default `kernel_args`.
+  optional string cmdline = 9;
 }
 message CreateImageUploadResponse {
   Image image = 1;

@@ -184,6 +184,15 @@ Over the API (gxctl and the web UI come next), in three steps:
 An upload not finished within 24 hours is deleted with its image; delete
 the image (`DELETE /images/<id>`) to cancel one sooner.
 
+A **kernel image** is uploaded the same way, with `"kind":
+"IMAGE_KIND_KERNEL"`: `size_bytes` and `sha256` are the kernel's,
+`initrd_size_bytes` and `initrd_sha256` its initramfs's, and `cmdline`
+its default command line. Send the kernel's bytes, then the initramfs's,
+as one upload (the initramfs starts at byte `size_bytes`). Finishing
+checks each against its digest and the kernel's header against the
+image's architecture, as for a pulled kernel. Firmware can't be
+uploaded: an operator pulls it.
+
 ## Firmware images
 
 VMs that boot a cloud image start through UEFI firmware built for their

@@ -214,6 +214,7 @@ pub fn image_pb(i: &ImageResponse) -> pb::Image {
             .map(|u| pb::ImageUpload {
                 node: u.node.clone(),
                 size_bytes: u.size_bytes,
+                kernel_bytes: u.kernel_bytes,
                 ..Default::default()
             })
             .into(),
@@ -1553,11 +1554,22 @@ pub async fn create_image_upload(
     let arch = arch_of(req.arch.as_known().unwrap_or_default())
         .or_else(img::catalog::Arch::host)
         .unwrap_or(img::catalog::Arch::X86_64);
+    let kind = match req.kind.as_known().unwrap_or_default() {
+        pb::ImageKind::IMAGE_KIND_KERNEL => img::ImageKind::Kernel,
+        pb::ImageKind::IMAGE_KIND_FIRMWARE => img::ImageKind::Firmware,
+        pb::ImageKind::IMAGE_KIND_DISK | pb::ImageKind::IMAGE_KIND_UNSPECIFIED => {
+            img::ImageKind::Disk
+        }
+    };
     let new = crate::state::NewUpload {
         name: req.name,
         size_bytes: req.size_bytes,
         sha256: req.sha256,
         arch,
+        kind,
+        initrd_size_bytes: req.initrd_size_bytes,
+        initrd_sha256: req.initrd_sha256,
+        cmdline: req.cmdline,
     };
     let quota = call.quota_mode(&project);
     let (i, over) = call
