@@ -30,6 +30,25 @@ impl VmManager {
         );
     }
 
+    /// Before image `img`'s files go from this node: each ready image
+    /// published from it is linked here, where this node has the files, and
+    /// in a cluster its copy recorded, so it doesn't go missing with them.
+    async fn keep_published_from(&self, img: &crate::images::Image) -> Result<(), VmManagerError> {
+        for p in self.images.list_images() {
+            let from_it = matches!(
+                &p.source,
+                crate::images::ImageSource::Published { image_id, .. } if *image_id == img.id
+            );
+            if !from_it || p.deletion_requested_at.is_some() || p.status != ImageStatus::Ready {
+                continue;
+            }
+            if self.images.link_published(&p)? && self.cluster().is_some() {
+                self.reconcile_image_cache(&p).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// One round for image `id`.
     pub async fn reconcile_image(&self, id: &str) -> Next {
         let Ok(mut img) = self.images.get_image(id) else {
@@ -40,6 +59,9 @@ impl VmManager {
             self.prune_departed_copies(&mut img)?;
         }
         if img.deletion_requested_at.is_some() {
+            // Images published from it keep its bytes: linked here before
+            // its files go (spec/36-image-service.md §4).
+            self.keep_published_from(&img).await?;
             // Copies in shared datastores go too (24-storage.md S9), and this
             // node's image volumes in lvm datastores (§11.1): no linked disk
             // uses them any more.

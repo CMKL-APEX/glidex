@@ -2200,7 +2200,9 @@ async fn an_upload_is_staged_on_its_server_and_published_by_a_link() {
     }
     let lead = leader_index(&cps, &[0, 1, 2]).await;
     // `stager` leads when the upload starts; `leader` leads after.
+    // `other` neither leads nor stages, as a server a browser talks to may.
     let (stager, leader) = (&cps[lead], &cps[(lead + 1) % 3]);
+    let other = &cps[(lead + 2) % 3];
     let staging = stager.manager.local_node_id();
 
     let (s, v) = create_project(stager, "pa").await;
@@ -2258,12 +2260,16 @@ async fn an_upload_is_staged_on_its_server_and_published_by_a_link() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(cluster(leader).is_leader());
 
-    let (body, hd) = range(0, mib);
-    let (s, v) = call_bytes(leader, "PUT", &uri, body, &hd).await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    let (s, v) = call(leader, "GET", &uri, None, &[]).await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(num(&v["received_bytes"]), data.len() as u64, "{v}");
+    for (cp, from, to) in [(leader, 0, mib / 2), (other, mib / 2, mib)] {
+        let (body, hd) = range(from, to);
+        let (s, v) = call_bytes(cp, "PUT", &uri, body, &hd).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    for cp in [leader, other] {
+        let (s, v) = call(cp, "GET", &uri, None, &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(num(&v["received_bytes"]), data.len() as u64, "{v}");
+    }
 
     // Finished through the new leader: checked and installed where staged.
     let (s, v) = call(leader, "POST", &format!("{uri}/finish"), None, &[]).await;
@@ -2328,6 +2334,34 @@ async fn an_upload_is_staged_on_its_server_and_published_by_a_link() {
     let (s, v) = call(leader, "GET", &format!("/images/{id}"), None, &[]).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["image"]["project"], pa.as_str(), "{v}");
+
+    // The project image deleted: the published one keeps its file and copy.
+    let (s, v) = call(leader, "DELETE", &format!("/images/{id}"), None, &[]).await;
+    assert!(s.is_success(), "{s} {v}");
+    wait_for("the project image gone", || async {
+        call(leader, "GET", &format!("/images/{id}"), None, &[])
+            .await
+            .0
+            == StatusCode::NOT_FOUND
+    })
+    .await;
+    assert!(!staged.exists(), "the project image's link went");
+    assert_eq!(
+        std::fs::metadata(&linked).unwrap().ino(),
+        b.ino(),
+        "the same file"
+    );
+    assert_eq!(
+        leader.manager.images().get_image(&pid).unwrap().status,
+        ImageStatus::Ready
+    );
+    assert!(
+        leader
+            .manager
+            .image_caches(&pid)
+            .iter()
+            .any(|(n, r)| *n == staging && r.phase == CachePhase::Ready)
+    );
 }
 
 /// A VM boots through its node's own copy of a firmware image, not the
