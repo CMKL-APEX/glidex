@@ -2360,8 +2360,8 @@ async fn idle_agent(server: &Cp, name: &str) -> Cp {
     agent
 }
 
-/// A server and an agent named `agent1`, both running their controllers.
-async fn server_and_agent() -> (Cp, Cp) {
+/// A server, running its controllers, alone in its cluster.
+async fn lone_server() -> Cp {
     let mut cfg = test_config();
     cfg.reconcile.resync_secs = 5;
     let server = new_cp();
@@ -2379,6 +2379,14 @@ async fn server_and_agent() -> (Cp, Cp) {
     .unwrap();
     server.manager.initialize().await.unwrap();
     server.manager.start_controllers();
+    server
+}
+
+/// A server and an agent named `agent1`, both running their controllers.
+async fn server_and_agent() -> (Cp, Cp) {
+    let server = lone_server().await;
+    let mut cfg = test_config();
+    cfg.reconcile.resync_secs = 5;
     let agent = new_cp();
     agent.manager.configure(&cfg);
     let token = manage::join_token(&cluster(&server), NodeRole::Agent, 600, false, "test")
@@ -4145,7 +4153,12 @@ async fn a_migrations_target_receives_the_guest_or_lets_go() {
     if !shim_for_tests() {
         return;
     }
-    let (server, target) = server_and_agent().await;
+    // The server is the target: the nodes here share one runtime
+    // directory, so another node running its controllers would take the
+    // target's receiving shims for leftovers and let go of them
+    // mid-migration (#820).
+    let server = lone_server().await;
+    let target = &server;
     let source = idle_agent(&server, "agent2").await;
     let source_id = source.manager.local_node_id();
     let target_id = target.manager.local_node_id();
