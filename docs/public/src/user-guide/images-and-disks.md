@@ -150,7 +150,20 @@ project, unless it is shared:
 
 ### Uploading a disk image
 
-Over the API (gxctl and the web UI come next), in three steps:
+With gxctl:
+
+```bash
+gxctl image upload ./my-image.qcow2 --project lab        # name: my-image.qcow2
+gxctl image upload ./vmlinuz --kernel --initrd ./initrd.img --cmdline "console=ttyS0" --name my-kernel
+gxctl image share my-image.qcow2 web                     # share with project web
+```
+
+`gxctl image upload` computes the file's sha256, sends it in ranges and
+finishes the upload; if it is interrupted, run it again with
+`--resume <upload id>` (printed when it starts) to send only what's
+missing.
+
+Over the API, in three steps:
 
 1. **Start** with the image's name, size and, best, its sha256:
 

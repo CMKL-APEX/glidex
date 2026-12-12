@@ -334,7 +334,7 @@ fn image_status(img: &Image) -> String {
 
 /// `image …`
 pub async fn image(client: &ApiClient, args: &[&str]) {
-    let u = "Usage: image catalog | list | pull <catalog-key|url> [--name N] [--sha256 H] [--no-kernel] [--firmware-for <cloudhypervisor|qemu|pylon> [--vars-url U] [--vars-sha256 H]] | pull <url> --kernel [--sha256 H] [--initrd-url U [--initrd-sha256 H]] [--cmdline S] | pull --kernel-path P [--initrd-path P] [--cmdline S] | pull --firmware <key> [--name N] | extract-kernel <image> [--name N] | retry <name|id> [--no-wait] | rm <name|id>  (pull waits for the image unless --no-wait)";
+    let u = "Usage: image catalog | list | pull <catalog-key|url> [--name N] [--sha256 H] [--no-kernel] [--firmware-for <cloudhypervisor|qemu|pylon> [--vars-url U] [--vars-sha256 H]] | pull <url> --kernel [--sha256 H] [--initrd-url U [--initrd-sha256 H]] [--cmdline S] | pull --kernel-path P [--initrd-path P] [--cmdline S] | pull --firmware <key> [--name N] | extract-kernel <image> [--name N] | retry <name|id> [--no-wait] | upload <file> [--name N] [--project P] [--sha256 H] [--arch x86_64|aarch64] [--kernel [--initrd F] [--cmdline S]] [--resume <upload id>] | share <image> [<project>…] | rm <name|id>  (pull waits for the image unless --no-wait)";
     let t = match rpc(client).await {
         Ok(t) => t,
         Err(e) => return err(e),
@@ -406,11 +406,17 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
                         Some(Source::Host(h)) => h.path.clone(),
                         Some(Source::Extracted(x)) if x.path.is_empty() => "extracting".into(),
                         Some(Source::Extracted(x)) => format!("extracted: {}", x.path),
-                        Some(Source::Upload(_)) => match &i.project {
-                            Some(p) => format!("uploaded to {p}"),
-                            None => "uploaded".into(),
-                        },
+                        Some(Source::Upload(_)) => "uploaded".into(),
                         None => String::new(),
+                    };
+                    // A project's own image (spec/36-image-service.md I2, I3).
+                    let from = match &i.project {
+                        Some(p) if i.shared_with.is_empty() => format!("{from} [project {p}]"),
+                        Some(p) => format!(
+                            "{from} [project {p}, shared with {}]",
+                            i.shared_with.join(", ")
+                        ),
+                        None => from,
                     };
                     let kind = match hypervisor_name(&i.hypervisor) {
                         h if is_firmware(i) && !h.is_empty() => format!("firmware/{}", h),
@@ -622,6 +628,33 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
                         name
                     ),
                 },
+                Err(e) => err(rpc_err(e)),
+            },
+            None => usage(u),
+        },
+        "upload" => upload(client, args, u).await,
+        "share" => match args.get(1) {
+            Some(name) => match svc
+                .share_image(ShareImageRequest {
+                    id: name.to_string(),
+                    shared_with: args[2..].iter().map(|p| p.to_string()).collect(),
+                    ..Default::default()
+                })
+                .await
+                .map(|r| r.into_owned())
+            {
+                Ok(r) => {
+                    let with = r
+                        .image
+                        .as_option()
+                        .map(|i| i.shared_with.join(", "))
+                        .unwrap_or_default();
+                    if with.is_empty() {
+                        println!("{} {} is shared with no project", "Shared:".green(), name);
+                    } else {
+                        println!("{} {} with {}", "Shared:".green(), name, with);
+                    }
+                }
                 Err(e) => err(rpc_err(e)),
             },
             None => usage(u),
@@ -1843,5 +1876,261 @@ mod tests {
             cancel_move_line("data", &o),
             "Not cancelled: data: its move has ended, done (operation op-1)"
         );
+    }
+}
+
+// ---- uploads (spec/36-image-service.md §4, §5) ---------------------------
+
+/// The sha256 of a file, hex, reading it once.
+fn sha256_file(path: &str) -> io::Result<String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = sha2::Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `len` bytes at `offset` of the files laid end to end (a kernel, then
+/// its initramfs).
+fn read_at(files: &[(String, u64)], mut offset: u64, mut len: u64) -> io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut out = Vec::with_capacity(len as usize);
+    for (path, size) in files {
+        if len == 0 {
+            break;
+        }
+        if offset >= *size {
+            offset -= size;
+            continue;
+        }
+        let take = len.min(size - offset);
+        let mut f = std::fs::File::open(path)?;
+        f.seek(SeekFrom::Start(offset))?;
+        let at = out.len();
+        out.resize(at + take as usize, 0);
+        f.read_exact(&mut out[at..])?;
+        len -= take;
+        offset = 0;
+    }
+    Ok(out)
+}
+
+/// Whether `[from, to)` is inside the ranges received.
+fn received(ranges: &[(u64, u64)], from: u64, to: u64) -> bool {
+    ranges.iter().any(|&(s, e)| s <= from && to <= e)
+}
+
+/// `image upload <file> …`: start an upload (or `--resume` one), send the
+/// file's bytes in ranges, and finish it.
+async fn upload(client: &ApiClient, args: &[&str], u: &str) {
+    let Some(file) = args.get(1).filter(|a| !a.starts_with("--")) else {
+        return usage(u);
+    };
+    let kernel = has_flag(args, "--kernel");
+    let initrd = flag_value(args, "--initrd");
+    if !kernel && (initrd.is_some() || flag_value(args, "--cmdline").is_some()) {
+        return err("--initrd and --cmdline go with --kernel".to_string());
+    }
+    let size_of = |p: &str| std::fs::metadata(p).map(|m| m.len());
+    let (size, initrd_size) = match (size_of(file), initrd.map(size_of).transpose()) {
+        (Ok(s), Ok(i)) => (s, i),
+        (Err(e), _) | (_, Err(e)) => return err(format!("reading the file: {e}")),
+    };
+    let mut files = vec![(file.to_string(), size)];
+    if let (Some(p), Some(n)) = (initrd, initrd_size) {
+        files.push((p.to_string(), n));
+    }
+    let total = size + initrd_size.unwrap_or(0);
+    let t = match rpc(client).await {
+        Ok(t) => t,
+        Err(e) => return err(e),
+    };
+    let svc = ImageServiceClient::new(t.clone(), t.config());
+    let (id, max_range) = match flag_value(args, "--resume") {
+        Some(id) => (id.to_string(), 16u64 << 20),
+        None => {
+            let sha = |p: &str, given: Option<&str>| -> Result<String, String> {
+                match given {
+                    Some(h) => Ok(h.to_string()),
+                    None => {
+                        println!("Computing the sha256 of {p}…");
+                        sha256_file(p).map_err(|e| format!("reading {p}: {e}"))
+                    }
+                }
+            };
+            let sha256 = match sha(file, flag_value(args, "--sha256")) {
+                Ok(s) => s,
+                Err(e) => return err(e),
+            };
+            let initrd_sha256 = match initrd.map(|p| sha(p, None)).transpose() {
+                Ok(s) => s,
+                Err(e) => return err(e),
+            };
+            let name = flag_value(args, "--name")
+                .map(String::from)
+                .unwrap_or_else(|| {
+                    std::path::Path::new(file)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                });
+            let arch = match flag_value(args, "--arch") {
+                None => glidex_api::proto::glidex::common::v1::Arch::ARCH_UNSPECIFIED,
+                Some("x86_64") => glidex_api::proto::glidex::common::v1::Arch::ARCH_X86_64,
+                Some("aarch64") => glidex_api::proto::glidex::common::v1::Arch::ARCH_AARCH64,
+                Some(a) => return err(format!("--arch {a}: x86_64 or aarch64")),
+            };
+            let req = CreateImageUploadRequest {
+                project: flag_value(args, "--project")
+                    .unwrap_or_default()
+                    .to_string(),
+                name,
+                size_bytes: size,
+                sha256: Some(sha256),
+                arch: arch.into(),
+                kind: if kernel {
+                    ImageKind::IMAGE_KIND_KERNEL
+                } else {
+                    ImageKind::IMAGE_KIND_DISK
+                }
+                .into(),
+                initrd_size_bytes: initrd_size,
+                initrd_sha256,
+                cmdline: flag_value(args, "--cmdline").map(String::from),
+                ..Default::default()
+            };
+            match svc.create_image_upload(req).await.map(|r| r.into_owned()) {
+                Ok(r) => {
+                    let id = r
+                        .image
+                        .as_option()
+                        .map(|i| i.id.clone())
+                        .unwrap_or_default();
+                    println!("{} {id}", "Upload started:".green());
+                    (id, r.max_range_bytes.max(1))
+                }
+                Err(e) => return err(rpc_err(e)),
+            }
+        }
+    };
+    let have: Vec<(u64, u64)> = match svc
+        .get_image_upload(GetImageUploadRequest {
+            id: id.clone(),
+            ..Default::default()
+        })
+        .await
+        .map(|r| r.into_owned())
+    {
+        Ok(r) if r.size_bytes != total => {
+            return err(format!(
+                "upload {id} is of {} bytes, the files {total}: not this upload",
+                r.size_bytes
+            ));
+        }
+        Ok(r) => r.received.iter().map(|g| (g.start, g.end)).collect(),
+        Err(e) => return err(rpc_err(e)),
+    };
+    let path = format!("/images/uploads/{id}");
+    let resume = || format!("go on with the same command and --resume {id}");
+    let mut offset = 0;
+    while offset < total {
+        let len = max_range.min(total - offset);
+        if !received(&have, offset, offset + len) {
+            let bytes = match read_at(&files, offset, len) {
+                Ok(b) => b,
+                Err(e) => return err(format!("reading the file: {e}")),
+            };
+            let range = format!("bytes {}-{}/{}", offset, offset + len - 1, total);
+            let mut tries = 0;
+            loop {
+                let r = client
+                    .send_raw(
+                        hyper::Method::PUT,
+                        &path,
+                        &[(hyper::header::CONTENT_RANGE, range.clone())],
+                        bytes.clone().into(),
+                    )
+                    .await;
+                match r {
+                    Ok(r) if r.status.is_success() => break,
+                    Ok(r) if r.status.is_client_error() => {
+                        println!();
+                        return err(format!(
+                            "{}: {}",
+                            r.status,
+                            String::from_utf8_lossy(&r.body).trim()
+                        ));
+                    }
+                    _ if tries < 3 => {
+                        tries += 1;
+                        tokio::time::sleep(std::time::Duration::from_secs(2 * tries)).await;
+                    }
+                    Ok(r) => {
+                        println!();
+                        return err(format!("{}: {}", r.status, resume()));
+                    }
+                    Err(e) => {
+                        println!();
+                        return err(format!("{}; {}", e.message, resume()));
+                    }
+                }
+            }
+        }
+        offset += len;
+        print!(
+            "\r  {} of {} ({:.0}%)",
+            format_bytes(offset),
+            format_bytes(total),
+            offset as f64 * 100.0 / total as f64
+        );
+        let _ = io::stdout().flush();
+    }
+    println!();
+    println!("Checking the image…");
+    match svc
+        .finish_image_upload(FinishImageUploadRequest {
+            id: id.clone(),
+            ..Default::default()
+        })
+        .await
+        .map(|r| r.into_owned())
+    {
+        Ok(r) => {
+            let name = r.image.as_option().map(|i| i.name.clone()).unwrap_or(id);
+            println!("{} {}", "Image ready:".green(), name);
+        }
+        Err(e) => err(rpc_err(e)),
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+
+    #[test]
+    fn ranges_read_across_the_kernel_and_its_initramfs() {
+        let dir = std::env::temp_dir().join(format!("gxctl-upload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (k, i) = (dir.join("k"), dir.join("i"));
+        std::fs::write(&k, b"KKKKK").unwrap();
+        std::fs::write(&i, b"iii").unwrap();
+        let files = vec![
+            (k.to_string_lossy().into_owned(), 5),
+            (i.to_string_lossy().into_owned(), 3),
+        ];
+        assert_eq!(read_at(&files, 0, 8).unwrap(), b"KKKKKiii");
+        assert_eq!(read_at(&files, 3, 4).unwrap(), b"KKii");
+        assert_eq!(read_at(&files, 6, 2).unwrap(), b"ii");
+        assert!(received(&[(0, 10)], 2, 10));
+        assert!(!received(&[(0, 10)], 8, 12));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

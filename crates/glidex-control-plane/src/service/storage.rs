@@ -1547,7 +1547,8 @@ pub async fn create_image_upload(
     call: &Call,
     req: pb::CreateImageUploadRequest,
 ) -> ServiceResult<pb::CreateImageUploadResponse> {
-    let project = call.target_project(Some(&req.project))?;
+    // An empty project: the caller's default one.
+    let project = call.target_project(Some(req.project.as_str()).filter(|p| !p.is_empty()))?;
     call.set_project(&project);
     call.require(Ent::Project(project.clone()), project_entities(&project))?;
     call.require_admitted(&project)?;

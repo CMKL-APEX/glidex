@@ -1017,6 +1017,25 @@ impl ApiClient {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<Response, Failure> {
+        let (payload, headers) = match body {
+            Some(b) => (
+                Bytes::from(serde_json::to_vec(b).map_err(|e| Failure::transport(e.to_string()))?),
+                vec![(CONTENT_TYPE, "application/json".to_string())],
+            ),
+            None => (Bytes::new(), Vec::new()),
+        };
+        self.send_raw(method, path, &headers, payload).await
+    }
+
+    /// A request with a raw body and headers of the caller's (an upload's
+    /// range, spec/36-image-service.md §5).
+    pub async fn send_raw(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(hyper::header::HeaderName, String)],
+        payload: Bytes,
+    ) -> Result<Response, Failure> {
         let stream = self.connect().await.map_err(Failure::transport)?;
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
@@ -1031,13 +1050,9 @@ impl ApiClient {
         if let Some(h) = self.auth_header() {
             req = req.header(AUTHORIZATION, h);
         }
-        let payload = match body {
-            Some(b) => {
-                req = req.header(CONTENT_TYPE, "application/json");
-                Bytes::from(serde_json::to_vec(b).map_err(|e| Failure::transport(e.to_string()))?)
-            }
-            None => Bytes::new(),
-        };
+        for (k, v) in headers {
+            req = req.header(k, v);
+        }
         let req = req
             .body(Full::new(payload))
             .map_err(|e| Failure::transport(format!("bad request: {}", e)))?;
