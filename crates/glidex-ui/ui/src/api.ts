@@ -110,7 +110,7 @@ import {
   type CreateProjectRequestJson,
   type UpdateProjectRequestJson,
 } from "./gen/glidex/access/v1/access_pb";
-import { CredentialService, DatastoreService, DiskService, ImageService } from "./gen/glidex/storage/v1/storage_pb";
+import { CredentialService, DatastoreService, DiskService, ImageService, type CreateImageUploadRequestJson } from "./gen/glidex/storage/v1/storage_pb";
 import { NetworkService, NetworkShareService, RouterService } from "./gen/glidex/network/v1/network_pb";
 import { HostNetworkService, PciService } from "./gen/glidex/host/v1/host_pb";
 import {
@@ -201,6 +201,8 @@ interface RequestOptions {
   /** A host-only call for this node's host (`X-Glidex-Target-Node`,
    * spec/28-host-page.md W2); unset: the host serving the UI. */
   node?: string;
+  /** More headers (an upload range's `Content-Range`). */
+  headers?: Record<string, string>;
 }
 
 // ---- cluster availability (spec/16-clustering-ui.md §3.3) ------------------------
@@ -240,8 +242,10 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Re
   const read = method === "GET" || method === "HEAD";
   const idempotent = opts.idempotent ?? (read || method === "PUT" || method === "DELETE");
   const send = (local = false) => {
-    const headers: Record<string, string> = {};
-    if (body !== undefined) headers["Content-Type"] = "application/json";
+    // A Blob is sent as it is (an upload's bytes), anything else as JSON.
+    const raw = body instanceof Blob;
+    const headers: Record<string, string> = { ...opts.headers };
+    if (body !== undefined) headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
     const csrf = csrfToken();
     if (!read && csrf) headers["X-Glidex-CSRF"] = csrf;
     if (local) headers["X-Glidex-Consistency"] = "local";
@@ -250,7 +254,7 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Re
       method,
       headers,
       credentials: "same-origin",
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
     });
   };
   let resp = await send();
@@ -298,7 +302,7 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Re
   if (!resp.ok) throw await errorOf(resp);
   // A write may have started work for the controllers: let the activity
   // indicator look again now rather than at its next poll.
-  if (method !== "GET" && method !== "HEAD" && /^\/(vms|disks|images|networks)\b/.test(path) && !path.includes("/console/")) {
+  if (method !== "GET" && method !== "HEAD" && /^\/(vms|disks|images|networks)\b/.test(path) && !path.includes("/console/") && !path.startsWith("/images/uploads/")) {
     window.dispatchEvent(new Event(CHANGED_EVENT));
   }
   if (resp.status === 204) return undefined as T;
@@ -1093,6 +1097,28 @@ export const deleteSpareImageFiles = (node: string) =>
 export const deleteImage = (id: string) => rpc(ImageService.method.deleteImage, { id }).then((r) => r.image as ImageInfo | undefined);
 /** Download a failed image again (spec/12-reconciliation.md D19). */
 export const retryImage = (id: string) => rpc(ImageService.method.retryImage, { id }).then((r) => r.image as ImageInfo | undefined);
+/** Start uploading an image into a project (spec/36-image-service.md §3): the image, `IMAGE_STATE_UPLOADING`,
+ * and the most one range may carry. */
+export const createImageUpload = (req: CreateImageUploadRequestJson) =>
+  rpc(ImageService.method.createImageUpload, req).then((r) => ({ image: r.image as ImageInfo, maxRange: Number(r.max_range_bytes ?? 0) }));
+export interface UploadProgress {
+  size_bytes?: U64;
+  received_bytes?: U64;
+  /** Half-open `[start, end)` ranges. */
+  received?: { start?: U64; end?: U64 }[];
+}
+export const getImageUpload = (id: string) => rpc(ImageService.method.getImageUpload, { id }).then((r) => r as UploadProgress);
+/** One range of an upload's bytes, at `start` of `total`. Sent again after a leader change, as any PUT. */
+export const uploadImageRange = (id: string, start: number, bytes: Blob, total: number) =>
+  request<UploadProgress>("PUT", `/images/uploads/${encodeURIComponent(id)}`, bytes, {
+    headers: { "Content-Range": `bytes ${start}-${start + bytes.size - 1}/${total}` },
+  });
+/** End an upload: the image is checked, then ready or failed. */
+export const finishImageUpload = (id: string) =>
+  rpc(ImageService.method.finishImageUpload, { id }).then((r) => r.image as ImageInfo);
+/** The projects a project image is shared with, all of them (I3). */
+export const shareImage = (id: string, sharedWith: string[]) =>
+  rpc(ImageService.method.shareImage, { id, shared_with: sharedWith }).then((r) => r.image as ImageInfo);
 export const imageEvents = (id: string) =>
   rpc(ImageService.method.listImageEvents, { id }).then((r) => (r.events ?? []) as StorageEvent[]);
 

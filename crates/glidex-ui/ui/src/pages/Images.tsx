@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import * as api from "../api";
-import type { CatalogItem, FirmwareCatalogItem, HypervisorType, ImageInfo, NodeRecord } from "../types";
+import type { CatalogItem, FirmwareCatalogItem, HypervisorType, ImageInfo, NodeRecord, ProjectView } from "../types";
 import {
   HYPERVISOR_LABELS,
   HYPERVISOR_TO_PROTO,
@@ -244,6 +244,308 @@ function PullUrlForm({ onDone, onCancel }: { onDone: () => void; onCancel: () =>
   );
 }
 
+/** Send what an upload still lacks of `data`, range by range, then finish it: the image, ready or failed.
+ * A range that fails is sent again, up to three times; `stopped` ends it between ranges. */
+async function sendUpload(
+  id: string,
+  data: Blob,
+  maxRange: number,
+  onProgress: (done: number) => void,
+  stopped: () => boolean,
+): Promise<ImageInfo | null> {
+  const state = await api.getImageUpload(id);
+  const have = (state.received ?? []).map((r) => [num(r.start), num(r.end)] as const).sort((a, b) => a[0] - b[0]);
+  let done = num(state.received_bytes);
+  onProgress(done);
+  // The gaps between what has come, each in ranges of at most `maxRange`.
+  let at = 0;
+  const gaps: [number, number][] = [];
+  for (const [start, end] of [...have, [data.size, data.size] as const]) {
+    if (start > at) gaps.push([at, start]);
+    at = Math.max(at, end);
+  }
+  const step = maxRange > 0 ? maxRange : 16 << 20;
+  for (const [from, to] of gaps) {
+    for (let start = from; start < to; start += step) {
+      if (stopped()) return null;
+      const end = Math.min(to, start + step);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await api.uploadImageRange(id, start, data.slice(start, end), data.size);
+          break;
+        } catch (e) {
+          // A refusal (4xx) is final; a dropped connection or a server error is tried again.
+          const status = e instanceof api.ApiRequestError ? e.status : 0;
+          if ((status >= 400 && status < 500) || attempt >= 3) throw e;
+          await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+        }
+      }
+      done += end - start;
+      onProgress(done);
+    }
+  }
+  return api.finishImageUpload(id);
+}
+
+/** Upload an image into a project (spec/36-image-service.md §3), or, with `resume`, send the rest of an
+ * upload that stopped: the same file (and initramfs) again, and only what has not come is sent. */
+function UploadDialog({
+  projects,
+  archs,
+  resume,
+  onClose,
+  onDone,
+}: {
+  /** The projects the caller may upload into. */
+  projects: ProjectView[];
+  /** The cluster's architectures, when there are several. */
+  archs: string[];
+  resume?: ImageInfo;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [file, setFile] = useState<File | null>(null);
+  const [initrd, setInitrd] = useState<File | null>(null);
+  const [kind, setKind] = useState<"disk" | "kernel">(resume && isKernel(resume) ? "kernel" : "disk");
+  const [project, setProject] = useState(projects[0]?.id ?? "");
+  const [name, setName] = useState("");
+  const [arch, setArch] = useState("");
+  const [sha256, setSha256] = useState("");
+  const [cmdline, setCmdline] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const stop = useRef(false);
+  const sending = progress !== null;
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!file) return;
+    setError(null);
+    const parts = kind === "kernel" && initrd ? [file, initrd] : [file];
+    const data = new Blob(parts);
+    try {
+      let id: string;
+      let maxRange = 0;
+      if (resume) {
+        // The same bytes as before: the sizes must match what the upload was started with.
+        const want = num(resume.upload?.size_bytes);
+        const kernelBytes = resume.upload?.kernel_bytes;
+        if (data.size !== want || (kernelBytes !== undefined && file.size !== num(kernelBytes))) {
+          setError(`These files are ${formatBytes(data.size)}; the upload was started with ${formatBytes(want)}. Pick the same files.`);
+          return;
+        }
+        id = resume.id;
+      } else {
+        const started = await api.createImageUpload({
+          project,
+          name: name || file.name,
+          size_bytes: String(file.size),
+          sha256: sha256.trim() || undefined,
+          arch: arch ? archToProto(arch) : undefined,
+          ...(kind === "kernel"
+            ? {
+                kind: "IMAGE_KIND_KERNEL" as const,
+                initrd_size_bytes: initrd ? String(initrd.size) : undefined,
+                cmdline: cmdline.trim() || undefined,
+              }
+            : {}),
+        });
+        id = started.image.id;
+        maxRange = started.maxRange;
+      }
+      setProgress({ done: 0, total: data.size });
+      const img = await sendUpload(id, data, maxRange, (done) => setProgress({ done, total: data.size }), () => stop.current);
+      if (img === null) {
+        onDone();
+        return;
+      }
+      if (imageState(img) === "failed") {
+        setError(`The image failed its check: ${img.status?.reason ?? "no reason given"}`);
+        setProgress(null);
+        return;
+      }
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The upload failed");
+      setProgress(null);
+    }
+  };
+
+  // Closing while sending stops between ranges; the upload waits for a resume.
+  const close = () => {
+    if (!sending) return onClose();
+    if (!confirm("Stop the upload? Resume it from the image's row within 24 hours, or delete it there.")) return;
+    stop.current = true;
+    setStopping(true);
+  };
+
+  const pct = progress && progress.total ? Math.floor((progress.done * 100) / progress.total) : 0;
+  return (
+    <Modal title={resume ? `Resume the upload of ${resume.name}` : "Upload an image"} onClose={close}>
+      <form onSubmit={submit} className="space-y-4" data-testid="image-upload">
+        {error && <p className="text-sm text-red-600">{error}</p>}
+        {!resume && (
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-gray-700" htmlFor="upload-kind">
+                Type
+              </label>
+              <select id="upload-kind" className={`${inputClass} bg-white`} disabled={sending} value={kind} onChange={(e) => setKind(e.target.value as "disk" | "kernel")}>
+                <option value="disk">Disk image (qcow2 or raw)</option>
+                <option value="kernel">Kernel (with an initramfs)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700" htmlFor="upload-project">
+                Project
+              </label>
+              <select id="upload-project" className={`${inputClass} bg-white`} disabled={sending} value={project} onChange={(e) => setProject(e.target.value)}>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+        <div>
+          <label className="block text-sm font-medium text-gray-700" htmlFor="upload-file">
+            {kind === "kernel" ? "Kernel" : "Image"} file
+          </label>
+          <input id="upload-file" type="file" required className={inputClass} disabled={sending} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          {resume && <p className="mt-1 text-xs text-gray-500">The file the upload was started with: only what has not come is sent.</p>}
+        </div>
+        {kind === "kernel" && (!resume || resume.upload?.kernel_bytes !== undefined) && (
+          <div>
+            <label className="block text-sm font-medium text-gray-700" htmlFor="upload-initrd">
+              Initramfs file{resume ? "" : " (optional)"}
+            </label>
+            <input id="upload-initrd" type="file" required={!!resume} className={inputClass} disabled={sending} onChange={(e) => setInitrd(e.target.files?.[0] ?? null)} />
+          </div>
+        )}
+        {!resume && (
+          <>
+            {kind === "kernel" && (
+              <div>
+                <label className="block text-sm font-medium text-gray-700" htmlFor="upload-cmdline">
+                  Kernel command line (optional)
+                </label>
+                <input id="upload-cmdline" className={`${inputClass} font-mono text-xs`} disabled={sending} placeholder="console=ttyS0 root=/dev/vda1" value={cmdline} onChange={(e) => setCmdline(e.target.value)} />
+                <p className="mt-1 text-xs text-gray-500">The default kernel arguments of VMs booting it.</p>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700" htmlFor="upload-name">
+                  Name
+                </label>
+                <input id="upload-name" className={inputClass} disabled={sending} placeholder={file?.name ?? ""} value={name} onChange={(e) => setName(e.target.value)} />
+              </div>
+              {archs.length > 1 && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700" htmlFor="upload-arch">
+                    Architecture
+                  </label>
+                  <select id="upload-arch" className={`${inputClass} bg-white`} disabled={sending} value={arch} onChange={(e) => setArch(e.target.value)}>
+                    <option value="">This server's</option>
+                    {archs.map((a) => (
+                      <option key={a} value={a}>
+                        {a}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700" htmlFor="upload-sha256">
+                sha256{kind === "kernel" ? " of the kernel" : ""} (optional)
+              </label>
+              <input id="upload-sha256" className={`${inputClass} font-mono text-xs`} disabled={sending} value={sha256} onChange={(e) => setSha256(e.target.value)} />
+              <p className="mt-1 text-xs text-gray-500">
+                Checked when the upload ends; a mismatch fails the image. Without it, glidex keeps the sha256 it computes.
+              </p>
+            </div>
+            <p className="text-xs text-gray-500">The image counts against the project's image quota. An upload not finished within 24 hours is deleted.</p>
+          </>
+        )}
+        {progress && (
+          <div data-testid="image-upload-progress">
+            <div className="h-2 w-full bg-sky-100 rounded" role="progressbar" aria-label="Bytes uploaded" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+              <div className="h-2 bg-sky-500 rounded" style={{ width: `${pct}%` }} />
+            </div>
+            <span className="block text-xs mt-1 text-gray-600">
+              {progress.done >= progress.total ? "Checking the image…" : `${formatBytes(progress.done)} of ${formatBytes(progress.total)} uploaded`}
+            </span>
+          </div>
+        )}
+        <div className="flex justify-end space-x-3 pt-2">
+          <button type="button" className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-200 hover:bg-gray-300 rounded-lg disabled:opacity-50" disabled={stopping} onClick={close}>
+            {sending ? (stopping ? "Stopping…" : "Stop") : "Cancel"}
+          </button>
+          <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50" disabled={sending || !file || (!resume && !project)}>
+            {resume ? "Resume" : "Upload"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Which projects a project image is shared with (spec/36-image-service.md I3): projects of its own tenant. */
+function ShareDialog({ img, projects, onClose, onDone }: { img: ImageInfo; projects: ProjectView[]; onClose: () => void; onDone: () => void }) {
+  const tenant = projects.find((p) => p.id === img.project)?.tenant_id;
+  const candidates = projects.filter((p) => p.id !== img.project && (!tenant || p.tenant_id === tenant));
+  const known = new Set(candidates.map((p) => p.id));
+  // Shares with projects the caller can't see stay as they are.
+  const hidden = (img.shared_with ?? []).filter((p) => !known.has(p));
+  const [picked, setPicked] = useState<string[]>((img.shared_with ?? []).filter((p) => known.has(p)));
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.shareImage(img.id, [...picked, ...hidden]);
+      onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to share the image");
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={`Share ${img.name}`} onClose={onClose}>
+      <div className="space-y-4 text-sm" data-testid="image-share">
+        {error && <p className="text-red-600">{error}</p>}
+        <p className="text-gray-600">VMs and disks in the projects picked can use it. It stays in its own project, which alone can change or delete it.</p>
+        {candidates.length === 0 ? (
+          <p className="text-gray-500">No other project of this tenant.</p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {candidates.map((p) => (
+              <label key={p.id} className="flex items-center gap-2">
+                <input type="checkbox" checked={picked.includes(p.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, p.id] : picked.filter((x) => x !== p.id))} />
+                {p.name}
+              </label>
+            ))}
+          </div>
+        )}
+        {hidden.length > 0 && <p className="text-xs text-gray-500">Also shared with {hidden.length} project{hidden.length === 1 ? "" : "s"} you can't see; that stays.</p>}
+        <div className="flex justify-end gap-2">
+          <button className="px-4 py-2 text-sm bg-gray-200 rounded-lg" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="px-4 py-2 text-sm text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50" disabled={busy} onClick={save}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 const cardClass = "bg-white rounded-xl shadow-xs border border-gray-200 p-4 flex items-center justify-between gap-3";
 const pullClass = "px-3 py-1 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg disabled:opacity-50 whitespace-nowrap";
 
@@ -288,9 +590,17 @@ interface TableProps {
    * offered when no kernel image comes from it yet. */
   onExtractKernel?: (img: ImageInfo) => void;
   hasKernel?: (img: ImageInfo) => boolean;
+  /** A project image's project name, by id (spec/36-image-service.md I2). */
+  projectName: (id: string) => string;
+  /** Set which projects share it, offered where `canShare` (`shareImage`). */
+  onShare?: (img: ImageInfo) => void;
+  canShare?: (img: ImageInfo) => boolean;
+  /** Send the rest of an upload that stopped, offered where `canResume` (`createImage` in its project). */
+  onResume?: (img: ImageInfo) => void;
+  canResume?: (img: ImageInfo) => boolean;
 }
 
-function ImageTable({ images, kind, onRetry, onRemove, canRemove, clustered, onCopy, onRemoveCopy, onExtractKernel, hasKernel }: TableProps) {
+function ImageTable({ images, kind, onRetry, onRemove, canRemove, clustered, onCopy, onRemoveCopy, onExtractKernel, hasKernel, projectName, onShare, canShare, onResume, canResume }: TableProps) {
   // Firmware and kernels are booted through, so VMs are their users.
   const firmware = kind === "firmware";
   const boot = kind !== "disk";
@@ -317,6 +627,12 @@ function ImageTable({ images, kind, onRetry, onRemove, canRemove, clustered, onC
                 <td className="px-4 py-3 font-mono">
                   {img.name}
                   {clustered && <span className="ml-1 text-xs text-gray-500 font-sans">{archLabel(img.arch)}</span>}
+                  {img.project && (
+                    <span className="block text-xs text-gray-500 font-sans" data-testid="image-project">
+                      in {projectName(img.project)}
+                      {(img.shared_with ?? []).length > 0 && `, shared with ${(img.shared_with ?? []).map(projectName).join(", ")}`}
+                    </span>
+                  )}
                 </td>
                 {firmware && (
                   <td className="px-4 py-3">
@@ -353,7 +669,17 @@ function ImageTable({ images, kind, onRetry, onRemove, canRemove, clustered, onC
                 </td>
                 <td className="px-4 py-3 text-xs font-mono">{users.join(", ") || "—"}</td>
                 <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
-                  {onExtractKernel && imageState(img) === "ready" && !img.deleting && !hasKernel?.(img) && (
+                  {onResume && canResume?.(img) && imageState(img) === "uploading" && !img.deleting && (
+                    <button className="px-3 py-1 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg" onClick={() => onResume(img)}>
+                      Resume upload…
+                    </button>
+                  )}
+                  {onShare && canShare?.(img) && img.project && imageState(img) === "ready" && !img.deleting && (
+                    <button className="px-3 py-1 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg" onClick={() => onShare(img)}>
+                      Share…
+                    </button>
+                  )}
+                  {onExtractKernel && !img.project && imageState(img) === "ready" && !img.deleting && !hasKernel?.(img) && (
                     <button className="px-3 py-1 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg" onClick={() => onExtractKernel(img)}>
                       Extract kernel
                     </button>
@@ -363,7 +689,7 @@ function ImageTable({ images, kind, onRetry, onRemove, canRemove, clustered, onC
                       Copy to node…
                     </button>
                   )}
-                  {onRetry && imageState(img) === "failed" && (
+                  {onRetry && imageState(img) === "failed" && !img.source?.upload && (
                     <button
                       className="px-3 py-1 text-xs font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg"
                       onClick={() => onRetry(img)}
@@ -378,7 +704,7 @@ function ImageTable({ images, kind, onRetry, onRemove, canRemove, clustered, onC
                       title={users.length > 0 && firmware ? "VMs boot through it" : undefined}
                       onClick={() => onRemove(img)}
                     >
-                      {imageState(img) === "downloading" ? "Cancel" : "Delete"}
+                      {imageState(img) === "downloading" || imageState(img) === "uploading" ? "Cancel" : "Delete"}
                     </button>
                   )}
                 </td>
@@ -590,8 +916,21 @@ export default function Images() {
   // Pulling, retrying, copies and kernels are `pullImage`; deleting is
   // `deleteImage`, on each image. Without them the buttons are left out.
   const [mayPull] = useCan([{ action: "pullImage", resource: { type: "Cluster" } }]) ?? [];
-  const mayDelete = useAllowed(["deleteImage"], (images ?? []).map((i) => ({ type: "Image" as const, id: i.id })));
-  const canRemove = (img: ImageInfo) => !!mayDelete?.({ type: "Image", id: img.id }, "deleteImage");
+  // A project image's are its project's (spec/36-image-service.md §9).
+  const mayOnImage = useAllowed(["deleteImage", "deleteProjectImage", "shareImage"], (images ?? []).map((i) => ({ type: "Image" as const, id: i.id })));
+  const mayDelete = mayOnImage && ((ref: { type: "Image"; id: string }) => mayOnImage(ref, "deleteImage") || mayOnImage(ref, "deleteProjectImage"));
+  const canRemove = (img: ImageInfo) => !!mayDelete?.({ type: "Image", id: img.id });
+  const canShare = (img: ImageInfo) => !!mayOnImage?.({ type: "Image", id: img.id }, "shareImage");
+  // Uploads go into a project the caller may create images in.
+  const [projects, setProjects] = useState<ProjectView[]>([]);
+  const mayCreate = useAllowed(["createImage"], projects.map((p) => ({ type: "Project" as const, id: p.id })));
+  const uploadable = projects.filter((p) => mayCreate?.({ type: "Project", id: p.id }, "createImage"));
+  const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? id;
+  const [uploading, setUploading] = useState<{ resume?: ImageInfo } | null>(null);
+  const [sharing, setSharing] = useState<ImageInfo | null>(null);
+  useEffect(() => {
+    api.listProjects().then(setProjects).catch(() => setProjects([]));
+  }, []);
 
   const refresh = useCallback(() => {
     api.imageCatalog(arch || undefined).then(setCatalog).catch(() => setCatalog([]));
@@ -644,7 +983,7 @@ export default function Images() {
 
   const remove = async (img: ImageInfo) => {
     const what =
-      imageState(img) === "downloading" ? "Cancel the download of" : isFirmware(img) ? "Delete firmware" : isKernel(img) ? "Delete kernel" : "Delete image";
+      imageState(img) === "uploading" ? "Cancel the upload of" : imageState(img) === "downloading" ? "Cancel the download of" : isFirmware(img) ? "Delete firmware" : isKernel(img) ? "Delete kernel" : "Delete image";
     if (!confirm(`${what} ${img.name}?`)) return;
     setError(null);
     try {
@@ -696,6 +1035,13 @@ export default function Images() {
     .sort((a, b) => Number(!!a.for_image) - Number(!!b.for_image))
     .filter((i, n, all) => all.findIndex((j) => j.operation === i.operation) === n);
 
+  // Sharing and resuming, offered only where the caller may.
+  const shareProps = { onShare: setSharing, canShare };
+  const resuming = {
+    onResume: (img: ImageInfo) => setUploading({ resume: img }),
+    canResume: (img: ImageInfo) => !!img.project && uploadable.some((p) => p.id === img.project),
+  };
+
   const diskImages = images?.filter(isDiskImage) ?? [];
   const firmwareImages = images?.filter(isFirmware) ?? [];
   const kernelImages = images?.filter(isKernel) ?? [];
@@ -710,11 +1056,18 @@ export default function Images() {
             published checksum.
           </p>
         </div>
-        {mayPull && (
-          <button className="px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap" onClick={() => setPullingUrl(true)}>
-            Download from URL
-          </button>
-        )}
+        <div className="flex gap-2">
+          {uploadable.length > 0 && (
+            <button className="px-4 py-2 text-sm font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg whitespace-nowrap" onClick={() => setUploading({})}>
+              Upload image
+            </button>
+          )}
+          {mayPull && (
+            <button className="px-4 py-2 text-sm font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg whitespace-nowrap" onClick={() => setPullingUrl(true)}>
+              Download from URL
+            </button>
+          )}
+        </div>
       </div>
 
       {error && <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg text-red-700">{error}</div>}
@@ -801,7 +1154,7 @@ export default function Images() {
       </div>
 
       {pulls.map((img) => (
-        <PullStatus key={img.operation} img={img} canCancel={(id) => !!mayDelete?.({ type: "Image", id }, "deleteImage")} onDone={refresh} />
+        <PullStatus key={img.operation} img={img} canCancel={(id) => !!mayDelete?.({ type: "Image", id })} onDone={refresh} />
       ))}
 
       <h2 className="text-lg font-semibold text-gray-800 mb-3">Cloud images</h2>
@@ -823,6 +1176,9 @@ export default function Images() {
           onRemoveCopy={mayPull ? removeCopy : undefined}
           onExtractKernel={mayPull ? (img) => void extractKernel(img) : undefined}
           hasKernel={(img) => kernelImages.some((k) => k.for_image === img.id)}
+          projectName={projectName}
+          {...shareProps}
+          {...resuming}
         />
       )}
 
@@ -834,13 +1190,13 @@ export default function Images() {
           No firmware yet. VMs booting cloud images need one: pull it from the firmware catalog above.
         </div>
       ) : (
-        <ImageTable images={firmwareImages} kind="firmware" onRetry={mayPull ? retry : undefined} onRemove={remove} canRemove={canRemove} clustered={dir.clustered} onCopy={mayPull ? setCopying : undefined} onRemoveCopy={mayPull ? removeCopy : undefined} />
+        <ImageTable images={firmwareImages} kind="firmware" onRetry={mayPull ? retry : undefined} onRemove={remove} canRemove={canRemove} clustered={dir.clustered} onCopy={mayPull ? setCopying : undefined} onRemoveCopy={mayPull ? removeCopy : undefined} projectName={projectName} />
       )}
 
       {kernelImages.length > 0 && (
         <>
           <h2 className="text-lg font-semibold text-gray-800 mt-8 mb-3">Kernels</h2>
-          <ImageTable images={kernelImages} kind="kernel" onRetry={mayPull ? retry : undefined} onRemove={remove} canRemove={canRemove} clustered={dir.clustered} onCopy={mayPull ? setCopying : undefined} onRemoveCopy={mayPull ? removeCopy : undefined} />
+          <ImageTable images={kernelImages} kind="kernel" onRetry={mayPull ? retry : undefined} onRemove={remove} canRemove={canRemove} clustered={dir.clustered} onCopy={mayPull ? setCopying : undefined} onRemoveCopy={mayPull ? removeCopy : undefined} projectName={projectName} {...shareProps} {...resuming} />
         </>
       )}
 
@@ -863,6 +1219,29 @@ export default function Images() {
           onClose={() => setCopying(null)}
           onDone={() => {
             setCopying(null);
+            refresh();
+          }}
+        />
+      )}
+      {uploading && (
+        <UploadDialog
+          projects={uploadable}
+          archs={archs}
+          resume={uploading.resume}
+          onClose={() => setUploading(null)}
+          onDone={() => {
+            setUploading(null);
+            refresh();
+          }}
+        />
+      )}
+      {sharing && (
+        <ShareDialog
+          img={sharing}
+          projects={projects}
+          onClose={() => setSharing(null)}
+          onDone={() => {
+            setSharing(null);
             refresh();
           }}
         />

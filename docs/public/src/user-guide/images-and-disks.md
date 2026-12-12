@@ -140,8 +140,8 @@ project, unless it is shared:
 - Name an image another project shares with yours as
   `<project>/<name>`, or by its id.
 - A project's editors share its image with other projects of the same
-  tenant: `PATCH /images/{id}` with `{"shared_with": ["<project>"]}`
-  replaces the list. Stopping a share keeps the VMs and disks already
+  tenant: **Share…** on its row in **Images**, or `PATCH /images/{id}`
+  with `{"shared_with": ["<project>"]}`, which replaces the list. Stopping a share keeps the VMs and disks already
   made from the image working.
 - `GET /images?project=<project>` lists the images shared with that
   project, with the cluster's and your own.
@@ -149,6 +149,16 @@ project, unless it is shared:
   can't be deleted, as with any image.
 
 ### Uploading a disk image
+
+**Web UI:** **Images**, **Upload image**: the *Type* (a disk image, or a
+kernel with an optional initramfs and command line), the **Project**,
+the file, and optionally a **Name** (the file's by default) and the
+**sha256** to check it against. The page sends the file in ranges and
+shows the progress, and the image is listed under its project once it is
+checked. **Stop**, or closing the page, leaves the upload open:
+**Resume upload…** on its row takes the same file again and sends only
+what is missing; **Cancel** deletes it. The button is shown to those
+who may add images to at least one project.
 
 With gxctl:
 

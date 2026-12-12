@@ -456,6 +456,10 @@ type (cloud image, or UEFI firmware for a chosen hypervisor: `kind:
 "firmware"`, `hypervisor`); QEMU firmware also takes an optional variable
 store URL and sha256 (`vars_url`, `vars_sha256`). The firmware table says
 whether a QEMU image has a variable store or is a single file.
+"Upload image" (shown with `createImage` in some project) uploads a disk
+or kernel image into a project (spec/36-image-service.md §3), in ranges
+with progress; an uploading image's row has "Resume upload…", a project
+image's "Share…", and its name the project and the projects sharing it.
 `pages/Networking.tsx` creates both kinds of network with one form.
 "Network for" picks a host network (with `createNetwork`) or one of the
 projects whose networks the caller manages (`createProjectNetwork`,

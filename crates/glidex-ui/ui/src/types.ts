@@ -580,6 +580,12 @@ export interface ImageInfo {
   /** The long operation of its pull while it runs (spec/34-operations.md D29): a catalog pull's
    * kernel names its image's. Follow it with `getOperation`. */
   operation?: string;
+  /** A project image's project id; absent for a cluster image (spec/36-image-service.md I2). */
+  project?: string;
+  /** The projects a project image is shared with (I3). */
+  shared_with?: string[];
+  /** While an upload fills it: the node staging it and the bytes it takes (a kernel's, then its initramfs's). */
+  upload?: { node?: string; size_bytes?: U64; kernel_bytes?: U64 };
 }
 
 /** An image's state without its prefix: `ready`, `downloading`, … (`""` when unset). */
