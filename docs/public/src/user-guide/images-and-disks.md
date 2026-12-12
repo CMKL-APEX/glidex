@@ -147,6 +147,14 @@ project, unless it is shared:
   project, with the cluster's and your own.
 - A project's editors can delete its images; an image a disk still uses
   can't be deleted, as with any image.
+- An image admin who can read a project image can **publish** it as a
+  cluster image that every project may use: **Publish…** on its row,
+  `gxctl image publish <image> --name <name>`, or
+  `POST /images/{id}/publish` with `{"name": "<name>"}`. The cluster
+  image is a new image with the same bytes (the files are linked, not
+  copied) and its own name, one no image has, the project image's
+  included. The project image stays as it was; deleting either leaves
+  the other.
 
 ### Uploading a disk image
 

@@ -546,11 +546,55 @@ function ShareDialog({ img, projects, onClose, onDone }: { img: ImageInfo; proje
   );
 }
 
+/** Publish a project image as a cluster image (spec/36-image-service.md §4), under a name no image has. */
+function PublishDialog({ img, projectName, onClose, onDone }: { img: ImageInfo; projectName: (id: string) => string; onClose: () => void; onDone: () => void }) {
+  const [name, setName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.publishImage(img.id, name.trim());
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to publish the image");
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={`Publish ${img.name}`} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4 text-sm" data-testid="image-publish">
+        {error && <p className="text-red-600">{error}</p>}
+        <p className="text-gray-600">
+          A cluster image with the same bytes, which every project may use. The image stays in project {projectName(img.project ?? "")}.
+        </p>
+        <div>
+          <label className="block text-sm font-medium text-gray-700" htmlFor="publish-name">
+            Cluster image name
+          </label>
+          <input id="publish-name" required className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
+          <p className="mt-1 text-xs text-gray-500">One no image has, this one's included: a name means one image.</p>
+        </div>
+        <div className="flex justify-end gap-2">
+          <button type="button" className="px-4 py-2 text-sm bg-gray-200 rounded-lg" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="px-4 py-2 text-sm text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50" disabled={busy || !name.trim()}>
+            {busy ? "Publishing…" : "Publish"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 const cardClass = "bg-white rounded-xl shadow-xs border border-gray-200 p-4 flex items-center justify-between gap-3";
 const pullClass = "px-3 py-1 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg disabled:opacity-50 whitespace-nowrap";
 
 /** Where an image came from, for the tables. */
-function SourceCell({ img }: { img: ImageInfo }) {
+function SourceCell({ img, projectName }: { img: ImageInfo; projectName?: (id: string) => string }) {
   const s = img.source ?? {};
   const cat = s.catalog ?? s.firmware;
   return (
@@ -563,6 +607,8 @@ function SourceCell({ img }: { img: ImageInfo }) {
         <span className="break-all">{s.extracted.path ? `extracted: ${s.extracted.path}` : "extracting from its image"}</span>
       ) : s.upload ? (
         <span>uploaded</span>
+      ) : s.published ? (
+        <span>published from {projectName ? `project ${projectName(s.published.project ?? "")}` : "a project"}</span>
       ) : (
         <span>
           {cat?.key} <span className="text-gray-400">{cat?.version}</span>
@@ -595,12 +641,15 @@ interface TableProps {
   /** Set which projects share it, offered where `canShare` (`shareImage`). */
   onShare?: (img: ImageInfo) => void;
   canShare?: (img: ImageInfo) => boolean;
+  /** Publish it as a cluster image, offered where `canPublish` (`publishImage`). */
+  onPublish?: (img: ImageInfo) => void;
+  canPublish?: (img: ImageInfo) => boolean;
   /** Send the rest of an upload that stopped, offered where `canResume` (`createImage` in its project). */
   onResume?: (img: ImageInfo) => void;
   canResume?: (img: ImageInfo) => boolean;
 }
 
-function ImageTable({ images, kind, onRetry, onRemove, canRemove, clustered, onCopy, onRemoveCopy, onExtractKernel, hasKernel, projectName, onShare, canShare, onResume, canResume }: TableProps) {
+function ImageTable({ images, kind, onRetry, onRemove, canRemove, clustered, onCopy, onRemoveCopy, onExtractKernel, hasKernel, projectName, onShare, canShare, onPublish, canPublish, onResume, canResume }: TableProps) {
   // Firmware and kernels are booted through, so VMs are their users.
   const firmware = kind === "firmware";
   const boot = kind !== "disk";
@@ -665,7 +714,7 @@ function ImageTable({ images, kind, onRetry, onRemove, canRemove, clustered, onC
                       : "—"}
                 </td>
                 <td className="px-4 py-3 text-xs text-gray-600">
-                  <SourceCell img={img} />
+                  <SourceCell img={img} projectName={projectName} />
                 </td>
                 <td className="px-4 py-3 text-xs font-mono">{users.join(", ") || "—"}</td>
                 <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
@@ -677,6 +726,11 @@ function ImageTable({ images, kind, onRetry, onRemove, canRemove, clustered, onC
                   {onShare && canShare?.(img) && img.project && imageState(img) === "ready" && !img.deleting && (
                     <button className="px-3 py-1 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg" onClick={() => onShare(img)}>
                       Share…
+                    </button>
+                  )}
+                  {onPublish && canPublish?.(img) && img.project && imageState(img) === "ready" && !img.deleting && (
+                    <button className="px-3 py-1 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg" onClick={() => onPublish(img)}>
+                      Publish…
                     </button>
                   )}
                   {onExtractKernel && !img.project && imageState(img) === "ready" && !img.deleting && !hasKernel?.(img) && (
@@ -917,10 +971,12 @@ export default function Images() {
   // `deleteImage`, on each image. Without them the buttons are left out.
   const [mayPull] = useCan([{ action: "pullImage", resource: { type: "Cluster" } }]) ?? [];
   // A project image's are its project's (spec/36-image-service.md §9).
-  const mayOnImage = useAllowed(["deleteImage", "deleteProjectImage", "shareImage"], (images ?? []).map((i) => ({ type: "Image" as const, id: i.id })));
+  const mayOnImage = useAllowed(["deleteImage", "deleteProjectImage", "shareImage", "publishImage"], (images ?? []).map((i) => ({ type: "Image" as const, id: i.id })));
   const mayDelete = mayOnImage && ((ref: { type: "Image"; id: string }) => mayOnImage(ref, "deleteImage") || mayOnImage(ref, "deleteProjectImage"));
   const canRemove = (img: ImageInfo) => !!mayDelete?.({ type: "Image", id: img.id });
   const canShare = (img: ImageInfo) => !!mayOnImage?.({ type: "Image", id: img.id }, "shareImage");
+  const canPublish = (img: ImageInfo) => !!mayOnImage?.({ type: "Image", id: img.id }, "publishImage");
+  const [publishing, setPublishing] = useState<ImageInfo | null>(null);
   // Uploads go into a project the caller may create images in.
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const mayCreate = useAllowed(["createImage"], projects.map((p) => ({ type: "Project" as const, id: p.id })));
@@ -1036,7 +1092,7 @@ export default function Images() {
     .filter((i, n, all) => all.findIndex((j) => j.operation === i.operation) === n);
 
   // Sharing and resuming, offered only where the caller may.
-  const shareProps = { onShare: setSharing, canShare };
+  const shareProps = { onShare: setSharing, canShare, onPublish: setPublishing, canPublish };
   const resuming = {
     onResume: (img: ImageInfo) => setUploading({ resume: img }),
     canResume: (img: ImageInfo) => !!img.project && uploadable.some((p) => p.id === img.project),
@@ -1231,6 +1287,17 @@ export default function Images() {
           onClose={() => setUploading(null)}
           onDone={() => {
             setUploading(null);
+            refresh();
+          }}
+        />
+      )}
+      {publishing && (
+        <PublishDialog
+          img={publishing}
+          projectName={projectName}
+          onClose={() => setPublishing(null)}
+          onDone={() => {
+            setPublishing(null);
             refresh();
           }}
         />

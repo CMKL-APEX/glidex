@@ -29,6 +29,7 @@ pub mod extractor;
 pub mod firmware;
 pub mod kernel;
 pub mod partition;
+pub mod publish;
 pub mod qemu_img;
 pub mod spare;
 pub mod upload;
@@ -188,6 +189,16 @@ pub enum ImageSource {
         image_sha256: String,
         #[serde(default)]
         path: String,
+        #[serde(default)]
+        verified: bool,
+    },
+    /// A project image published as a cluster image
+    /// (spec/36-image-service.md §4): the image and its project at the
+    /// time, and whether that image was verified. Its files are the same
+    /// bytes, linked on each node that has the project image's.
+    Published {
+        image_id: String,
+        project: String,
         #[serde(default)]
         verified: bool,
     },
@@ -430,7 +441,9 @@ impl Image {
             // Checked against what the uploader declared, if anything.
             ImageSource::Upload { declared_sha256 } => declared_sha256.is_some(),
             // As trusted as the image it came from.
-            ImageSource::Extracted { verified, .. } => *verified,
+            ImageSource::Extracted { verified, .. } | ImageSource::Published { verified, .. } => {
+                *verified
+            }
         }
     }
 
@@ -441,6 +454,7 @@ impl Image {
             | ImageSource::Firmware { .. }
             | ImageSource::Host { .. }
             | ImageSource::Upload { .. }
+            | ImageSource::Published { .. }
             | ImageSource::Extracted { .. } => None,
         }
     }

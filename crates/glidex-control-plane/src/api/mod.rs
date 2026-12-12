@@ -410,6 +410,12 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
     )
     .add(
         "POST",
+        "/images/{id}/publish",
+        "publishImage",
+        post(storage::publish_image),
+    )
+    .add(
+        "POST",
         "/projects/{project}/images/uploads",
         "createImage",
         post(storage::create_image_upload),

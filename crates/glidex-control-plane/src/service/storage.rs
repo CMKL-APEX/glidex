@@ -128,6 +128,13 @@ pub fn image_pb(i: &ImageResponse) -> pb::Image {
             path: path.clone(),
             ..Default::default()
         })),
+        img::ImageSource::Published {
+            image_id, project, ..
+        } => Source::Published(Box::new(pb::PublishedSource {
+            image_id: image_id.clone(),
+            project: project.clone(),
+            ..Default::default()
+        })),
     };
     let status = match &i.status {
         img::ImageStatus::Downloading {
@@ -1483,19 +1490,35 @@ pub async fn delete_datastore(
     Ok(pb::DeleteDatastoreResponse::default())
 }
 
-pub async fn share_image(
+/// `POST /images/{id}/publish` (`publishImage`, and reading the project
+/// image): a project image as a cluster image (spec/36-image-service.md §4).
+pub async fn publish_image(
     call: &Call,
-    req: pb::ShareImageRequest,
-) -> ServiceResult<pb::ShareImageResponse> {
-    let id = call
+    req: pb::PublishImageRequest,
+) -> ServiceResult<pb::PublishImageResponse> {
+    let id = image_id_of(call, &req.id)?;
+    require_image(call, &id)?;
+    let i = call
         .manager()
+        .publish_image(&id, req.name.trim())
+        .await
+        .map_err(manager_err)?;
+    Ok(pb::PublishImageResponse {
+        image: image_pb(&i).into(),
+        ..Default::default()
+    })
+}
+
+/// Image `key`'s id: an id, a cluster image's name, or `<project>/<name>`.
+fn image_id_of(call: &Call, key: &str) -> ServiceResult<String> {
+    call.manager()
         .images
-        .get_image(&req.id)
-        .or_else(|e| match req.id.split_once('/') {
+        .get_image(key)
+        .or_else(|e| match key.split_once('/') {
             Some((p, _)) => call
                 .target_project(Some(p))
                 .ok()
-                .and_then(|p| call.manager().images.get_image_in(&req.id, Some(&p)).ok())
+                .and_then(|p| call.manager().images.get_image_in(key, Some(&p)).ok())
                 .ok_or(e),
             None => Err(e),
         })
@@ -1504,9 +1527,16 @@ pub async fn share_image(
             ServiceError::from(crate::api::err(
                 StatusCode::NOT_FOUND,
                 "not_found",
-                format!("image {} not found", req.id),
+                format!("image {key} not found"),
             ))
-        })?;
+        })
+}
+
+pub async fn share_image(
+    call: &Call,
+    req: pb::ShareImageRequest,
+) -> ServiceResult<pb::ShareImageResponse> {
+    let id = image_id_of(call, &req.id)?;
     require_image(call, &id)?;
     let targets = req
         .shared_with

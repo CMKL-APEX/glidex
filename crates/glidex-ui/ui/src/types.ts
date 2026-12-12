@@ -514,6 +514,8 @@ export interface ImageSource {
   extracted?: { image_id?: string; image_sha256?: string; path?: string };
   /** Uploaded into its project (spec/36-image-service.md I4). */
   upload?: { declared_sha256?: string };
+  /** A project image published as a cluster image (spec/36-image-service.md §4). */
+  published?: { image_id?: string; project?: string };
 }
 
 /** `IMAGE_KIND_DISK`: a cloud image disks are cloned from; `IMAGE_KIND_FIRMWARE`: UEFI firmware VMs boot through;

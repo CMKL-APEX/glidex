@@ -459,7 +459,9 @@ whether a QEMU image has a variable store or is a single file.
 "Upload image" (shown with `createImage` in some project) uploads a disk
 or kernel image into a project (spec/36-image-service.md §3), in ranges
 with progress; an uploading image's row has "Resume upload…", a project
-image's "Share…", and its name the project and the projects sharing it.
+image's "Share…" and, with `publishImage`, "Publish…" (a cluster image
+of the same bytes under a new name), and its name the project and the
+projects sharing it.
 `pages/Networking.tsx` creates both kinds of network with one form.
 "Network for" picks a host network (with `createNetwork`) or one of the
 projects whose networks the caller manages (`createProjectNetwork`,

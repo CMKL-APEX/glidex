@@ -334,7 +334,7 @@ fn image_status(img: &Image) -> String {
 
 /// `image …`
 pub async fn image(client: &ApiClient, args: &[&str]) {
-    let u = "Usage: image catalog | list | pull <catalog-key|url> [--name N] [--sha256 H] [--no-kernel] [--firmware-for <cloudhypervisor|qemu|pylon> [--vars-url U] [--vars-sha256 H]] | pull <url> --kernel [--sha256 H] [--initrd-url U [--initrd-sha256 H]] [--cmdline S] | pull --kernel-path P [--initrd-path P] [--cmdline S] | pull --firmware <key> [--name N] | extract-kernel <image> [--name N] | retry <name|id> [--no-wait] | upload <file> [--name N] [--project P] [--sha256 H] [--arch x86_64|aarch64] [--kernel [--initrd F] [--cmdline S]] [--resume <upload id>] | share <image> [<project>…] | rm <name|id>  (pull waits for the image unless --no-wait)";
+    let u = "Usage: image catalog | list | pull <catalog-key|url> [--name N] [--sha256 H] [--no-kernel] [--firmware-for <cloudhypervisor|qemu|pylon> [--vars-url U] [--vars-sha256 H]] | pull <url> --kernel [--sha256 H] [--initrd-url U [--initrd-sha256 H]] [--cmdline S] | pull --kernel-path P [--initrd-path P] [--cmdline S] | pull --firmware <key> [--name N] | extract-kernel <image> [--name N] | retry <name|id> [--no-wait] | upload <file> [--name N] [--project P] [--sha256 H] [--arch x86_64|aarch64] [--kernel [--initrd F] [--cmdline S]] [--resume <upload id>] | share <image> [<project>…] | publish <image> --name N | rm <name|id>  (pull waits for the image unless --no-wait)";
     let t = match rpc(client).await {
         Ok(t) => t,
         Err(e) => return err(e),
@@ -407,6 +407,7 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
                         Some(Source::Extracted(x)) if x.path.is_empty() => "extracting".into(),
                         Some(Source::Extracted(x)) => format!("extracted: {}", x.path),
                         Some(Source::Upload(_)) => "uploaded".into(),
+                        Some(Source::Published(p)) => format!("published from {}", p.image_id),
                         None => String::new(),
                     };
                     // A project's own image (spec/36-image-service.md I2, I3).
@@ -658,6 +659,29 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
                 Err(e) => err(rpc_err(e)),
             },
             None => usage(u),
+        },
+        "publish" => match (
+            args.get(1).filter(|a| !a.starts_with("--")),
+            flag_value(args, "--name"),
+        ) {
+            (Some(image), Some(name)) => match svc
+                .publish_image(PublishImageRequest {
+                    id: image.to_string(),
+                    name: name.to_string(),
+                    ..Default::default()
+                })
+                .await
+                .map(|r| r.into_owned())
+            {
+                Ok(_) => println!(
+                    "{} {} as cluster image {}",
+                    "Published:".green(),
+                    image,
+                    name
+                ),
+                Err(e) => err(rpc_err(e)),
+            },
+            _ => usage(u),
         },
         "rm" | "delete" => match args.get(1) {
             Some(name) => match svc
