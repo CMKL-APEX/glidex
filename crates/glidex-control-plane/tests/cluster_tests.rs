@@ -2147,6 +2147,189 @@ async fn a_follower_server_writes_its_status_through_the_leader() {
     .await;
 }
 
+/// `call` with a raw body and headers of its own (an upload's ranges).
+async fn call_bytes(
+    cp: &Cp,
+    method: &str,
+    uri: &str,
+    body: Vec<u8>,
+    headers: &[(&str, String)],
+) -> (StatusCode, Value) {
+    let mut b = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        b = b.header(*k, v);
+    }
+    let resp = cp
+        .router
+        .clone()
+        .oneshot(b.body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// spec/36-image-service.md IM1 in a cluster: an upload is staged on the
+/// server that led when it started; once another leads, the ranges, the
+/// reads and the finish sent to the new leader are forwarded to the
+/// staging node, where the image is checked and installed. Publishing it
+/// through the new leader, which has no files, makes a cluster image whose
+/// file the staging node links from the project image's, and the leader
+/// waits for that link rather than call the image missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn an_upload_is_staged_on_its_server_and_published_by_a_link() {
+    use glidex_control_plane::controller::image_cache::CachePhase;
+    use glidex_control_plane::images::ImageStatus;
+    use std::os::unix::fs::MetadataExt;
+    if !glidex_control_plane::images::qemu_img::QEMU_IMG.available() {
+        eprintln!("qemu-img not available: skipped");
+        return;
+    }
+    let _one = serial().await;
+    // Three servers: with two, the second isn't a voter to lead.
+    let cps = form(3).await;
+    for cp in &cps[1..] {
+        cp.manager.initialize().await.unwrap();
+    }
+    for cp in &cps {
+        cp.manager.start_controllers();
+    }
+    let lead = leader_index(&cps, &[0, 1, 2]).await;
+    // `stager` leads when the upload starts; `leader` leads after.
+    let (stager, leader) = (&cps[lead], &cps[(lead + 1) % 3]);
+    let staging = stager.manager.local_node_id();
+
+    let (s, v) = create_project(stager, "pa").await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let pa = v["project"]["id"]
+        .as_str()
+        .expect("a project id")
+        .to_string();
+
+    // A raw disk image of 2 MiB, started (through either server) on the
+    // leader.
+    let data: Vec<u8> = (0..2u32 << 20).map(|i| (i % 251) as u8).collect();
+    let sha = {
+        use sha2::Digest;
+        glidex_control_plane::cluster::pki::hex(&sha2::Sha256::digest(&data))
+    };
+    let (s, v) = call(
+        leader,
+        "POST",
+        &format!("/projects/{pa}/images/uploads"),
+        Some(json!({ "name": "up", "size_bytes": data.len(), "sha256": sha })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["image"]["id"].as_str().unwrap().to_string();
+    assert_eq!(v["image"]["upload"]["node"], staging.as_str(), "{v}");
+
+    // The second half before leadership moves; the first after, through
+    // the new leader, which forwards it and reads what came.
+    let mib = 1usize << 20;
+    let uri = format!("/images/uploads/{id}");
+    let range = |from: usize, to: usize| {
+        (
+            data[from..to].to_vec(),
+            [(
+                "content-range",
+                format!("bytes {}-{}/{}", from, to - 1, data.len()),
+            )],
+        )
+    };
+    let (body, hd) = range(mib, 2 * mib);
+    let (s, v) = call_bytes(stager, "PUT", &uri, body, &hd).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let to = cluster(leader).identity.node_id.clone();
+    let (s, v) = call(
+        stager,
+        "POST",
+        "/cluster/transfer-leader",
+        Some(json!({ "node": to })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(cluster(leader).is_leader());
+
+    let (body, hd) = range(0, mib);
+    let (s, v) = call_bytes(leader, "PUT", &uri, body, &hd).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = call(leader, "GET", &uri, None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(num(&v["received_bytes"]), data.len() as u64, "{v}");
+
+    // Finished through the new leader: checked and installed where staged.
+    let (s, v) = call(leader, "POST", &format!("{uri}/finish"), None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["image"]["status"]["state"], "IMAGE_STATE_READY", "{v}");
+    let staged = stager.manager.images().image_path(&id);
+    assert!(staged.exists(), "installed where it was staged");
+    assert!(
+        !leader.manager.images().image_path(&id).exists(),
+        "nothing on the leader"
+    );
+    wait_for("the stager's copy recorded", || async {
+        leader
+            .manager
+            .image_caches(&id)
+            .iter()
+            .any(|(n, r)| *n == staging && r.phase == CachePhase::Ready)
+    })
+    .await;
+
+    // Published through the leader, which has no file: the stager links it.
+    let (s, v) = call(
+        leader,
+        "POST",
+        &format!("/images/{id}/publish"),
+        Some(json!({ "name": "up-pub" })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let pid = v["image"]["id"].as_str().unwrap().to_string();
+    assert!(
+        v["image"]["project"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty(),
+        "{v}"
+    );
+    let linked = stager.manager.images().image_path(&pid);
+    wait_for("the stager's link", || async { linked.exists() }).await;
+    let (a, b) = (
+        std::fs::metadata(&staged).unwrap(),
+        std::fs::metadata(&linked).unwrap(),
+    );
+    assert_eq!((a.dev(), a.ino()), (b.dev(), b.ino()), "a link, not a copy");
+    wait_for("the published image's copy recorded", || async {
+        leader
+            .manager
+            .image_caches(&pid)
+            .iter()
+            .any(|(n, r)| *n == staging && r.phase == CachePhase::Ready)
+    })
+    .await;
+    assert_eq!(
+        leader.manager.images().get_image(&pid).unwrap().status,
+        ImageStatus::Ready,
+        "the leader waited for the link"
+    );
+    // Found by name as a cluster image; the project image stays its own.
+    let (s, v) = call(leader, "GET", "/images/up-pub", None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = call(leader, "GET", &format!("/images/{id}"), None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["image"]["project"], pa.as_str(), "{v}");
+}
+
 /// A VM boots through its node's own copy of a firmware image, not the
 /// path on the server that created it (each test node has its own image
 /// directory), and waits for that copy (spec/24-storage.md §15).
