@@ -34,6 +34,47 @@ use glidex_control_plane::state::VmManager;
 
 const MIB: u64 = 1024 * 1024;
 
+/// How long one test here may run. The whole file takes about 20 s.
+const TEST_LIMIT: Duration = Duration::from_secs(300);
+
+/// A test's deadline (#782): held for the test's length; if the test is
+/// still running after [`TEST_LIMIT`], the run is aborted with the test's
+/// name rather than hanging. A thread, not `tokio::time::timeout`: it
+/// fires even when the test's runtime thread is blocked.
+fn deadline(test: &'static str) -> Deadline {
+    deadline_with(test, TEST_LIMIT, |test| {
+        eprintln!(
+            "image_tests: {test} still running after {} s; aborting (#782)",
+            TEST_LIMIT.as_secs()
+        );
+        std::process::abort();
+    })
+}
+
+fn deadline_with(test: &'static str, limit: Duration, expired: fn(&'static str)) -> Deadline {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
+            expired(test);
+        }
+    });
+    Deadline(tx)
+}
+
+/// Dropping it ends its watch.
+struct Deadline(#[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+#[test]
+fn a_deadline_fires_only_for_a_test_still_running() {
+    static FIRED: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+    let mark = |test| FIRED.lock().unwrap().push(test);
+    let done = deadline_with("done", Duration::from_millis(200), mark);
+    let _hung = deadline_with("hung", Duration::from_millis(200), mark);
+    drop(done);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(*FIRED.lock().unwrap(), ["hung"]);
+}
+
 fn tools_present() -> bool {
     let missing: Vec<_> = qemu_img::ALL_TOOLS
         .iter()
@@ -503,6 +544,7 @@ fn marker_intact(disk: &Path, format: &str, dir: &Path) -> bool {
 
 #[tokio::test]
 async fn catalog_lists_host_images() {
+    let _deadline = deadline("catalog_lists_host_images");
     let tmp = TempDir::new().unwrap();
     let (app, _m) = create_app(tmp.path());
     let (status, cat, _) = request_with_headers(&app, "GET", "/images/catalog", None).await;
@@ -532,6 +574,7 @@ async fn catalog_lists_host_images() {
 
 #[tokio::test]
 async fn download_verify_then_linked_and_full_disks() {
+    let _deadline = deadline("download_verify_then_linked_and_full_disks");
     if !tools_present() {
         return;
     }
@@ -662,6 +705,7 @@ async fn download_verify_then_linked_and_full_disks() {
 
 #[tokio::test]
 async fn checksum_mismatch_and_backing_file_fail() {
+    let _deadline = deadline("checksum_mismatch_and_backing_file_fail");
     if !tools_present() {
         return;
     }
@@ -786,6 +830,7 @@ async fn checksum_mismatch_and_backing_file_fail() {
 /// A disk whose file disappears is reported missing, never recreated.
 #[tokio::test]
 async fn disks_wait_for_their_image_and_notice_a_lost_file() {
+    let _deadline = deadline("disks_wait_for_their_image_and_notice_a_lost_file");
     if !tools_present() {
         return;
     }
@@ -864,6 +909,7 @@ async fn disks_wait_for_their_image_and_notice_a_lost_file() {
 
 #[tokio::test]
 async fn resume_after_dropped_connection_and_raw_conversion() {
+    let _deadline = deadline("resume_after_dropped_connection_and_raw_conversion");
     if !tools_present() {
         return;
     }
@@ -893,6 +939,7 @@ async fn resume_after_dropped_connection_and_raw_conversion() {
 
 #[tokio::test]
 async fn grow_shrink_and_extend_root() {
+    let _deadline = deadline("grow_shrink_and_extend_root");
     if !tools_present() {
         return;
     }
@@ -1054,6 +1101,7 @@ async fn grow_shrink_and_extend_root() {
 /// §7.7).
 #[tokio::test]
 async fn renaming_a_vm_renames_the_root_disk_it_owns() {
+    let _deadline = deadline("renaming_a_vm_renames_the_root_disk_it_owns");
     if !tools_present() {
         return;
     }
@@ -1149,6 +1197,7 @@ async fn renaming_a_vm_renames_the_root_disk_it_owns() {
 
 #[tokio::test]
 async fn vms_create_attach_and_own_disks() {
+    let _deadline = deadline("vms_create_attach_and_own_disks");
     if !tools_present() {
         return;
     }
@@ -1367,6 +1416,7 @@ async fn gone_within(app: &Router, path: &str, limit: Duration) -> bool {
 /// refused with "busy (create)".
 #[tokio::test]
 async fn deleting_while_a_disk_is_being_made() {
+    let _deadline = deadline("deleting_while_a_disk_is_being_made");
     if !tools_present() {
         return;
     }
@@ -1444,6 +1494,7 @@ async fn deleting_while_a_disk_is_being_made() {
 
 #[tokio::test]
 async fn deleting_an_image_cancels_its_download() {
+    let _deadline = deadline("deleting_an_image_cancels_its_download");
     if !tools_present() {
         return;
     }
@@ -1493,6 +1544,7 @@ async fn deleting_an_image_cancels_its_download() {
 
 #[tokio::test]
 async fn firmware_images() {
+    let _deadline = deadline("firmware_images");
     if !tools_present() {
         return;
     }
@@ -1581,6 +1633,7 @@ async fn firmware_images() {
 /// template into the image directory, ready at once.
 #[tokio::test]
 async fn ovmf_firmware_is_imported_from_the_host_package() {
+    let _deadline = deadline("ovmf_firmware_is_imported_from_the_host_package");
     let Some(code) = glidex_control_plane::hypervisor::qemu::OVMF_CODE_CANDIDATES
         .iter()
         .map(Path::new)
@@ -1626,6 +1679,7 @@ async fn ovmf_firmware_is_imported_from_the_host_package() {
 /// admin deleted it (spec/10-images.md §4.1 "Auto-import").
 #[tokio::test]
 async fn local_firmware_is_auto_imported_once() {
+    let _deadline = deadline("local_firmware_is_auto_imported_once");
     use glidex_control_plane::images::AutoImport;
     if !glidex_control_plane::hypervisor::qemu::OVMF_CODE_CANDIDATES
         .iter()
@@ -1685,6 +1739,7 @@ async fn local_firmware_is_auto_imported_once() {
 /// importing anything.
 #[tokio::test]
 async fn auto_import_leaves_existing_firmware_alone() {
+    let _deadline = deadline("auto_import_leaves_existing_firmware_alone");
     use glidex_control_plane::images::AutoImport;
     if !tools_present() {
         return;
@@ -1712,6 +1767,7 @@ async fn auto_import_leaves_existing_firmware_alone() {
 /// A QEMU firmware download can bring its variable-store template.
 #[tokio::test]
 async fn firmware_download_with_a_vars_template() {
+    let _deadline = deadline("firmware_download_with_a_vars_template");
     if !tools_present() {
         return;
     }
@@ -1833,6 +1889,7 @@ async fn firmware_download_with_a_vars_template() {
 #[tokio::test]
 #[ignore = "downloads Debian's ovmf package (6 MB) from snapshot.debian.org"]
 async fn ovmf_debian_is_downloaded_and_unpacked() {
+    let _deadline = deadline("ovmf_debian_is_downloaded_and_unpacked");
     let tmp = TempDir::new().unwrap();
     let (app, _manager) = create_app(tmp.path());
     let (status, cat) = request(&app, "GET", "/images/firmware-catalog", None).await;
@@ -1902,6 +1959,7 @@ async fn ovmf_debian_is_downloaded_and_unpacked() {
 /// initramfs, checked digests and header, never a disk source.
 #[tokio::test]
 async fn kernel_images_are_downloaded_and_checked() {
+    let _deadline = deadline("kernel_images_are_downloaded_and_checked");
     if !tools_present() {
         return;
     }
@@ -2024,6 +2082,7 @@ async fn kernel_images_are_downloaded_and_checked() {
 /// once, recorded as a host source, unverified.
 #[tokio::test]
 async fn kernel_images_from_host_files() {
+    let _deadline = deadline("kernel_images_from_host_files");
     let tmp = TempDir::new().unwrap();
     let (app, _manager) = create_app(tmp.path());
     let kernel = tmp.path().join("vmlinuz-6.8.0-3-generic");
@@ -2074,6 +2133,7 @@ async fn kernel_images_from_host_files() {
 /// file is left as it is (spec/23-kernel-boot.md K8).
 #[tokio::test]
 async fn wrapped_arm64_kernels_are_installed_plain() {
+    let _deadline = deadline("wrapped_arm64_kernels_are_installed_plain");
     use std::io::Write;
     let mut image = vec![0u8; 16384];
     image[..2].copy_from_slice(b"MZ");
@@ -2134,6 +2194,7 @@ async fn wrapped_arm64_kernels_are_installed_plain() {
 /// and so a credential, in-use protection, and a PATCH to another kernel.
 #[tokio::test]
 async fn vms_boot_kernel_images() {
+    let _deadline = deadline("vms_boot_kernel_images");
     if !tools_present() {
         return;
     }
@@ -2305,6 +2366,7 @@ async fn vms_boot_kernel_images() {
 /// asks for its kernel still pulls the disk.
 #[tokio::test]
 async fn kernel_extraction_requests() {
+    let _deadline = deadline("kernel_extraction_requests");
     if !tools_present() {
         return;
     }
@@ -2370,6 +2432,7 @@ async fn kernel_extraction_requests() {
 /// manual `kernel` turning following off, and clear refusals.
 #[tokio::test]
 async fn kernel_from_disk_requests() {
+    let _deadline = deadline("kernel_from_disk_requests");
     if !tools_present() {
         return;
     }
@@ -2534,6 +2597,7 @@ async fn grpc_call<Q: buffa::Message, R: buffa::Message>(
 /// use (`UpdateVm` `mem_size_mib`, `AttachDisk`, `DetachDisk`).
 #[tokio::test]
 async fn memory_and_data_disks_over_grpc() {
+    let _deadline = deadline("memory_and_data_disks_over_grpc");
     use glidex_api::proto::glidex::vm::v1::*;
     if !tools_present() {
         return;
