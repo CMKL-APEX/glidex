@@ -200,6 +200,54 @@ impl VmService for Svc {
         .await
     }
 
+    async fn create_checkpoint(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, CreateCheckpointRequest>,
+    ) -> ServiceResult<CreateCheckpointResponse> {
+        let req = req.to_owned_message();
+        unary(&self.app, &ctx, |c| async move {
+            svc::create_checkpoint(&c.expect("authenticated operation"), req).await
+        })
+        .await
+    }
+
+    async fn list_checkpoints(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, ListCheckpointsRequest>,
+    ) -> ServiceResult<ListCheckpointsResponse> {
+        let req = req.to_owned_message();
+        unary(&self.app, &ctx, |c| async move {
+            svc::list_checkpoints(&c.expect("authenticated operation"), req).await
+        })
+        .await
+    }
+
+    async fn get_checkpoint(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, GetCheckpointRequest>,
+    ) -> ServiceResult<GetCheckpointResponse> {
+        let req = req.to_owned_message();
+        unary(&self.app, &ctx, |c| async move {
+            svc::get_checkpoint(&c.expect("authenticated operation"), req).await
+        })
+        .await
+    }
+
+    async fn delete_checkpoint(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, DeleteCheckpointRequest>,
+    ) -> ServiceResult<DeleteCheckpointResponse> {
+        let req = req.to_owned_message();
+        unary(&self.app, &ctx, |c| async move {
+            svc::delete_checkpoint(&c.expect("authenticated operation"), req).await
+        })
+        .await
+    }
+
     async fn cancel_migration(
         &self,
         ctx: RequestContext,
