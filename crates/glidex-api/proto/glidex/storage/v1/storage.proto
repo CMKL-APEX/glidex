@@ -204,6 +204,36 @@ service ImageService {
       rest: "PATCH /images/{id}"
     };
   }
+  // Start uploading a disk image into a project (spec/36-image-service.md
+  // §4, §5): the image, `Uploading`. Its bytes go in ranges, over REST only
+  // (`PUT /images/uploads/{id}` with `Content-Range`, at most
+  // `max_range_bytes` each), then `FinishImageUpload`. An upload not
+  // finished within 24 h goes with its image.
+  rpc CreateImageUpload(CreateImageUploadRequest) returns (CreateImageUploadResponse) {
+    option (glidex.api.v1.op) = {
+      action: "createImage"
+      kind: KIND_WRITE
+      rest: "POST /projects/{project}/images/uploads"
+    };
+  }
+  // What an upload has received.
+  rpc GetImageUpload(GetImageUploadRequest) returns (GetImageUploadResponse) {
+    option (glidex.api.v1.op) = {
+      action: "createImage"
+      kind: KIND_READ
+      rest: "GET /images/uploads/{id}"
+    };
+  }
+  // End an upload once every byte has come: the image is checked
+  // (spec/36-image-service.md I5) and `Ready`, or `Failed` with why.
+  // Cancel an upload by deleting its image.
+  rpc FinishImageUpload(FinishImageUploadRequest) returns (FinishImageUploadResponse) {
+    option (glidex.api.v1.op) = {
+      action: "createImage"
+      kind: KIND_WRITE
+      rest: "POST /images/uploads/{id}/finish"
+    };
+  }
 }
 
 enum ImageKind {
@@ -231,6 +261,8 @@ enum ImageState {
   IMAGE_STATE_MISSING = 5;
   // A kernel image waiting for, or running, its extraction.
   IMAGE_STATE_EXTRACTING = 6;
+  // An upload fills it (spec/36-image-service.md §5).
+  IMAGE_STATE_UPLOADING = 7;
 }
 
 message ImageStatus {
@@ -254,7 +286,13 @@ message ImageSource {
     HostSource host = 4;
     // Extracted from a disk image's /boot (spec/23-kernel-boot.md §10).
     ExtractedSource extracted = 5;
+    // Uploaded into its project (spec/36-image-service.md I4).
+    UploadSource upload = 6;
   }
+}
+message UploadSource {
+  // What the uploader declared; the image's own sha256 is computed.
+  optional string declared_sha256 = 1 [json_name = "declared_sha256"];
 }
 message HostSource {
   string path = 1;
@@ -348,6 +386,13 @@ message Image {
   optional string project = 25;
   // The projects a project image is shared with (I3).
   repeated string shared_with = 26 [json_name = "shared_with"];
+  // While an upload fills it.
+  ImageUpload upload = 27;
+}
+message ImageUpload {
+  // The node staging its bytes.
+  string node = 1;
+  uint64 size_bytes = 2 [json_name = "size_bytes"];
 }
 
 message KernelInfo {
@@ -1048,5 +1093,41 @@ message ShareImageRequest {
   repeated string shared_with = 2 [json_name = "shared_with"];
 }
 message ShareImageResponse {
+  Image image = 1;
+}
+
+message CreateImageUploadRequest {
+  // Id or name.
+  string project = 1;
+  // Unique in the project, and not a cluster image's (I2).
+  string name = 2;
+  uint64 size_bytes = 3 [json_name = "size_bytes"];
+  // Checked against the sha256 glidex computes when it is finished.
+  optional string sha256 = 4;
+  // Default: this host's.
+  glidex.common.v1.Arch arch = 5;
+}
+message CreateImageUploadResponse {
+  Image image = 1;
+  // The most one range may carry.
+  uint64 max_range_bytes = 2 [json_name = "max_range_bytes"];
+}
+message GetImageUploadRequest {
+  string id = 1;
+}
+message ImageUploadRange {
+  // Half-open: `[start, end)`.
+  uint64 start = 1;
+  uint64 end = 2;
+}
+message GetImageUploadResponse {
+  uint64 size_bytes = 1 [json_name = "size_bytes"];
+  uint64 received_bytes = 2 [json_name = "received_bytes"];
+  repeated ImageUploadRange received = 3;
+}
+message FinishImageUploadRequest {
+  string id = 1;
+}
+message FinishImageUploadResponse {
   Image image = 1;
 }

@@ -108,6 +108,24 @@ impl VmManager {
             // A kernel extraction (spec/23-kernel-boot.md §10), resumed if its
             // task is gone (a restart).
             ImageStatus::Extracting => self.lead_extraction(&mut img),
+            // An upload ends when it is finished, or 24 h after it started
+            // (spec/36-image-service.md §5): then it goes with its record.
+            ImageStatus::Uploading => {
+                let age = crate::images::now().saturating_sub(img.created_at);
+                if age < crate::images::upload::EXPIRY_SECS {
+                    return Ok(Some(Duration::from_secs(
+                        (crate::images::upload::EXPIRY_SECS - age).clamp(1, 600),
+                    )));
+                }
+                self.images.request_image_delete(&img.id)?;
+                self.image_event(
+                    &img.id,
+                    EventKind::Warning,
+                    "UploadExpired",
+                    "the upload wasn't finished within 24 hours",
+                );
+                Ok(Some(Duration::from_secs(1)))
+            }
             ImageStatus::Downloading { .. } | ImageStatus::Verifying => {
                 if !self.images.download_running(&img.id) {
                     tracing::info!(image = %img.name, "resuming image download");

@@ -31,6 +31,7 @@ pub mod kernel;
 pub mod partition;
 pub mod qemu_img;
 pub mod spare;
+pub mod upload;
 
 use crate::store::Db;
 use catalog::{Arch, HashAlgo};
@@ -166,6 +167,12 @@ pub enum ImageSource {
     },
     /// Copied from a host file by an admin (a kernel image's `kernel_path`).
     Host { path: String },
+    /// Uploaded into its project (spec/36-image-service.md I4), with the
+    /// sha256 the uploader declared, if any; the image's own is computed.
+    Upload {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declared_sha256: Option<String>,
+    },
     /// Extracted from a disk image's `/boot` (spec/23-kernel-boot.md §10):
     /// the image, the digest of the copy read, the kernel's place in it
     /// (`vda13:/vmlinuz-…`; empty until extracted), and whether that image
@@ -203,6 +210,9 @@ pub enum ImageKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum ImageStatus {
+    /// An upload session fills it (spec/36-image-service.md §5): the
+    /// ranges received are known only to [`Image::upload`]'s node.
+    Uploading,
     Downloading {
         received_bytes: u64,
         total_bytes: Option<u64>,
@@ -335,6 +345,21 @@ pub struct Image {
     /// Projects of the same tenant a project image is shared with (I3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_with: Vec<String>,
+    /// While an upload fills it: where its bytes go and how many there
+    /// are (spec/36-image-service.md I11). Written when the upload starts
+    /// and cleared when it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<UploadInfo>,
+}
+
+/// An image's upload session (spec/36-image-service.md §3, §5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadInfo {
+    /// The node staging its bytes: the leader that started it, or `""`
+    /// on a host without a cluster.
+    pub node: String,
+    /// The size declared, which the quota counts until it ends (I9).
+    pub size_bytes: u64,
 }
 
 impl Image {
@@ -398,6 +423,8 @@ impl Image {
             }
             // An admin's file: nothing glidex checked it against.
             ImageSource::Host { .. } => false,
+            // Checked against what the uploader declared, if anything.
+            ImageSource::Upload { declared_sha256 } => declared_sha256.is_some(),
             // As trusted as the image it came from.
             ImageSource::Extracted { verified, .. } => *verified,
         }
@@ -409,6 +436,7 @@ impl Image {
             ImageSource::Url { .. }
             | ImageSource::Firmware { .. }
             | ImageSource::Host { .. }
+            | ImageSource::Upload { .. }
             | ImageSource::Extracted { .. } => None,
         }
     }
@@ -909,6 +937,9 @@ pub struct ImageResponse {
     /// The projects a project image is shared with (I3).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shared_with: Vec<String>,
+    /// Its upload, while one fills it (§5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upload: Option<UploadInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1177,6 +1208,8 @@ pub struct ImageManager {
     /// The holder of the secrets key, once the API's auth service exists:
     /// opens a hyperstor datastore's key on servers (spec/24-storage.md S20).
     secrets: std::sync::OnceLock<Arc<dyn crate::cluster::runtime::SecretsKey>>,
+    /// Uploads whose files a writer holds (`upload.rs`).
+    upload_locks: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 /// Marks a disk busy for as long as it lives.
@@ -1240,6 +1273,7 @@ impl ImageManager {
             extractions: Arc::new(tokio::sync::Semaphore::new(settings.max_extractions)),
             extractor_job: std::sync::RwLock::new(None),
             extractor_lock: tokio::sync::Mutex::new(()),
+            upload_locks: Default::default(),
             http: download::http_client(settings.allow_private_urls)?,
             local: Arc::new(crate::datastore::file::FileDriver::new(
                 settings.disk_dir.clone(),
@@ -1962,6 +1996,7 @@ impl ImageManager {
             operation: img.operation.clone(),
             project: img.project.clone(),
             shared_with: img.shared_with.clone(),
+            upload: img.upload.clone(),
         }
     }
 
@@ -2492,6 +2527,7 @@ mod tests {
             operation: None,
             project: None,
             shared_with: Vec::new(),
+            upload: None,
         };
         mgr.insert_image(&img).unwrap();
         let hold = mgr.hold_image("img-1");

@@ -6852,14 +6852,18 @@ impl VmManager {
             u.routers += 1;
             u.external_ips += r.status.external_ip.is_some() as u64;
         }
-        // The project's own images (spec/36-image-service.md I9); open
-        // uploads join with them (IM1 task 3).
+        // The project's own images, an open upload by its declared size
+        // (spec/36-image-service.md I9).
         u.image_gib = gib_ceil(
             self.images
                 .list_images()
                 .iter()
                 .filter(|i| i.project.as_deref() == Some(project))
-                .map(|i| i.file_size_bytes)
+                .map(|i| {
+                    i.upload
+                        .as_ref()
+                        .map_or(i.file_size_bytes, |u| u.size_bytes)
+                })
                 .sum(),
         );
         Ok(u)
@@ -7100,6 +7104,274 @@ fn pool_counts(devices: &[crate::models::DeviceRequest]) -> BTreeMap<String, u64
     out
 }
 
+/// A new upload (spec/36-image-service.md §4): what the caller declares.
+#[derive(Debug, Clone)]
+pub struct NewUpload {
+    pub name: String,
+    pub size_bytes: u64,
+    pub sha256: Option<String>,
+    pub arch: crate::images::catalog::Arch,
+}
+
+/// Uploads into a project (spec/36-image-service.md I4, §5): the record
+/// here, the bytes on the node that stages them (`images/upload.rs`),
+/// reached over the cluster port when it isn't this one.
+impl VmManager {
+    /// Starts an upload into `project`: a disk image `Uploading`, staged on
+    /// this node (the leader, which runs every API write). Its name may not
+    /// be a cluster image's (I2); its size counts against `image_gib` (I9).
+    pub async fn create_upload(
+        &self,
+        project: &str,
+        req: NewUpload,
+        quota: QuotaMode,
+    ) -> Result<(ImageResponse, Vec<QuotaOverrun>), VmManagerError> {
+        use crate::images::{Image, ImageKind, ImageSource, ImageStatus, UploadInfo};
+        let p = self
+            .projects
+            .get(project)?
+            .ok_or_else(|| TenancyError::NotFound(project.to_string()))?;
+        crate::images::validate_name("image", &req.name)?;
+        let max = self.images.settings.max_image_size;
+        if req.size_bytes == 0 || req.size_bytes > max {
+            return Err(invalid(format!(
+                "an upload is 1 byte to {} GiB (GLIDEX_MAX_IMAGE_SIZE)",
+                max >> 30
+            )));
+        }
+        let declared = match &req.sha256 {
+            Some(s) => {
+                let s = s.trim().to_ascii_lowercase();
+                if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(invalid("sha256 must be 64 hex characters"));
+                }
+                Some(s)
+            }
+            None => None,
+        };
+        let vms = self.vms.write().await;
+        self.images.project_image_name_free(project, &req.name)?;
+        let usage = self.usage_locked(project, &vms)?;
+        let mut bypassed = Vec::new();
+        let delta = Delta {
+            image_gib: gib_ceil(req.size_bytes),
+            ..Default::default()
+        };
+        self.apply_quotas(&p, &usage, &delta, quota, &mut bypassed, &vms)?;
+        let img: Image = serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "name": req.name,
+            "kind": ImageKind::Disk,
+            "source": ImageSource::Upload { declared_sha256: declared },
+            "status": ImageStatus::Uploading,
+            "format": crate::images::qemu_img::DiskFormat::Qcow2,
+            "virtual_size_bytes": 0,
+            "file_size_bytes": 0,
+            "sha256": "",
+            "arch": req.arch,
+            "created_at": crate::images::now(),
+            "project": project,
+            "upload": UploadInfo {
+                node: if self.cluster().is_some() { self.local_node_id() } else { String::new() },
+                size_bytes: req.size_bytes,
+            },
+        }))
+        .map_err(|e| VmManagerError::Image(ImageError::Io(e.to_string())))?;
+        self.images.insert_image_with(&img, None)?;
+        drop(vms);
+        let images = self.images.clone();
+        let _ = tokio::task::spawn_blocking(move || images.sweep_uploads()).await;
+        Ok((self.images.image_response(&img, false), bypassed))
+    }
+
+    /// The upload `id` names, if it is one.
+    fn upload_of(&self, id: &str) -> Result<crate::images::Image, VmManagerError> {
+        let img = self.images.get_image(id)?;
+        if img.upload.is_none() || img.status != crate::images::ImageStatus::Uploading {
+            return Err(
+                ImageError::NotReady(format!("image {} isn't being uploaded", img.name)).into(),
+            );
+        }
+        Ok(img)
+    }
+
+    /// Whether `img`'s bytes are staged on this node.
+    fn staged_here(&self, img: &crate::images::Image) -> bool {
+        img.upload
+            .as_ref()
+            .is_some_and(|u| u.node.is_empty() || u.node == self.local_node_id())
+    }
+
+    /// One request to the node staging an upload (§5): its answer, or its
+    /// error as this node's.
+    async fn upload_peer(
+        &self,
+        img: &crate::images::Image,
+        method: axum::http::Method,
+        path: String,
+        body: axum::body::Bytes,
+        timeout: std::time::Duration,
+    ) -> Result<serde_json::Value, VmManagerError> {
+        let node = img
+            .upload
+            .as_ref()
+            .map(|u| u.node.clone())
+            .unwrap_or_default();
+        let gone = || {
+            ImageError::NotReady(format!(
+                "node {node}, which holds this upload's bytes, can't be reached: start the upload again"
+            ))
+        };
+        let cluster = self.cluster().ok_or_else(gone)?;
+        let addr = self
+            .nodes()
+            .get(&node)
+            .ok()
+            .flatten()
+            .and_then(|r| r.status.advertise)
+            .ok_or_else(gone)?;
+        let reply = cluster
+            .client
+            .request_timeout(
+                crate::cluster::net::Target::node(node.clone(), addr),
+                method,
+                &path,
+                &[],
+                body,
+                timeout,
+            )
+            .await
+            .map_err(|_| gone())?;
+        let v: serde_json::Value = serde_json::from_slice(&reply.body).unwrap_or_default();
+        if reply.status.is_success() {
+            return Ok(v);
+        }
+        let msg = v["message"]
+            .as_str()
+            .unwrap_or("the upload's node refused")
+            .to_string();
+        Err(match reply.status.as_u16() {
+            400 => ImageError::InvalidImage(msg),
+            404 => ImageError::NotFound(msg),
+            409 => ImageError::NotReady(msg),
+            _ => ImageError::Io(msg),
+        }
+        .into())
+    }
+
+    /// Writes a range of upload `id` (§5), on the node staging it.
+    pub async fn upload_range(
+        &self,
+        id: &str,
+        offset: u64,
+        bytes: axum::body::Bytes,
+    ) -> Result<crate::images::upload::UploadState, VmManagerError> {
+        let img = self.upload_of(id)?;
+        if self.staged_here(&img) {
+            let images = self.images.clone();
+            return tokio::task::spawn_blocking(move || images.upload_range(&img, offset, &bytes))
+                .await
+                .map_err(|e| VmManagerError::Image(ImageError::Io(e.to_string())))?
+                .map_err(Into::into);
+        }
+        let path = format!("/cluster/v1/uploads/{}?offset={offset}", img.id);
+        let v = self
+            .upload_peer(
+                &img,
+                axum::http::Method::PUT,
+                path,
+                bytes,
+                std::time::Duration::from_secs(120),
+            )
+            .await?;
+        serde_json::from_value(v).map_err(|e| VmManagerError::Image(ImageError::Io(e.to_string())))
+    }
+
+    /// What upload `id` has received, from the node staging it.
+    pub async fn upload_state(
+        &self,
+        id: &str,
+    ) -> Result<crate::images::upload::UploadState, VmManagerError> {
+        let img = self.upload_of(id)?;
+        if self.staged_here(&img) {
+            return Ok(self.images.upload_state(&img)?);
+        }
+        let path = format!("/cluster/v1/uploads/{}", img.id);
+        let v = self
+            .upload_peer(
+                &img,
+                axum::http::Method::GET,
+                path,
+                Default::default(),
+                std::time::Duration::from_secs(30),
+            )
+            .await?;
+        serde_json::from_value(v).map_err(|e| VmManagerError::Image(ImageError::Io(e.to_string())))
+    }
+
+    /// Ends upload `id` (§5): once every byte has come, the node staging it
+    /// checks it (I5) and installs it, and the image is `Ready`; a refusal
+    /// fails the image with the reason. Missing bytes end nothing.
+    pub async fn finish_upload(&self, id: &str) -> Result<ImageResponse, VmManagerError> {
+        let img = self.upload_of(id)?;
+        let state = self.upload_state(id).await?;
+        if let Some((s, e)) = crate::images::upload::first_gap(&state.received, state.size_bytes) {
+            return Err(ImageError::NotReady(format!(
+                "bytes {s}–{e} of the {} haven't come: send them, then finish",
+                state.size_bytes
+            ))
+            .into());
+        }
+        let done = if self.staged_here(&img) {
+            self.images
+                .finish_upload_files(&img)
+                .await
+                .map(|(info, sha)| (info.virtual_size, info.actual_size, sha))
+        } else {
+            let path = format!("/cluster/v1/uploads/{}/finish", img.id);
+            match self
+                .upload_peer(
+                    &img,
+                    axum::http::Method::POST,
+                    path,
+                    Default::default(),
+                    std::time::Duration::from_secs(3 * 3600),
+                )
+                .await
+            {
+                Ok(v) => Ok((
+                    v["virtual_size"].as_u64().unwrap_or(0),
+                    v["actual_size"].as_u64().unwrap_or(0),
+                    v["sha256"].as_str().unwrap_or_default().to_string(),
+                )),
+                Err(VmManagerError::Image(e)) => Err(e),
+                Err(e) => Err(ImageError::Io(e.to_string())),
+            }
+        };
+        let mut now = self.images.get_image(id)?;
+        now.upload = None;
+        let result = match done {
+            Ok((virtual_size, actual_size, sha)) => {
+                now.status = crate::images::ImageStatus::Ready;
+                now.virtual_size_bytes = virtual_size;
+                now.file_size_bytes = actual_size;
+                now.sha256 = sha;
+                now.format = crate::images::qemu_img::DiskFormat::Qcow2;
+                Ok(())
+            }
+            Err(e) => {
+                now.status = crate::images::ImageStatus::Failed {
+                    reason: e.to_string(),
+                };
+                Err(e)
+            }
+        };
+        self.images.put_image(&now)?;
+        result?;
+        Ok(self.images.image_response(&now, false))
+    }
+}
+
 fn gib_ceil(bytes: u64) -> u64 {
     bytes.div_ceil(1 << 30)
 }
@@ -7107,7 +7379,71 @@ fn gib_ceil(bytes: u64) -> u64 {
 /// The node-side answers to relayed requests, backed by the manager.
 struct HandlersOf(Weak<VmManager>);
 
+/// An upload this node stages, or why not (status, message).
+fn staged_upload(m: &VmManager, id: &str) -> Result<crate::images::Image, (u16, String)> {
+    let img = m.upload_of(id).map_err(|e| (409, e.to_string()))?;
+    if !m.staged_here(&img) {
+        return Err((409, format!("this node doesn't stage upload {id}")));
+    }
+    Ok(img)
+}
+
+fn upload_err(e: ImageError) -> (u16, String) {
+    let code = match &e {
+        ImageError::InvalidImage(_) => 400,
+        ImageError::NotFound(_) => 404,
+        ImageError::NotReady(_) | ImageError::Busy(_) => 409,
+        _ => 500,
+    };
+    (code, e.to_string())
+}
+
 impl crate::cluster::runtime::NodeHandlers for HandlersOf {
+    fn upload_range<'a>(
+        &'a self,
+        id: &'a str,
+        offset: u64,
+        bytes: bytes::Bytes,
+    ) -> crate::cluster::runtime::UploadReply<'a> {
+        Box::pin(async move {
+            let m = self.0.upgrade().ok_or((503, "shutting down".to_string()))?;
+            let img = staged_upload(&m, id)?;
+            let images = m.images.clone();
+            let state =
+                tokio::task::spawn_blocking(move || images.upload_range(&img, offset, &bytes))
+                    .await
+                    .map_err(|e| (500, e.to_string()))?
+                    .map_err(upload_err)?;
+            serde_json::to_value(state).map_err(|e| (500, e.to_string()))
+        })
+    }
+
+    fn upload_state<'a>(&'a self, id: &'a str) -> crate::cluster::runtime::UploadReply<'a> {
+        Box::pin(async move {
+            let m = self.0.upgrade().ok_or((503, "shutting down".to_string()))?;
+            let img = staged_upload(&m, id)?;
+            let state = m.images.upload_state(&img).map_err(upload_err)?;
+            serde_json::to_value(state).map_err(|e| (500, e.to_string()))
+        })
+    }
+
+    fn upload_finish<'a>(&'a self, id: &'a str) -> crate::cluster::runtime::UploadReply<'a> {
+        Box::pin(async move {
+            let m = self.0.upgrade().ok_or((503, "shutting down".to_string()))?;
+            let img = staged_upload(&m, id)?;
+            let (info, sha) = m
+                .images
+                .finish_upload_files(&img)
+                .await
+                .map_err(upload_err)?;
+            Ok(serde_json::json!({
+                "virtual_size": info.virtual_size,
+                "actual_size": info.actual_size,
+                "sha256": sha,
+            }))
+        })
+    }
+
     fn vm_stats(&self, vm_id: &str) -> Option<serde_json::Value> {
         let m = self.0.upgrade()?;
         let meter = m.meter()?;

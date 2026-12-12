@@ -48,6 +48,8 @@ function StatusBadge({ image }: { image: ImageInfo }) {
       return <span className="text-xs text-sky-700">Verifying…</span>;
     case "extracting":
       return <span className="text-xs text-sky-700">Extracting…</span>;
+    case "uploading":
+      return <span className="text-xs text-sky-700">Uploading…</span>;
     case "ready":
       return <span className="text-xs text-green-700">Ready</span>;
     case "missing":
@@ -257,6 +259,8 @@ function SourceCell({ img }: { img: ImageInfo }) {
         <span className="break-all">{s.host.path}</span>
       ) : s.extracted ? (
         <span className="break-all">{s.extracted.path ? `extracted: ${s.extracted.path}` : "extracting from its image"}</span>
+      ) : s.upload ? (
+        <span>uploaded</span>
       ) : (
         <span>
           {cat?.key} <span className="text-gray-400">{cat?.version}</span>

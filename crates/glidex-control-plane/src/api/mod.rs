@@ -410,6 +410,32 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
     )
     .add(
         "POST",
+        "/projects/{project}/images/uploads",
+        "createImage",
+        post(storage::create_image_upload),
+    )
+    .add(
+        "GET",
+        "/images/uploads/{id}",
+        "createImage",
+        get(storage::get_image_upload),
+    )
+    .add(
+        "PUT",
+        "/images/uploads/{id}",
+        "createImage",
+        put(storage::upload_image_range).layer(axum::extract::DefaultBodyLimit::max(
+            crate::images::upload::MAX_RANGE as usize + 4096,
+        )),
+    )
+    .add(
+        "POST",
+        "/images/uploads/{id}/finish",
+        "createImage",
+        post(storage::finish_image_upload),
+    )
+    .add(
+        "POST",
         "/images/{id}/retry",
         "pullImage",
         post(storage::retry_image),
