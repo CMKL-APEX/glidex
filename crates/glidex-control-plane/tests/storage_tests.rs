@@ -675,3 +675,124 @@ async fn a_fork_disk_off_hyperstor_fails_saying_why() {
         d.conditions
     );
 }
+
+/// A fork's first launch (spec/33-agent-sandboxes.md §5.4): its mapping,
+/// from its checkpoint (a real snapshot of a glidex VM) and its own
+/// bindings, covers every device: the parent's volume onto its clone, the
+/// parent's seed onto its own, the NIC onto its own tap and MAC; the fork
+/// directory written from it names the parent nowhere. A VM that isn't a
+/// fork has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forks_mapping_covers_its_checkpoints_devices() {
+    use glidex_control_plane::images::qemu_img::DiskFormat;
+    use glidex_control_plane::images::{Disk, DiskOrigin};
+    use glidex_control_plane::models::{ForkOf, NicBinding, Vm, VmConfig};
+    use glidex_control_plane::sandbox::checkpoint::{self, Checkpoint, CheckpointPhase};
+    use glidex_control_plane::store::{Origin, TableId};
+    const PARENT: &str = "0f0f0f0f-1111-4222-8333-444455556666";
+    const PARENT_VOLUME: &str = "1111111111111111111111111111aaaa";
+    let dir = TempDir::new().unwrap();
+    let manager = common::with_db_path(dir.path().join("glidex.db")).unwrap();
+    let db = manager.database();
+
+    let mut c = Checkpoint::new(
+        "c1".into(),
+        PARENT.into(),
+        "p".into(),
+        manager.local_node_id(),
+        1,
+    );
+    c.phase = CheckpointPhase::Ready;
+    checkpoint::create(&db, &c).unwrap();
+    let ck = checkpoint::dir_of(dir.path(), "c1");
+    std::fs::create_dir_all(&ck).unwrap();
+    std::fs::write(
+        ck.join("config.json"),
+        include_str!("../src/sandbox/testdata/config.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        ck.join("state.json"),
+        include_str!("../src/sandbox/testdata/state.json"),
+    )
+    .unwrap();
+    std::fs::write(ck.join("memory-ranges"), b"memory").unwrap();
+
+    let disk = Disk::new(
+        "d-fork".into(),
+        "labkit-fork-1-root".into(),
+        "p".into(),
+        DiskFormat::Raw,
+        10 << 30,
+        DiskOrigin::Fork {
+            checkpoint: "c1".into(),
+            disk: "d-parent".into(),
+            volume: PARENT_VOLUME.into(),
+            epoch: 1,
+        },
+    );
+    db.write(
+        Origin::Api,
+        |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+            tx.open_table(TableId::Disks.definition())?
+                .insert("d-fork", serde_json::to_vec(&disk).unwrap().as_slice())?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    manager
+        .images()
+        .sync_keys(TableId::Disks, &["d-fork".to_string()]);
+
+    let mut config: VmConfig = serde_json::from_value(json!({
+        "vcpu_count": 1, "mem_size_mib": 1024, "kernel_args": "", "rootfs_path": "",
+        "root_disk": "d-fork",
+    }))
+    .unwrap();
+    let mut vm = Vm::new("labkit-fork-1".into(), config.clone());
+    let fork_seed = format!("/run/glidex-cp/vms/{}/cloudinit.img", vm.id);
+    config.cloud_init_path = Some(fork_seed.clone());
+    let tap = format!("gx{}-0", &vm.id[..8]);
+    config.nic_bindings = vec![NicBinding {
+        id: "net0".into(),
+        mac: "02:5a:5a:5a:5a:01".into(),
+        binding: glidex_ovs::vm_port::VmPortBinding::Tap {
+            ifname: tap.clone(),
+        },
+        queue_pairs: 1,
+        mtu: None,
+    }];
+    assert!(manager.fork_mapping(&vm, &config).is_err(), "not a fork");
+    vm.spec.fork_of = Some(ForkOf {
+        checkpoint: "c1".into(),
+        vm: PARENT.into(),
+        root: PARENT.into(),
+    });
+    vm.status.restore_pending = true;
+
+    let (ck_dir, m) = manager.fork_mapping(&vm, &config).unwrap();
+    assert_eq!(ck_dir, ck);
+    assert_eq!(m.parent_vm, PARENT);
+    assert_eq!(m.fork_vm, vm.id);
+    assert_eq!(
+        m.volumes.get(PARENT_VOLUME),
+        Some(&glidex_control_plane::datastore::hyperstor::volume_id(
+            &disk
+        ))
+    );
+    assert_eq!(
+        m.seed,
+        Some((
+            format!("/run/glidex-cp/vms/{PARENT}/cloudinit.img"),
+            fork_seed
+        ))
+    );
+    assert_eq!(m.nics["net0"].mac, [0x02, 0x5a, 0x5a, 0x5a, 0x5a, 0x01]);
+
+    let fork = dir.path().join("fork");
+    glidex_control_plane::sandbox::fork_dir::write_fork_dir(&ck, &fork, &m).unwrap();
+    let written = std::fs::read_to_string(fork.join("config.json")).unwrap();
+    assert!(
+        written.contains(&tap) && !written.contains(PARENT) && !written.contains(PARENT_VOLUME)
+    );
+}
