@@ -202,6 +202,10 @@ impl StorageDriver for LvmDriver {
     ) -> Result<(), ImageError> {
         match source {
             VolumeSource::Blank => self.build(disk, |t| self.create(t, size).map(|_| ()), prepare),
+            VolumeSource::Snapshot { .. } => Err(ImageError::invalid_disk(format!(
+                "disk {} is a fork's, which only a hyperstor datastore makes",
+                disk.name
+            ))),
             VolumeSource::Image {
                 path,
                 size_bytes,
