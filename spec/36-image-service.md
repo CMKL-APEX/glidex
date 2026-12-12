@@ -93,42 +93,35 @@ This document makes images a service:
 ```rust
 pub project: Option<String>,        // None: a cluster image (I2)
 pub shared_with: Vec<String>,       // project ids, same tenant (I3)
-pub upload: Option<String>,         // the upload session while one fills it
+pub upload: Option<UploadInfo>,     // the upload session while one fills it
 // ImageSource gains:
-//   Upload { session: String, declared_sha256: Option<String> }
+//   Upload { declared_sha256: Option<String> }
 //   Provider { provider: String, reference: String }   // 35-extensions.md E12
-```
 
-`UploadSession` (new, in the replicated store):
-
-```rust
-pub struct UploadSession {
-    pub id: String,
-    pub image: String,              // the Image record it fills, status Uploading
-    pub project: String,
+pub struct UploadInfo {
+    pub node: String,               // the node that stages its bytes (§5); "" without a cluster
     pub size_bytes: u64,            // declared; the quota counts it (I9)
-    pub node: String,               // the node that stages its bytes (§5)
-    pub created_at: u64,
-    pub ended: Option<SessionEnd>,  // finished, cancelled or expired
 }
 ```
 
-Written twice: at creation and at its end (I11). The ranges received
-and the time of the last one are in `<staging>.ranges` on its node.
+The session is the image's record: its id is the image's, and it starts
+with the image (`created_at`). The record is written twice for it, when
+the upload starts and when it ends (I11); the ranges received are in
+`uploads/<id>.ranges` on its node.
 
-`ImageStatus` gains `Uploading { received_bytes }` and `Checking` (I5),
-before `Ready`. The cluster settings gain `images.home` (a datastore id)
+`ImageStatus` gains `Uploading`; the check runs while the finish call
+waits, so there is no `Checking` state. The cluster settings gain `images.home` (a datastore id)
 and `images.cache_idle_days` (I7).
 
 ## 4. API
 
 | Call | REST | Cedar |
 |---|---|---|
-| Create an upload session | `POST /projects/{p}/images/uploads {kind, name, size_bytes, sha256?, arch, initrd_size_bytes?, cmdline?}` → the session and its image | `createImage` on the Project |
-| Send a range | `PUT /images/uploads/{id}` with `Content-Range`, body the bytes | the session's creator, or `createImage` on its project |
-| Status of a session | `GET /images/uploads/{id}` (ranges received) | as above |
-| Finish | `POST /images/uploads/{id}/finish` → the image, `Checking`, then `Ready` or `Failed` | as above |
-| Cancel | `DELETE /images/uploads/{id}` | as above |
+| Create an upload session | `POST /projects/{p}/images/uploads {name, size_bytes, sha256?, arch?}` → `201`, the image (`Uploading`) and `max_range_bytes` (16 MiB) | `createImage` on the Project |
+| Send a range | `PUT /images/uploads/{id}` with `Content-Range: bytes <first>-<last>/<size or *>`, body the bytes (REST only) → what has come | `createImage` on its project |
+| Status of a session | `GET /images/uploads/{id}` → `size_bytes`, `received_bytes`, `received` (ranges) | as above |
+| Finish | `POST /images/uploads/{id}/finish` → the image, `Ready`; `409` while bytes are missing; a refusal fails the image | as above |
+| Cancel | `DELETE /images/{id}` (`deleteProjectImage`) | its project's editors |
 | List a project's images | `GET /projects/{p}/images` (its own, shared with it, cluster images) | `readImage` each |
 | Share, unshare | `PATCH /images/{id} {shared_with}` | `shareImage` on the image and `readProject` on each target |
 | Publish as a cluster image | `POST /images/{id}/publish` (a copy as a cluster image, the same bytes) | `image.manage` |
@@ -151,25 +144,30 @@ and `images.cache_idle_days` (I7).
 1. The session is created with the image (`Uploading`); the quota is
    checked against `size_bytes` (I9).
 2. **Staging.** The server that creates the session stages it, and is
-   named in it (`node`): its bytes go to `images/uploads/<session>.part`
-   there, or with a `shared-dir` home to `<home>/images/uploads/`. A
-   range sent to another server is forwarded to the staging node over
-   the cluster port, as the console relay is (14-clustering.md §8.4).
-   If the staging node is gone, the session fails and the upload starts
-   again.
-3. Each range is written at its offset and noted in
-   `<session>.ranges` beside it (fsynced after the data), not in the
-   store; a range already received is accepted again (retries).
-   `GET /images/uploads/{id}` asks the staging node.
-4. **Finish** refuses a session with missing ranges. Then the sha256 is
-   computed over the whole file (never from the ranges' digests), and
-   compared with the declared one if given; the image goes to `Checking`.
-5. The check (§6) runs; a Ready image goes to its home copy (§7) and
-   the staging file is removed.
-6. A session with no range for 24 h expires: the staging node removes
-   its files and ends the session and its image record in one write
-   (event `UploadExpired`). Finishing and cancelling end it with one
-   write each, too.
+   named in it (`node`): its bytes go to `images/uploads/<id>.part`
+   there. In a cluster that is the leader, since every API write runs
+   there, and so do the ranges, which are writes too. If leadership has
+   moved since, the leader sends a range, the status read and the
+   finish on to the staging node over the cluster port
+   (`/cluster/v1/uploads/{id}`, servers only). If the staging node can't
+   be reached, the upload must start again.
+3. Each range is written at its offset and noted in `<id>.ranges`
+   beside it (the data fsynced first), not in the store; a range
+   already received is written again (retries). A range is 1 byte to
+   16 MiB, within the declared size, and its length must be what
+   `Content-Range` says.
+4. **Finish** refuses (`409`, the session kept) while bytes are
+   missing. Then the sha256 is computed over the whole file (never from
+   the ranges' digests), and compared with the declared one if given.
+5. The check (§6) runs on the staging node and installs the image there,
+   as a download's; the leader records it `Ready` (the session ended in
+   the same write). A wrong digest or a refusal records it `Failed`
+   with the reason. A Ready image goes to its home copy (§7, IM2).
+6. A session not finished 24 h after it started expires: the leader
+   deletes its image (event `UploadExpired`), as deleting cancels one.
+   The leader decides from the record alone; the time of the last range
+   is only on the staging node. A node removes the staged files of
+   uploads that have ended when its next upload starts.
 
 ## 6. The confined check
 
@@ -354,8 +352,9 @@ IM1's tasks, one PR each:
    `GET /images?project=`.
 2. **The quota** (built): `image_gib` end to end (config, API, gxctl,
    UI), with its 50 GiB default (I9).
-3. **Upload of disk images**: sessions (§3), ranges at the staging node
-   (§5), finish through the check (§6), expiry; `createImage`.
+3. **Upload of disk images** (built): sessions (§3), ranges at the
+   staging node (§5), finish through the check (§6), expiry;
+   `createImage`.
 4. **Upload of kernel images**: the kernel and its initramfs in one
    session (§4).
 5. **gxctl**: `image upload`, `image share`, the project in `image list`.
@@ -367,9 +366,9 @@ IM1's tasks, one PR each:
 
 | | |
 |---|---|
-| **Spec \| Code** | IM1 task 2 built: the project quota `image_gib` (`Quotas`, `Usage`, `Delta`, the RPC `Quotas.image_gib` and `ProjectUsage.image_gib`, gxctl's `project quota` and admission caps, the UI's quota card and forms), 50 GiB when left out (records from before it too, and over the API as `networks` is), unlimited in an admission's cap unless set; its use is the stored size of the project's images. Nothing creates a project image yet, so nothing asks for it yet (task 3). IM1 task 1 built: `Image.project` and `shared_with`; `get_image_in` resolves a bare name to a cluster image or the project's own and `<project>/<name>` (project by id or by name in the tenant) to another's, and `get_image` without a project finds only cluster images by name; `project_image_name_free` (I2); Cedar `Image in [Cluster, Project]`, `readProjectImage`, `shareImage`, `deleteProjectImage`, `useImage`, `base.read-cluster-images`, `base.image-use`; VM and disk creates and a VM's kernel update resolve each image for their project (`image_for`) and use the id; `ShareImage` (`PATCH /images/{id}`, within the tenant); `ListImages` with `project`. No project image can be made yet (task 3). IM0 built: `glidex-image-check` (`images/check.rs`, binary `bin_image_check.rs`), the unit template `packaging/glidex-image-check@.service.in`, the polkit rule's new unit, the installer's `glidex-check` user and group (the control plane's unit in it), `runner::run_oneshot`; downloads go through it (`verify_and_install`), refusing also encryption and damaged qcow2 (`qemu-img check`). Settings `GLIDEX_IMAGE_CHECK` and `GLIDEX_IMAGE_CHECK_DIR`. |
-| **Tests** | IM1 task 2: unit tests of the quota's default, of a record without it, and of an upload over it (`overruns`). IM1 task 1: a unit test of names (bare, `<project>/<name>`, by id, from another project, the free-name rule); a security test: a project image is listed and read only in its project, can't be used by another project by id, `project/name` or bare name until shared, is shared only by its project's editors, only within the tenant and only as a project image, is then listed with `?project=` and used by `project/name`, and isn't deleted by another project's editor. IM0: unit tests of the check on crafted images (a qcow2 taken as it is; a raw image converted into the prepared output; refused: a backing file, an external data file, encryption, over the size limit, a damaged qcow2), of the result's size limit and of the work directory's cleanup; the binary on work directories (convert, refuse a backing file, answer a tool's failure); the oneshot unit through a real systemd, the user's manager (ignored by default: `image_check_unit_tests`, passed on a dev host 2026-12-07); the installer's rendered unit and its sandbox lines, the groups, the polkit rule, the user's creation and removal. On a host: **pass** (the test cluster, 2026-12-07, glidex `461ad62` on the leader only, where a cluster's downloads run): the installer made the `glidex-check` user and group, the binary, the unit and the polkit rule, and put the control plane in the group. A catalog image pulled under a new name ran through `glidex-image-check@<id>` (as `glidex-check`, with no network and only its work directory writable; `Result=success`), went `ready`, and was installed read-only as the control plane's file, with the work directory removed. `systemd-analyze security` rated the unit 0.5, "SAFE". The test image was deleted afterwards. |
-| **Not yet** | IM0 on a host: a raw image's conversion and the refusals (covered by unit tests on crafted images only). `qemu-img` on an image after its check (a disk's overlay, hyperstor's conversion to raw) still runs as the control plane's user, on a file the check passed. A pull cancelled while its check runs removes the work directory, but doesn't stop the unit, which ends on its own. I6, I7 and I10 not settled; IM1's tasks 3–7, IM2–IM4. |
+| **Spec \| Code** | IM1 task 3 built: `CreateImageUpload` (`POST /projects/{p}/images/uploads`), ranges (`PUT /images/uploads/{id}`, REST only, `Content-Range`, 16 MiB at most), `GetImageUpload`, `FinishImageUpload`; Cedar `createImage` (disk.write, tenant-scoped); `ImageStatus::Uploading`, `ImageSource::Upload`, `Image.upload` (`images/upload.rs`; `VmManager::create_upload`, `upload_range`, `upload_state`, `finish_upload`); the cluster routes `/cluster/v1/uploads/{id}` and `…/finish` (servers only) for a staging node that no longer leads; the quota counts an open upload by its declared size; the image controller expires an upload 24 h after it started; finish runs the confined check (IM0) and installs the image where it was staged. IM1 task 2 built: the project quota `image_gib` (`Quotas`, `Usage`, `Delta`, the RPC `Quotas.image_gib` and `ProjectUsage.image_gib`, gxctl's `project quota` and admission caps, the UI's quota card and forms), 50 GiB when left out (records from before it too, and over the API as `networks` is), unlimited in an admission's cap unless set; its use is the stored size of the project's images. Nothing creates a project image yet, so nothing asks for it yet (task 3). IM1 task 1 built: `Image.project` and `shared_with`; `get_image_in` resolves a bare name to a cluster image or the project's own and `<project>/<name>` (project by id or by name in the tenant) to another's, and `get_image` without a project finds only cluster images by name; `project_image_name_free` (I2); Cedar `Image in [Cluster, Project]`, `readProjectImage`, `shareImage`, `deleteProjectImage`, `useImage`, `base.read-cluster-images`, `base.image-use`; VM and disk creates and a VM's kernel update resolve each image for their project (`image_for`) and use the id; `ShareImage` (`PATCH /images/{id}`, within the tenant); `ListImages` with `project`. No project image can be made yet (task 3). IM0 built: `glidex-image-check` (`images/check.rs`, binary `bin_image_check.rs`), the unit template `packaging/glidex-image-check@.service.in`, the polkit rule's new unit, the installer's `glidex-check` user and group (the control plane's unit in it), `runner::run_oneshot`; downloads go through it (`verify_and_install`), refusing also encryption and damaged qcow2 (`qemu-img check`). Settings `GLIDEX_IMAGE_CHECK` and `GLIDEX_IMAGE_CHECK_DIR`. |
+| **Tests** | IM1 task 3: unit tests of merging ranges and finding gaps, and of `Content-Range`; a security test on a host without a cluster: an editor starts an upload, sends ranges out of order, reads what came, can't finish with a gap, is refused a range past the end or of the wrong length, finishes into a `Ready`, verified qcow2 image made from a raw one and makes a disk from it by name; another user can't send bytes; a cluster image's name, a wrong digest (the image `Failed`) and an upload over the quota are refused. IM1 task 2: unit tests of the quota's default, of a record without it, and of an upload over it (`overruns`). IM1 task 1: a unit test of names (bare, `<project>/<name>`, by id, from another project, the free-name rule); a security test: a project image is listed and read only in its project, can't be used by another project by id, `project/name` or bare name until shared, is shared only by its project's editors, only within the tenant and only as a project image, is then listed with `?project=` and used by `project/name`, and isn't deleted by another project's editor. IM0: unit tests of the check on crafted images (a qcow2 taken as it is; a raw image converted into the prepared output; refused: a backing file, an external data file, encryption, over the size limit, a damaged qcow2), of the result's size limit and of the work directory's cleanup; the binary on work directories (convert, refuse a backing file, answer a tool's failure); the oneshot unit through a real systemd, the user's manager (ignored by default: `image_check_unit_tests`, passed on a dev host 2026-12-07); the installer's rendered unit and its sandbox lines, the groups, the polkit rule, the user's creation and removal. On a host: **pass** (the test cluster, 2026-12-07, glidex `461ad62` on the leader only, where a cluster's downloads run): the installer made the `glidex-check` user and group, the binary, the unit and the polkit rule, and put the control plane in the group. A catalog image pulled under a new name ran through `glidex-image-check@<id>` (as `glidex-check`, with no network and only its work directory writable; `Result=success`), went `ready`, and was installed read-only as the control plane's file, with the work directory removed. `systemd-analyze security` rated the unit 0.5, "SAFE". The test image was deleted afterwards. |
+| **Not yet** | IM0 on a host: a raw image's conversion and the refusals (covered by unit tests on crafted images only). `qemu-img` on an image after its check (a disk's overlay, hyperstor's conversion to raw) still runs as the control plane's user, on a file the check passed. A pull cancelled while its check runs removes the work directory, but doesn't stop the unit, which ends on its own. Task 3: an upload in a cluster has no test, so neither has forwarding to a staging node that no longer leads; the staged files of an expired or deleted upload stay until the next upload starts on that node. I6, I7 and I10 not settled; IM1's tasks 4–7, IM2–IM4. |
 
 ## 16. References
 

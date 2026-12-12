@@ -873,6 +873,7 @@ impl VmManager {
                     ImageStatus::Ready => None,
                     // Extracting: only a kernel image, never a disk's source.
                     ImageStatus::Downloading { .. }
+                    | ImageStatus::Uploading
                     | ImageStatus::Verifying
                     | ImageStatus::Extracting => Some((
                         "ImageNotReady",

@@ -327,6 +327,7 @@ fn image_status(img: &Image) -> String {
         Some(ImageState::IMAGE_STATE_VERIFYING) => "verifying".into(),
         Some(ImageState::IMAGE_STATE_MISSING) => "missing".into(),
         Some(ImageState::IMAGE_STATE_EXTRACTING) => "extracting".into(),
+        Some(ImageState::IMAGE_STATE_UPLOADING) => "uploading".into(),
         _ => "?".into(),
     }
 }
@@ -405,6 +406,10 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
                         Some(Source::Host(h)) => h.path.clone(),
                         Some(Source::Extracted(x)) if x.path.is_empty() => "extracting".into(),
                         Some(Source::Extracted(x)) => format!("extracted: {}", x.path),
+                        Some(Source::Upload(_)) => match &i.project {
+                            Some(p) => format!("uploaded to {p}"),
+                            None => "uploaded".into(),
+                        },
                         None => String::new(),
                     };
                     let kind = match hypervisor_name(&i.hypervisor) {

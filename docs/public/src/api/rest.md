@@ -377,6 +377,10 @@ for an aarch64 VM.
 | `POST` | `/images/{id}/retry` | Download a failed image again, or run a failed kernel extraction again. Answers `{image, operation}`: a new `import-image` operation, or the running one when the download is in flight already; `409 conflict` with `details.operation` while the operation of the pull that failed hasn't ended yet (a moment) |
 | `GET` | `/images/{id}/events` | The image's last events |
 | `PATCH` | `/images/{id}` | Share a project image with projects of its tenant: `{"shared_with": ["<project>", …]}` replaces the list (`shareImage`, a project editor). VMs and disks already made from it keep it. A cluster image can't be shared: everyone may use it already |
+| `POST` | `/projects/{project}/images/uploads` | Start uploading a disk image into the project: `{name, size_bytes, sha256?, arch?}` → `201` with the image (`IMAGE_STATE_UPLOADING`) and `max_range_bytes` (`createImage`, a project editor; counts against `image_gib`) |
+| `PUT` | `/images/uploads/{id}` | A range of the upload, the body with `Content-Range: bytes <first>-<last>/<size or *>`, at most `max_range_bytes`; answers what has come (`received`, `received_bytes`) |
+| `GET` | `/images/uploads/{id}` | What the upload has received |
+| `POST` | `/images/uploads/{id}/finish` | End the upload: `409` while bytes are missing; else the image is checked and `ready`, or `failed` with the reason (a wrong sha256 too). An upload not finished within 24 h is deleted with its image; `DELETE /images/{id}` cancels one |
 | `POST` | `/images/{id}/copies` | Cluster: keep a copy on a node (`{node}`) |
 | `DELETE` | `/images/{id}/copies/{node}` | Cluster: drop a node's copy |
 

@@ -527,3 +527,110 @@ pub async fn delete_datastore(c: Caller, Path(id): Path<String>) -> Result<Respo
     svc::delete_datastore(&c, req).await?;
     Ok(proto_no_content())
 }
+
+// ---- uploads (spec/36-image-service.md §4, §5) ---------------------------
+
+/// `POST /projects/{project}/images/uploads`: `201` with the image,
+/// `Uploading`, and the most one range may carry.
+pub async fn create_image_upload(
+    c: Caller,
+    Path(project): Path<String>,
+    Json(v): Json<Value>,
+) -> Result<impl IntoResponse, ApiErr> {
+    let mut req: pb::CreateImageUploadRequest = body(v)?;
+    req.project = project;
+    Ok(Proto(
+        StatusCode::CREATED,
+        svc::create_image_upload(&c, req).await?,
+    ))
+}
+
+pub async fn get_image_upload(
+    c: Caller,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiErr> {
+    let req = pb::GetImageUploadRequest {
+        id,
+        ..Default::default()
+    };
+    Ok(Proto(StatusCode::OK, svc::get_image_upload(&c, req).await?))
+}
+
+/// `Content-Range: bytes <first>-<last>/<size or *>`: the first byte's
+/// offset, checked against the body's length.
+fn range_offset(headers: &axum::http::HeaderMap, len: usize) -> Result<u64, ApiErr> {
+    let bad = |m: &str| super::err(StatusCode::BAD_REQUEST, "invalid_range", m.to_string());
+    let v = headers
+        .get(axum::http::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| bad("Content-Range is required: bytes <first>-<last>/<size>"))?;
+    let spec = v
+        .strip_prefix("bytes ")
+        .and_then(|r| r.split_once('/').map(|(r, _)| r))
+        .and_then(|r| r.split_once('-'))
+        .ok_or_else(|| bad("Content-Range is bytes <first>-<last>/<size>"))?;
+    let (first, last): (u64, u64) = match (spec.0.trim().parse(), spec.1.trim().parse()) {
+        (Ok(f), Ok(l)) if l >= f => (f, l),
+        _ => {
+            return Err(bad(
+                "Content-Range's first and last bytes are numbers, first ≤ last",
+            ));
+        }
+    };
+    if last - first + 1 != len as u64 {
+        return Err(bad("the body's length isn't what Content-Range says"));
+    }
+    Ok(first)
+}
+
+/// `PUT /images/uploads/{id}` with `Content-Range`: a range of an upload,
+/// at most `max_range_bytes` (REST only). Answers what it has received.
+pub async fn upload_image_range(
+    c: Caller,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+    bytes: axum::body::Bytes,
+) -> Result<impl IntoResponse, ApiErr> {
+    let offset = range_offset(&headers, bytes.len())?;
+    Ok(Proto(
+        StatusCode::OK,
+        svc::upload_image_range(&c, &id, offset, bytes).await?,
+    ))
+}
+
+pub async fn finish_image_upload(
+    c: Caller,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiErr> {
+    let req = pb::FinishImageUploadRequest {
+        id,
+        ..Default::default()
+    };
+    Ok(Proto(
+        StatusCode::OK,
+        svc::finish_image_upload(&c, req).await?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_range_gives_the_offset() {
+        let h = |v: &str| {
+            let mut m = axum::http::HeaderMap::new();
+            m.insert(axum::http::header::CONTENT_RANGE, v.parse().unwrap());
+            m
+        };
+        assert_eq!(range_offset(&h("bytes 0-9/100"), 10).ok(), Some(0));
+        assert_eq!(range_offset(&h("bytes 90-99/*"), 10).ok(), Some(90));
+        assert!(
+            range_offset(&h("bytes 0-9/100"), 9).is_err(),
+            "length differs"
+        );
+        assert!(range_offset(&h("bytes 9-0/100"), 10).is_err());
+        assert!(range_offset(&h("items 0-9/100"), 10).is_err());
+        assert!(range_offset(&axum::http::HeaderMap::new(), 10).is_err());
+    }
+}

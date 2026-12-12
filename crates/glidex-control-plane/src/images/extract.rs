@@ -482,6 +482,7 @@ fn extraction_record(name: String, arch: Arch, nodes: Vec<String>) -> Image {
         operation: None,
         project: None,
         shared_with: Vec::new(),
+        upload: None,
     }
 }
 

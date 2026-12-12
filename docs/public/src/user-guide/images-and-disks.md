@@ -130,11 +130,9 @@ image is deleted.
 
 ## Project images
 
-Besides the cluster's library, a project can have images of its own.
-Its members will make them by uploading; that isn't available yet, so
-for now this section only says how such images are named, seen and
-shared. A project image is seen and used only in its project, unless it
-is shared:
+Besides the cluster's library, a project can have images of its own,
+which its editors upload. A project image is seen and used only in its
+project, unless it is shared:
 
 - In a request, a bare name means a cluster image or your project's own
   image. A project image can't take a cluster image's name, so a bare
@@ -149,6 +147,42 @@ is shared:
   project, with the cluster's and your own.
 - A project's editors can delete its images; an image a disk still uses
   can't be deleted, as with any image.
+
+### Uploading a disk image
+
+Over the API (gxctl and the web UI come next), in three steps:
+
+1. **Start** with the image's name, size and, best, its sha256:
+
+   ```bash
+   api -X POST https://host.example.org:8841/projects/lab/images/uploads \
+     -d '{"name": "my-image", "size_bytes": 2361393152, "sha256": "<sha256>"}'
+   ```
+
+   The answer is the image, `Uploading`, and `max_range_bytes` (16 MiB).
+   The upload counts against the project's `image_gib` quota (50 GiB by
+   default) from now on. The name can't be a cluster image's.
+2. **Send the bytes** in ranges, in any order, each at most
+   `max_range_bytes`, with `Content-Range`:
+
+   ```bash
+   curl … -X PUT --data-binary @part-0 \
+     -H 'Content-Range: bytes 0-16777215/2361393152' \
+     https://host.example.org:8841/images/uploads/<id>
+   ```
+
+   A range sent again is written again, so an interrupted upload goes on
+   where it stopped: `GET /images/uploads/<id>` says which ranges came.
+3. **Finish**: `POST /images/uploads/<id>/finish`. glidex computes the
+   sha256 over the whole file and compares it with the one you gave,
+   then checks the image as it checks downloads (qcow2 or raw; no backing
+   or data file, not encrypted, within `GLIDEX_MAX_IMAGE_SIZE`) and
+   converts a raw one to qcow2. The image is `ready`, or `failed` with
+   the reason. While bytes are missing, finishing answers `409` and the
+   upload stays open.
+
+An upload not finished within 24 hours is deleted with its image; delete
+the image (`DELETE /images/<id>`) to cancel one sooner.
 
 ## Firmware images
 

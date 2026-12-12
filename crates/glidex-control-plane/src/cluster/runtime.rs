@@ -26,6 +26,11 @@ pub enum ClusterError {
     Other(String),
 }
 
+/// A node's answer about an upload it stages.
+pub type UploadReply<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<serde_json::Value, (u16, String)>> + Send + 'a>,
+>;
+
 /// What a node's own manager answers when a server relays a request to it.
 pub trait NodeHandlers: Send + Sync {
     fn vm_stats(&self, vm_id: &str) -> Option<serde_json::Value>;
@@ -52,6 +57,25 @@ pub trait NodeHandlers: Send + Sync {
     /// §5.3); an error is netd's (code, message).
     fn device_op(&self, _address: &str, _op: &str) -> Result<serde_json::Value, (String, String)> {
         Err(("unavailable".into(), "not available".into()))
+    }
+    /// A range of an upload this node stages (spec/36-image-service.md §5);
+    /// an error is (HTTP status, message).
+    fn upload_range<'a>(
+        &'a self,
+        _id: &'a str,
+        _offset: u64,
+        _bytes: bytes::Bytes,
+    ) -> UploadReply<'a> {
+        Box::pin(async { Err((404, "not available".to_string())) })
+    }
+    /// What an upload this node stages has received.
+    fn upload_state<'a>(&'a self, _id: &'a str) -> UploadReply<'a> {
+        Box::pin(async { Err((404, "not available".to_string())) })
+    }
+    /// Check and install an upload this node stages: `virtual_size`,
+    /// `actual_size`, `sha256`.
+    fn upload_finish<'a>(&'a self, _id: &'a str) -> UploadReply<'a> {
+        Box::pin(async { Err((404, "not available".to_string())) })
     }
     /// This node's OVN chassis and tunnels from its netd (spec/16-clustering-ui.md §8b).
     fn ovn_status<'a>(

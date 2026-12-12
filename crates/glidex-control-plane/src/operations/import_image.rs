@@ -149,6 +149,8 @@ pub fn step(op: &Op, image: Option<&Image>, kernel: Option<&Image>, me: &str, no
                 format!("waiting to pull {name} again"),
             ),
             ImageStatus::Failed { reason } => return Step::Fail(reason.clone()),
+            // An upload is no pull: no operation names it.
+            ImageStatus::Uploading => return Step::Fail(format!("image {name} is an upload")),
             ImageStatus::Missing => {
                 return Step::Fail(format!("image {name}'s file is missing"));
             }

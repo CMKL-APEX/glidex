@@ -109,6 +109,12 @@ pub fn image_pb(i: &ImageResponse) -> pb::Image {
             path: path.clone(),
             ..Default::default()
         })),
+        img::ImageSource::Upload { declared_sha256 } => {
+            Source::Upload(Box::new(pb::UploadSource {
+                declared_sha256: declared_sha256.clone(),
+                ..Default::default()
+            }))
+        }
         img::ImageSource::Extracted {
             image_id,
             disk_id,
@@ -135,6 +141,10 @@ pub fn image_pb(i: &ImageResponse) -> pb::Image {
         },
         img::ImageStatus::Verifying => pb::ImageStatus {
             state: pb::ImageState::IMAGE_STATE_VERIFYING.into(),
+            ..Default::default()
+        },
+        img::ImageStatus::Uploading => pb::ImageStatus {
+            state: pb::ImageState::IMAGE_STATE_UPLOADING.into(),
             ..Default::default()
         },
         img::ImageStatus::Extracting => pb::ImageStatus {
@@ -198,6 +208,15 @@ pub fn image_pb(i: &ImageResponse) -> pb::Image {
         operation: i.operation.clone(),
         project: i.project.clone(),
         shared_with: i.shared_with.clone(),
+        upload: i
+            .upload
+            .as_ref()
+            .map(|u| pb::ImageUpload {
+                node: u.node.clone(),
+                size_bytes: u.size_bytes,
+                ..Default::default()
+            })
+            .into(),
         owner: i.owner.clone(),
         kernel: i
             .kernel
@@ -1499,6 +1518,128 @@ pub async fn share_image(
         .await
         .map_err(manager_err)?;
     Ok(pb::ShareImageResponse {
+        image: image_pb(&i).into(),
+        ..Default::default()
+    })
+}
+
+// ---- uploads (spec/36-image-service.md §4, §5) ---------------------------
+
+fn upload_state_pb(u: &img::upload::UploadState) -> pb::GetImageUploadResponse {
+    pb::GetImageUploadResponse {
+        size_bytes: u.size_bytes,
+        received_bytes: u.received_bytes,
+        received: u
+            .received
+            .iter()
+            .map(|&(start, end)| pb::ImageUploadRange {
+                start,
+                end,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+pub async fn create_image_upload(
+    call: &Call,
+    req: pb::CreateImageUploadRequest,
+) -> ServiceResult<pb::CreateImageUploadResponse> {
+    let project = call.target_project(Some(&req.project))?;
+    call.set_project(&project);
+    call.require(Ent::Project(project.clone()), project_entities(&project))?;
+    call.require_admitted(&project)?;
+    let arch = arch_of(req.arch.as_known().unwrap_or_default())
+        .or_else(img::catalog::Arch::host)
+        .unwrap_or(img::catalog::Arch::X86_64);
+    let new = crate::state::NewUpload {
+        name: req.name,
+        size_bytes: req.size_bytes,
+        sha256: req.sha256,
+        arch,
+    };
+    let quota = call.quota_mode(&project);
+    let (i, over) = call
+        .manager()
+        .create_upload(&project, new, quota)
+        .await
+        .map_err(manager_err)?;
+    call.note_overruns(&over);
+    call.set_target(format!("image:{}", i.id));
+    Ok(pb::CreateImageUploadResponse {
+        image: image_pb(&i).into(),
+        max_range_bytes: img::upload::MAX_RANGE,
+        ..Default::default()
+    })
+}
+
+/// The upload `id` names, as the caller may act on it: `createImage` in its
+/// project; one it can't read is not found.
+fn require_upload(call: &Call, id: &str) -> ServiceResult<img::Image> {
+    let not_found = || {
+        ServiceError::from(crate::api::err(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("upload {id} not found"),
+        ))
+    };
+    let i = call
+        .manager()
+        .images
+        .get_image(id)
+        .map_err(|_| not_found())?;
+    let (Some(p), Some(_)) = (i.project.clone(), i.upload.as_ref()) else {
+        return Err(not_found());
+    };
+    call.set_project(&p);
+    call.set_target(format!("image:{}", i.id));
+    let (e, es) = image_entities(&i.id, Some(&p), &i.shared_with);
+    call.require_readable("readProjectImage", e, es, "upload")?;
+    call.require(Ent::Project(p.clone()), project_entities(&p))?;
+    Ok(i)
+}
+
+pub async fn get_image_upload(
+    call: &Call,
+    req: pb::GetImageUploadRequest,
+) -> ServiceResult<pb::GetImageUploadResponse> {
+    let i = require_upload(call, &req.id)?;
+    let u = call
+        .manager()
+        .upload_state(&i.id)
+        .await
+        .map_err(manager_err)?;
+    Ok(upload_state_pb(&u))
+}
+
+/// A range of an upload (`PUT /images/uploads/{id}`, REST only).
+pub async fn upload_image_range(
+    call: &Call,
+    id: &str,
+    offset: u64,
+    bytes: axum::body::Bytes,
+) -> ServiceResult<pb::GetImageUploadResponse> {
+    let i = require_upload(call, id)?;
+    let u = call
+        .manager()
+        .upload_range(&i.id, offset, bytes)
+        .await
+        .map_err(manager_err)?;
+    Ok(upload_state_pb(&u))
+}
+
+pub async fn finish_image_upload(
+    call: &Call,
+    req: pb::FinishImageUploadRequest,
+) -> ServiceResult<pb::FinishImageUploadResponse> {
+    let i = require_upload(call, &req.id)?;
+    let i = call
+        .manager()
+        .finish_upload(&i.id)
+        .await
+        .map_err(manager_err)?;
+    Ok(pb::FinishImageUploadResponse {
         image: image_pb(&i).into(),
         ..Default::default()
     })

@@ -57,6 +57,15 @@ pub fn router(c: Arc<Cluster>) -> Router {
         .route("/cluster/v1/vms/{id}/console-log", get(relay_console_log))
         .route("/cluster/v1/vms/{id}/stats", get(relay_stats))
         .route("/cluster/v1/images/{id}/file", get(image_file))
+        .route(
+            "/cluster/v1/uploads/{id}",
+            get(upload_state)
+                .put(upload_range)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::images::upload::MAX_RANGE as usize + 4096,
+                )),
+        )
+        .route("/cluster/v1/uploads/{id}/finish", post(upload_finish))
         .route("/cluster/v1/raw", post(raw_write))
         .route("/cluster/v1/auth", post(auth_call))
         .route("/cluster/v1/console-ticket", post(redeem_console_ticket))
@@ -1879,6 +1888,72 @@ async fn ledger_ship(
 struct PartQ {
     #[serde(default)]
     part: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct OffsetQ {
+    offset: u64,
+}
+
+fn upload_reply(r: Result<serde_json::Value, (u16, String)>) -> Response {
+    match r {
+        Ok(v) => axum::Json(v).into_response(),
+        Err((code, msg)) => fail(
+            StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            "upload",
+            msg,
+        ),
+    }
+}
+
+/// `PUT /cluster/v1/uploads/{id}?offset=`: a range of an upload this node
+/// stages, sent on by the leader (spec/36-image-service.md §5). Servers only.
+async fn upload_range(
+    State(c): Ctx,
+    p: Option<Extension<PeerCert>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::extract::Query(q): axum::extract::Query<OffsetQ>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(r) = peer(&c, p, true) {
+        return r;
+    }
+    let Some(h) = c.handlers.get() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "not ready");
+    };
+    upload_reply(h.upload_range(&id, q.offset, body).await)
+}
+
+/// `GET /cluster/v1/uploads/{id}`: what an upload this node stages has
+/// received. Servers only.
+async fn upload_state(
+    State(c): Ctx,
+    p: Option<Extension<PeerCert>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if let Err(r) = peer(&c, p, true) {
+        return r;
+    }
+    let Some(h) = c.handlers.get() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "not ready");
+    };
+    upload_reply(h.upload_state(&id).await)
+}
+
+/// `POST /cluster/v1/uploads/{id}/finish`: check and install an upload this
+/// node stages; the leader then records the image. Servers only.
+async fn upload_finish(
+    State(c): Ctx,
+    p: Option<Extension<PeerCert>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if let Err(r) = peer(&c, p, true) {
+        return r;
+    }
+    let Some(h) = c.handlers.get() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "not ready");
+    };
+    upload_reply(h.upload_finish(&id).await)
 }
 
 /// A copy of an image file, for a node that needs one (§9.2). The image

@@ -512,6 +512,8 @@ export interface ImageSource {
   host?: { path?: string };
   /** A kernel extracted from a disk image. */
   extracted?: { image_id?: string; image_sha256?: string; path?: string };
+  /** Uploaded into its project (spec/36-image-service.md I4). */
+  upload?: { declared_sha256?: string };
 }
 
 /** `IMAGE_KIND_DISK`: a cloud image disks are cloned from; `IMAGE_KIND_FIRMWARE`: UEFI firmware VMs boot through;

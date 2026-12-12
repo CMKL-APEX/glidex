@@ -192,6 +192,30 @@ impl ImageService for Svc {
     ) -> ServiceResult<ShareImageResponse> {
         op_async!(self, ctx, req, svc::share_image)
     }
+
+    async fn create_image_upload(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, CreateImageUploadRequest>,
+    ) -> ServiceResult<CreateImageUploadResponse> {
+        op_async!(self, ctx, req, svc::create_image_upload)
+    }
+
+    async fn get_image_upload(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, GetImageUploadRequest>,
+    ) -> ServiceResult<GetImageUploadResponse> {
+        op_async!(self, ctx, req, svc::get_image_upload)
+    }
+
+    async fn finish_image_upload(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, FinishImageUploadRequest>,
+    ) -> ServiceResult<FinishImageUploadResponse> {
+        op_async!(self, ctx, req, svc::finish_image_upload)
+    }
 }
 
 #[allow(refining_impl_trait)]

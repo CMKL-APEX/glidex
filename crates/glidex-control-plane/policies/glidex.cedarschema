@@ -391,6 +391,10 @@ namespace Glidex {
     appliesTo { principal: [User, Token], resource: [Image], context: Ctx };
   action shareImage, deleteProjectImage in ["disk.write", "tenant-scoped"]
     appliesTo { principal: [User, Token], resource: [Image], context: Ctx };
+  // Uploading an image into a project (spec/36-image-service.md §4): the
+  // upload's start, ranges, state and finish.
+  action createImage in ["disk.write", "tenant-scoped"]
+    appliesTo { principal: [User, Token], resource: [Project], context: Ctx };
   // Whether a VM or disk of `context.project` may be made from the image:
   // a cluster image, or one of that project's or shared with it. In no
   // group: who may create is createVm or createDisk (like useNetwork).

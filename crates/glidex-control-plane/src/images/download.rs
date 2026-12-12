@@ -159,6 +159,11 @@ pub fn sha256_path(path: &Path) -> Result<String, ImageError> {
     sha256_file(path)
 }
 
+/// A file's sha256, hex.
+pub(super) fn sha256_of(path: &Path) -> Result<String, ImageError> {
+    sha256_file(path)
+}
+
 fn sha256_file(path: &Path) -> Result<String, ImageError> {
     let mut h = Hashers::new(None);
     hash_file(path, &mut h).map_err(|e| ImageError::Io(format!("{}: {}", path.display(), e)))?;
@@ -511,8 +516,9 @@ impl ImageManager {
                 ImageSource::Host { path } => {
                     kernel_name(path.rsplit('/').next().unwrap_or_default())
                 }
-                // `kernel_from` names its own (extract.rs).
-                ImageSource::Extracted { .. } => "kernel".to_string(),
+                // `kernel_from` names its own (extract.rs); an upload is
+                // never pulled.
+                ImageSource::Extracted { .. } | ImageSource::Upload { .. } => "kernel".to_string(),
                 ImageSource::Url { url, .. } => {
                     let file = catalog::url_file_name(url);
                     let stem = file.split('.').next().unwrap_or(file);
@@ -569,6 +575,7 @@ impl ImageManager {
                     ImageSource::Firmware { .. }
                     | ImageSource::Catalog { .. }
                     | ImageSource::Host { .. }
+                    | ImageSource::Upload { .. }
                     | ImageSource::Extracted { .. } => String::new(),
                 },
                 vars_url,
@@ -608,6 +615,7 @@ impl ImageManager {
             operation: None,
             project: None,
             shared_with: Vec::new(),
+            upload: None,
         };
         if let Some((kernel_file, initrd_file)) = kernel_import {
             // Copied before the record exists, so a failure leaves nothing.
@@ -1500,7 +1508,7 @@ impl ImageManager {
     /// I5, [`check`](super::check)), then the checked file made read-only
     /// and renamed into place. Returns the check's `qemu-img info` and the
     /// sha256 of the installed file.
-    async fn verify_and_install(
+    pub(super) async fn verify_and_install(
         self: &Arc<Self>,
         id: &str,
         streamed_sha256: String,

@@ -169,6 +169,38 @@ impl H {
     }
 }
 
+impl H {
+    /// A request with a raw body and extra headers (an upload's range).
+    async fn call_raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+        headers: &[(&str, String)],
+        who: &As,
+    ) -> (StatusCode, Value) {
+        let mut b = Request::builder().method(method).uri(path);
+        if let As::Bearer(t) = who {
+            b = b.header(header::AUTHORIZATION, format!("Bearer {}", t));
+        }
+        for (k, v) in headers {
+            b = b.header(*k, v);
+        }
+        let resp = self
+            .router
+            .clone()
+            .oneshot(b.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+}
+
 /// The VM in a `{vm}` answer (`POST /vms`), in the proto3 JSON shape
 /// (spec/18-grpc.md §9.1).
 fn vm_of(v: &Value) -> &Value {
@@ -3331,4 +3363,159 @@ async fn project_images_stay_in_their_project_until_shared() {
     assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, _, _) = h.call("DELETE", "/images/img-pa", None, &b).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+/// Uploads (spec/36-image-service.md §4, §5, IM1 task 3) on a host without
+/// a cluster: a project's editor starts one, sends its ranges in any order,
+/// reads what came, and finishes it into a checked project image; missing
+/// bytes, a wrong digest, a cluster image's name and the quota are refused.
+#[tokio::test]
+async fn an_upload_becomes_a_checked_project_image() {
+    if !glidex_control_plane::images::qemu_img::QEMU_IMG.available() {
+        eprintln!("qemu-img not available: skipped");
+        return;
+    }
+    // SAFETY: test-only; the check runs in this process (no unit here).
+    unsafe { std::env::set_var("GLIDEX_IMAGE_CHECK", "in-process") };
+    let h = harness();
+    let pa = h.project("pa");
+    let (alice, bob) = (h.user("alice"), h.user("bob"));
+    h.link(
+        "role.editor",
+        Ent::User(alice.clone()),
+        Ent::Project(pa.clone()),
+    );
+    let (a, b) = (As::Bearer(h.token(&alice)), As::Bearer(h.token(&bob)));
+    h.app
+        .manager
+        .__put_image_for_tests(&image_record("img-base", "base", None));
+
+    // A raw disk image of 3 MiB, sent as three ranges, last first.
+    let data: Vec<u8> = (0..3u32 << 20).map(|i| (i % 251) as u8).collect();
+    let sha = {
+        use sha2::Digest;
+        sha2::Sha256::digest(&data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let start = |name: &str, sha: Option<&str>| json!({"name": name, "size_bytes": data.len(), "sha256": sha});
+    let path = format!("/projects/{pa}/images/uploads");
+    // A cluster image's name, another project's editor: refused.
+    let (s, _, _) = h.call("POST", &path, Some(start("base", None)), &a).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _, _) = h.call("POST", &path, Some(start("up", None)), &b).await;
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND,
+        "{s}"
+    );
+    let (s, v, _) = h
+        .call("POST", &path, Some(start("up", Some(&sha))), &a)
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["image"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        v["image"]["status"]["state"], "IMAGE_STATE_UPLOADING",
+        "{v}"
+    );
+    assert_eq!(
+        v["max_range_bytes"],
+        json!((16u64 << 20).to_string()),
+        "{v}"
+    );
+
+    let mib = 1usize << 20;
+    let put = |from: usize, to: usize| {
+        (
+            data[from..to].to_vec(),
+            vec![(
+                "content-range",
+                format!("bytes {}-{}/{}", from, to - 1, data.len()),
+            )],
+        )
+    };
+    let uri = format!("/images/uploads/{id}");
+    for (from, to) in [(2 * mib, 3 * mib), (0, mib)] {
+        let (body, hd) = put(from, to);
+        let (s, v) = h.call_raw("PUT", &uri, body, &hd, &a).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    // Others can't send bytes into it.
+    let (body, hd) = put(mib, 2 * mib);
+    let (s, _) = h.call_raw("PUT", &uri, body, &hd, &b).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // A gap: finishing waits for the bytes and ends nothing.
+    let (s, v, _) = h.call("GET", &uri, None, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["received_bytes"], json!((2 * mib).to_string()), "{v}");
+    let (s, v, _) = h.call("POST", &format!("{uri}/finish"), None, &a).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    // A range past the end, or one whose length isn't what it says.
+    let (s, _) = h
+        .call_raw(
+            "PUT",
+            &uri,
+            vec![0; 10],
+            &[(
+                "content-range",
+                format!("bytes {}-{}/*", data.len(), data.len() + 9),
+            )],
+            &a,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = h
+        .call_raw(
+            "PUT",
+            &uri,
+            vec![0; 9],
+            &[("content-range", "bytes 0-9/*".to_string())],
+            &a,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (body, hd) = put(mib, 2 * mib);
+    let (s, v) = h.call_raw("PUT", &uri, body, &hd, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v, _) = h.call("POST", &format!("{uri}/finish"), None, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["image"]["status"]["state"], "IMAGE_STATE_READY", "{v}");
+    assert_eq!(v["image"]["format"], "DISK_FORMAT_QCOW2", "{v}");
+    assert_eq!(
+        v["image"]["virtual_size_bytes"],
+        json!((3 * mib).to_string()),
+        "{v}"
+    );
+    assert_eq!(
+        v["image"]["verified"], true,
+        "the declared digest matched: {v}"
+    );
+    assert!(v["image"]["upload"].is_null(), "the session ended: {v}");
+    // It is pa's image now: alice makes a disk from it by name.
+    let disk = json!({"name": "d", "project": pa, "image": "up", "size_gib": 1});
+    let (s, v, _) = h.call("POST", "/disks", Some(disk), &a).await;
+    assert!(s.is_success(), "{s} {v}");
+
+    // A wrong digest fails the image.
+    let (s, v, _) = h
+        .call("POST", &path, Some(start("bad", Some(&"0".repeat(64)))), &a)
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let bad = v["image"]["id"].as_str().unwrap().to_string();
+    let buri = format!("/images/uploads/{bad}");
+    let (body, hd) = put(0, data.len());
+    let (s, v) = h.call_raw("PUT", &buri, body, &hd, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v, _) = h.call("POST", &format!("{buri}/finish"), None, &a).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (_, v, _) = h.call("GET", &format!("/images/{bad}"), None, &a).await;
+    assert_eq!(v["image"]["status"]["state"], "IMAGE_STATE_FAILED", "{v}");
+
+    // The quota: 50 GiB by default counts a new upload's size.
+    let huge = json!({"name": "huge", "size_bytes": 60u64 << 30});
+    let (s, v, _) = h.call("POST", &path, Some(huge), &a).await;
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::BAD_REQUEST,
+        "over the quota or the size limit: {s} {v}"
+    );
 }
