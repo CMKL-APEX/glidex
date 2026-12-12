@@ -82,6 +82,16 @@ pub struct Quotas {
     /// unlimited (spec/22-host-topology.md §11).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub devices: BTreeMap<String, u64>,
+    /// GiB of the project's own images and open uploads
+    /// (spec/36-image-service.md I9); 50 when left out, `null` unlimited.
+    #[serde(default = "default_image_quota")]
+    pub image_gib: Option<u64>,
+}
+
+/// I9: without a default, uploads would be unlimited until an operator
+/// set one.
+fn default_image_quota() -> Option<u64> {
+    Some(50)
 }
 
 fn default_network_quota() -> Option<u64> {
@@ -99,6 +109,7 @@ impl Quotas {
             networks: default_network_quota(),
             routers: default_router_quota(),
             external_ips: default_router_quota(),
+            image_gib: default_image_quota(),
             ..Default::default()
         }
     }
@@ -118,6 +129,8 @@ pub struct Usage {
     /// Pool devices the project's VMs ask for, by pool.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub devices: BTreeMap<String, u64>,
+    /// The project's images and open uploads, in GiB (I9).
+    pub image_gib: u64,
 }
 
 impl Usage {
@@ -131,6 +144,7 @@ impl Usage {
         self.networks += other.networks;
         self.routers += other.routers;
         self.external_ips += other.external_ips;
+        self.image_gib += other.image_gib;
         for (pool, n) in &other.devices {
             *self.devices.entry(pool.clone()).or_default() += n;
         }
@@ -180,6 +194,8 @@ pub struct Delta {
     pub devices: BTreeMap<String, u64>,
     /// Devices asked of each tenant pool (spec/22-host-topology.md §9.1a).
     pub tenant_pools: BTreeMap<String, u64>,
+    /// A new upload's declared size, in GiB (spec/36-image-service.md I9).
+    pub image_gib: u64,
 }
 
 /// Limits `delta` would exceed on top of `usage`.
@@ -220,6 +236,12 @@ pub fn overruns(quotas: &Quotas, usage: &Usage, delta: &Delta) -> Vec<QuotaOverr
         quotas.external_ips,
         usage.external_ips,
         delta.external_ips,
+    );
+    check(
+        "image_gib",
+        quotas.image_gib,
+        usage.image_gib,
+        delta.image_gib,
     );
     for (pool, &n) in &delta.devices {
         check(
@@ -657,6 +679,39 @@ mod tests {
         total.add(&u);
         total.add(&u);
         assert_eq!(total.devices["a100"], 6);
+    }
+
+    /// spec/36-image-service.md I9: 50 GiB of a project's own images by
+    /// default, for new projects and for records written before the
+    /// quota; `null` is unlimited; an upload over it is refused.
+    #[test]
+    fn image_quota_defaults_to_50_gib() {
+        assert_eq!(Quotas::new_project().image_gib, Some(50));
+        let old: Quotas = serde_json::from_str(r#"{"vms": 3}"#).unwrap();
+        assert_eq!(old.image_gib, Some(50));
+        let open: Quotas = serde_json::from_str(r#"{"image_gib": null}"#).unwrap();
+        assert_eq!(open.image_gib, None);
+        assert_eq!(crate::tenants::unlimited().image_gib, None);
+        let u = Usage {
+            image_gib: 40,
+            ..Default::default()
+        };
+        let ask = |n| Delta {
+            image_gib: n,
+            ..Default::default()
+        };
+        assert!(overruns(&Quotas::new_project(), &u, &ask(10)).is_empty());
+        let o = overruns(&Quotas::new_project(), &u, &ask(11));
+        assert_eq!(
+            (
+                o[0].resource.as_str(),
+                o[0].limit,
+                o[0].used,
+                o[0].requested
+            ),
+            ("image_gib", 50, 40, 11)
+        );
+        assert!(overruns(&open, &u, &ask(1000)).is_empty());
     }
 
     #[test]

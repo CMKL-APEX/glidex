@@ -130,13 +130,15 @@ fn team_pb(t: &Team) -> pb::Team {
 
 /// A project's quotas from the request. As before the port, a project
 /// network, router or external address limit left out gets the default
-/// (2, 1, 1), not unlimited; the others left out are unlimited.
+/// (2, 1, 1), not unlimited, and so does the image limit (50 GiB,
+/// spec/36-image-service.md I9); the others left out are unlimited.
 fn project_quotas(q: &glidex_api::proto::glidex::tenancy::v1::Quotas) -> crate::tenancy::Quotas {
     let defaults = crate::tenancy::Quotas::new_project();
     let mut out = quotas_of(q);
     out.networks = out.networks.or(defaults.networks);
     out.routers = out.routers.or(defaults.routers);
     out.external_ips = out.external_ips.or(defaults.external_ips);
+    out.image_gib = out.image_gib.or(defaults.image_gib);
     out
 }
 
@@ -151,6 +153,7 @@ fn usage_pb(u: &crate::tenancy::Usage) -> pb::ProjectUsage {
         networks: c(u.networks),
         routers: c(u.routers),
         external_ips: c(u.external_ips),
+        image_gib: c(u.image_gib),
         devices: u.devices.iter().map(|(k, &v)| (k.clone(), c(v))).collect(),
         ..Default::default()
     }

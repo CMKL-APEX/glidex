@@ -6852,6 +6852,16 @@ impl VmManager {
             u.routers += 1;
             u.external_ips += r.status.external_ip.is_some() as u64;
         }
+        // The project's own images (spec/36-image-service.md I9); open
+        // uploads join with them (IM1 task 3).
+        u.image_gib = gib_ceil(
+            self.images
+                .list_images()
+                .iter()
+                .filter(|i| i.project.as_deref() == Some(project))
+                .map(|i| i.file_size_bytes)
+                .sum(),
+        );
         Ok(u)
     }
 

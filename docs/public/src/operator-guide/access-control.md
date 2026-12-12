@@ -439,7 +439,8 @@ had disabled stays disabled.
 
 Each project has quotas: `vms`, `vcpus`, `memory_mib`, `disk_gib`,
 `running_vms`, `networks`, plus `routers` and `external_ips` for
-cluster networks, and `devices.<pool>` for [device
+cluster networks, `image_gib` for the project's own images (50 GiB by
+default), and `devices.<pool>` for [device
 pools](host-resources.md#quotas). `disk_gib` counts disks on every
 datastore together. New projects get `quotas.default` from
 `control-plane.json` (by default 2 networks, 1 router, 1 external

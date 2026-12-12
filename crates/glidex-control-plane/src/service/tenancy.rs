@@ -47,6 +47,7 @@ pub fn quotas_to_pb(q: &crate::tenancy::Quotas) -> pb::Quotas {
         networks: c(q.networks),
         routers: c(q.routers),
         external_ips: c(q.external_ips),
+        image_gib: c(q.image_gib),
         devices: q
             .devices
             .iter()
@@ -67,6 +68,7 @@ pub fn quotas_from_pb(q: &pb::Quotas) -> crate::tenancy::Quotas {
         networks: c(q.networks),
         routers: c(q.routers),
         external_ips: c(q.external_ips),
+        image_gib: c(q.image_gib),
         devices: q
             .devices
             .iter()

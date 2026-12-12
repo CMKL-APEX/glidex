@@ -1104,7 +1104,8 @@ mod tests {
     #[test]
     fn quota_defaults() {
         use crate::tenancy::Quotas;
-        // Nothing configured: 2 project networks, 1 router with 1 external address, everything else unlimited.
+        // Nothing configured: 2 project networks, 1 router with 1 external
+        // address, 50 GiB of images, everything else unlimited.
         let c = parse("{}").unwrap();
         assert_eq!(
             c.quotas.default,
@@ -1112,6 +1113,7 @@ mod tests {
                 networks: Some(2),
                 routers: Some(1),
                 external_ips: Some(1),
+                image_gib: Some(50),
                 ..Default::default()
             }
         );
@@ -1125,6 +1127,7 @@ mod tests {
                 networks: Some(2),
                 routers: Some(1),
                 external_ips: Some(1),
+                image_gib: Some(50),
                 ..Default::default()
             }
         );

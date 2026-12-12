@@ -363,6 +363,7 @@ pub fn unlimited() -> Quotas {
         networks: None,
         routers: None,
         external_ips: None,
+        image_gib: None,
         ..Default::default()
     }
 }

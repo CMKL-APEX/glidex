@@ -1206,7 +1206,7 @@ export interface WhoAmI {
   self_service?: { allowed?: boolean; remaining?: number; approval_required?: boolean; slug_prefix?: string };
 }
 
-export type QuotaKey = "vms" | "vcpus" | "memory_mib" | "disk_gib" | "running_vms" | "networks" | "routers" | "external_ips";
+export type QuotaKey = "vms" | "vcpus" | "memory_mib" | "disk_gib" | "running_vms" | "networks" | "routers" | "external_ips" | "image_gib";
 
 /** Limits (glidex.tenancy.v1.Quotas): an absent one is unlimited. VPC routers,
  * and those with an external address, are spec/14-clustering.md §11.2a;
@@ -1220,7 +1220,7 @@ export type Usage = Partial<Record<QuotaKey, number>> & { devices?: Record<strin
 export const quotaPools = (q?: Quotas, u?: Usage): string[] =>
   [...new Set([...Object.keys(q?.devices ?? {}), ...Object.keys(u?.devices ?? {})])].sort();
 
-export const QUOTA_KEYS: QuotaKey[] = ["vms", "running_vms", "vcpus", "memory_mib", "disk_gib", "networks", "routers", "external_ips"];
+export const QUOTA_KEYS: QuotaKey[] = ["vms", "running_vms", "vcpus", "memory_mib", "disk_gib", "image_gib", "networks", "routers", "external_ips"];
 
 export const QUOTA_LABELS: Record<QuotaKey, string> = {
   vms: "VMs",
@@ -1228,6 +1228,7 @@ export const QUOTA_LABELS: Record<QuotaKey, string> = {
   vcpus: "vCPUs",
   memory_mib: "Memory (MiB)",
   disk_gib: "Disk (GiB)",
+  image_gib: "Images (GiB)",
   networks: "Networks",
   routers: "Routers",
   external_ips: "External IPs",
