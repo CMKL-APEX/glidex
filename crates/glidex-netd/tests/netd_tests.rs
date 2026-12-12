@@ -101,6 +101,7 @@ fn port_spec() -> VmPortSpec {
         port_security: true,
         allowed_addresses: vec![],
         backend: PortBackend::Host,
+        down: None,
     }
 }
 

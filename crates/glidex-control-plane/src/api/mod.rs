@@ -246,6 +246,14 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
         post(vms::cancel_migration),
     )
     .add("POST", "/vms/{id}/stop", "stopVm", post(vms::stop))
+    // A fork's NIC, held down until brought up (spec/33-agent-sandboxes.md
+    // D14).
+    .add(
+        "POST",
+        "/vms/{id}/nics/{index}/up",
+        "updateVm",
+        post(vms::bring_nic_up),
+    )
     // Checkpoints (spec/33-agent-sandboxes.md SB1), authorized on their VM
     // (D20).
     .add(

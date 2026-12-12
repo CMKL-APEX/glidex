@@ -236,6 +236,19 @@ pub async fn migrate(
     Ok(Proto(StatusCode::OK, svc::migrate_vm(&c, req).await?).into_response())
 }
 
+/// `POST /vms/{id}/nics/{index}/up` (spec/33-agent-sandboxes.md D14).
+pub async fn bring_nic_up(
+    c: Caller,
+    Path((id, index)): Path<(String, u32)>,
+) -> Result<Response, ApiErr> {
+    let req = pb::BringNicUpRequest {
+        id,
+        index,
+        ..Default::default()
+    };
+    Ok(Proto(StatusCode::OK, svc::bring_nic_up(&c, req).await?).into_response())
+}
+
 /// `POST /vms/{id}/checkpoints` (spec/33-agent-sandboxes.md §5.1): `202`
 /// with the checkpoint, pending; its node takes it.
 pub async fn create_checkpoint(c: Caller, Path(id): Path<String>) -> Result<Response, ApiErr> {
