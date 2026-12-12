@@ -228,6 +228,18 @@ pub fn disk_pb(d: &DiskResponse) -> pb::Disk {
             mode: clone_pb(*mode).into(),
             ..Default::default()
         })),
+        img::DiskOrigin::Fork {
+            checkpoint,
+            disk,
+            volume,
+            epoch,
+        } => Origin::Fork(Box::new(pb::ForkOrigin {
+            checkpoint: checkpoint.clone(),
+            disk: disk.clone(),
+            volume: volume.clone(),
+            epoch: *epoch,
+            ..Default::default()
+        })),
     };
     let phase = match d.phase {
         img::DiskPhase::Pending => pb::DiskPhase::DISK_PHASE_PENDING,
