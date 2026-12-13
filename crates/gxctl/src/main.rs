@@ -619,6 +619,18 @@ fn help_text() -> String {
         "migrate <name|id> --cancel".cyan()
     );
     line!(
+        "  {} - A running VM's checkpoints: take one (waits until it is ready), list, show or delete them",
+        "checkpoint take <name|id> [--no-wait] | list <name|id> | show <checkpoint> | rm <checkpoint>".cyan()
+    );
+    line!(
+        "  {} - New VMs restored from a ready checkpoint, next to it, their NICs held down",
+        "fork <checkpoint> [--count N]".cyan()
+    );
+    line!(
+        "  {} - Bring up a NIC held down (a fork's), without a restart",
+        "nic-up <name|id> <index>".cyan()
+    );
+    line!(
         "  {} - Shut a VM down via its power button (default wait 60 s), then stop it",
         "stop <name|id> --graceful [secs]".cyan()
     );
@@ -1200,6 +1212,9 @@ const COMMANDS: &[&str] = &[
     "start",
     "place",
     "migrate",
+    "checkpoint",
+    "fork",
+    "nic-up",
     "stop",
     "pause",
     "kernel",
@@ -1670,6 +1685,9 @@ async fn handle_words(words: &[String], client: &CliClient) -> bool {
         "stop" => vm::stop(client, &parts[1..]).await,
         "place" => vm::place(client, &parts[1..]).await,
         "migrate" => vm::migrate(client, &parts[1..]).await,
+        "checkpoint" | "checkpoints" => vm::checkpoint(client, &parts[1..]).await,
+        "fork" => vm::fork(client, &parts[1..]).await,
+        "nic-up" => vm::nic_up(client, &parts[1..]).await,
         "pause" => vm::pause(client, &parts[1..]).await,
         "kernel" => vm::kernel(client, &parts[1..]).await,
         "service-account" => vm::service_account(client, &parts[1..]).await,

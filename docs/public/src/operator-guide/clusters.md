@@ -495,7 +495,9 @@ standalone host that owns them. `--with-access` also carries the
 projects' users, teams and role bindings (never sessions or tokens).
 The node is frozen while the handover runs. Its disks on node-local
 datastores other than `local` can't leave with the node: the detach is
-refused (`409`) until they are moved to `local`. The Cluster page
+refused (`409`) until they are moved to `local`. A node holding
+[checkpoints](../user-guide/checkpoints.md) can't detach either
+(`409`, naming them) until they are deleted. The Cluster page
 shows it under **Detaches**, with the networks it maps or drops by the names
 they had when it started, even if they are gone since.
 

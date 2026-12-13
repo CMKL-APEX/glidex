@@ -675,6 +675,9 @@ an image is deleted with it, unless you keep it (`--keep-disk`,
 names the disks that go and those that stay). Other disks are only
 detached.
 
+A VM with [checkpoints](checkpoints.md) can't be deleted until they
+are; a fork's own disks go with it.
+
 A VM whose root disk is still being made (say, by a create that keeps
 failing) can be deleted too: its disk starts no new attempt, and the
 VM goes once the running one ends, taking its own root disk with it.
