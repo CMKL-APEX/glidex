@@ -1113,14 +1113,14 @@ async fn wait_for<F: std::future::Future<Output = bool>>(what: &str, mut f: impl
 /// during a migration, so a write from a replica that hasn't caught up with
 /// one is refused as a conflict, and made again on a later round.
 async fn target_writes(
-    agent: &Cp,
+    target: &VmManager,
     id: &str,
     what: &str,
     f: impl Fn(&mut glidex_control_plane::models::Migration),
 ) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
-        match agent.manager.write_migration(id, &f).await {
+        match target.write_migration(id, &f).await {
             Ok(_) => return,
             Err(e)
                 if format!("{e:?}").contains("conflict: the VM changed")
@@ -3776,11 +3776,10 @@ async fn a_migrations_record_is_written_by_its_nodes_and_committed_by_the_leader
             .is_some()
     })
     .await;
-    agent
-        .manager
-        .write_migration(&id, |m| m.phase = MigrationPhase::Copying)
-        .await
-        .expect("the target's ready");
+    target_writes(&agent.manager, &id, "the target's ready", |m| {
+        m.phase = MigrationPhase::Copying
+    })
+    .await;
     // Not the source's step, nor the leader's.
     let err = agent
         .manager
@@ -3827,11 +3826,10 @@ async fn a_migrations_record_is_written_by_its_nodes_and_committed_by_the_leader
         phase(agent.manager.clone(), id.clone()).await == Some(MigrationPhase::Switching)
     })
     .await;
-    agent
-        .manager
-        .write_migration(&id, |m| m.received = Some(inst.clone()))
-        .await
-        .expect("the target's received");
+    target_writes(&agent.manager, &id, "the target's received", |m| {
+        m.received = Some(inst.clone())
+    })
+    .await;
     wait_for("the source to see received", || async {
         server
             .manager
@@ -3884,11 +3882,10 @@ async fn a_migrations_record_is_written_by_its_nodes_and_committed_by_the_leader
         phase(agent.manager.clone(), other.clone()).await == Some(MigrationPhase::Cancelling)
     })
     .await;
-    agent
-        .manager
-        .write_migration(&other, |m| m.target_released = true)
-        .await
-        .expect("the target's release");
+    target_writes(&agent.manager, &other, "the target's release", |m| {
+        m.target_released = true
+    })
+    .await;
     wait_for("the source to see the target's release", || async {
         server
             .manager
@@ -4042,10 +4039,10 @@ async fn a_migrations_operation_follows_its_record() {
                     .is_some()
             })
             .await;
-            agent
-                .write_migration(&id, |m| m.phase = MigrationPhase::Copying)
-                .await
-                .expect("the target's ready");
+            target_writes(&agent, &id, "the target's ready", |m| {
+                m.phase = MigrationPhase::Copying
+            })
+            .await;
             server
                 .write_migration(&id, |m| {
                     m.sent = true;
@@ -4071,10 +4068,10 @@ async fn a_migrations_operation_follows_its_record() {
                     .is_some_and(|m| m.phase == MigrationPhase::Switching)
             })
             .await;
-            agent
-                .write_migration(&id, |m| m.received = Some(inst.clone()))
-                .await
-                .expect("the target's received");
+            target_writes(&agent, &id, "the target's received", |m| {
+                m.received = Some(inst.clone())
+            })
+            .await;
             server
                 .write_migration(&id, |m| m.source_released = true)
                 .await
@@ -4226,11 +4223,10 @@ async fn a_migrations_operation_follows_its_record() {
         m.cancel_asked && m.reason.starts_with("cancelled by"),
         "{m:?}"
     );
-    agent
-        .manager
-        .write_migration(cancelled, |m| m.target_released = true)
-        .await
-        .expect("the target's release");
+    target_writes(&agent.manager, cancelled, "the target's release", |m| {
+        m.target_released = true
+    })
+    .await;
     server
         .manager
         .write_migration(cancelled, |m| m.phase = MigrationPhase::Failed)
@@ -4434,10 +4430,10 @@ async fn a_migrations_old_cancel_routes_and_its_refusals_name_its_operation() {
                 phase(agent.clone(), id.clone()).await == Some(MigrationPhase::Cancelling)
             })
             .await;
-            agent
-                .write_migration(&id, |m| m.target_released = true)
-                .await
-                .expect("the target's release");
+            target_writes(&agent, &id, "the target's release", |m| {
+                m.target_released = true
+            })
+            .await;
             wait_for("the source to see the release", || async {
                 server
                     .get_vm(&id)
@@ -4651,11 +4647,10 @@ async fn a_migrations_old_cancel_routes_and_its_refusals_name_its_operation() {
         phase(agent.manager.clone(), late.clone()).await == Some(MigrationPhase::Preparing)
     })
     .await;
-    agent
-        .manager
-        .write_migration(late, |m| m.phase = MigrationPhase::Copying)
-        .await
-        .expect("the target's ready");
+    target_writes(&agent.manager, late, "the target's ready", |m| {
+        m.phase = MigrationPhase::Copying
+    })
+    .await;
     server
         .manager
         .write_migration(late, |m| {
@@ -4692,11 +4687,10 @@ async fn a_migrations_old_cancel_routes_and_its_refusals_name_its_operation() {
         phase(agent.manager.clone(), late.clone()).await == Some(MigrationPhase::Switching)
     })
     .await;
-    agent
-        .manager
-        .write_migration(late, |m| m.received = Some(received.clone()))
-        .await
-        .expect("the target's received");
+    target_writes(&agent.manager, late, "the target's received", |m| {
+        m.received = Some(received.clone())
+    })
+    .await;
     server
         .manager
         .write_migration(late, |m| m.source_released = true)
@@ -5232,11 +5226,10 @@ async fn a_migrations_source_sends_the_guest_or_keeps_it() {
                 .is_some()
         })
         .await;
-        target
-            .manager
-            .write_migration(id, |m| m.phase = MigrationPhase::Copying)
-            .await
-            .unwrap();
+        target_writes(&target.manager, id, "the target's ready", |m| {
+            m.phase = MigrationPhase::Copying
+        })
+        .await;
     }
 
     // The guest arrives, and the target says so.
@@ -5271,11 +5264,10 @@ async fn a_migrations_source_sends_the_guest_or_keeps_it() {
             .is_some_and(|m| m.sent)
     })
     .await;
-    target
-        .manager
-        .write_migration(&id, |m| m.received = Some(inst))
-        .await
-        .unwrap();
+    target_writes(&target.manager, &id, "the target's received", |m| {
+        m.received = Some(inst.clone())
+    })
+    .await;
     wait_for("the source's release and the commit", || async {
         let vm = server.manager.get_vm(&id).await.unwrap();
         vm.status.migration.is_none()
@@ -5310,11 +5302,10 @@ async fn a_migrations_source_sends_the_guest_or_keeps_it() {
             .is_some_and(|m| m.phase == MigrationPhase::Cancelling)
     })
     .await;
-    target
-        .manager
-        .write_migration(&other, |m| m.target_released = true)
-        .await
-        .unwrap();
+    target_writes(&target.manager, &other, "the target's release", |m| {
+        m.target_released = true
+    })
+    .await;
     wait_for("the source to fail it", || async {
         record(other.clone())
             .await
@@ -11795,7 +11786,7 @@ async fn a_node_is_evacuated_by_one_migration_per_vm() {
         .write_migration(&moved, |m| m.bytes = 1)
         .await
         .unwrap();
-    target_writes(&agent, &moved, "the target's ready", |m| {
+    target_writes(&agent.manager, &moved, "the target's ready", |m| {
         m.phase = MigrationPhase::Copying
     })
     .await;
@@ -11817,7 +11808,7 @@ async fn a_node_is_evacuated_by_one_migration_per_vm() {
             .is_some_and(|m| m.phase == MigrationPhase::Switching)
     })
     .await;
-    target_writes(&agent, &moved, "the target's received", |m| {
+    target_writes(&agent.manager, &moved, "the target's received", |m| {
         m.received = Some(received.clone())
     })
     .await;
@@ -11956,7 +11947,7 @@ async fn a_node_is_evacuated_by_one_migration_per_vm() {
             .is_some_and(|m| m.phase == MigrationPhase::Cancelling)
     })
     .await;
-    target_writes(&agent, &cancelled, "the target's release", |m| {
+    target_writes(&agent.manager, &cancelled, "the target's release", |m| {
         m.target_released = true
     })
     .await;
