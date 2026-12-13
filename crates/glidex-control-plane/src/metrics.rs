@@ -760,10 +760,47 @@ mod tests {
             ovn(enabled, probe, &mut o);
             let body = o.finish();
             assert!(
-                body.contains(&format!("glidex_ovn_enabled {}", u8::from(enabled))),
+                body.lines()
+                    .any(|l| l == format!("glidex_ovn_enabled {}", u8::from(enabled))),
                 "{body}"
             );
             assert!(!body.contains("glidex_ovn_probe_age_seconds"), "{body}");
         }
+    }
+
+    /// D10: a scrape within `CACHE_FOR` of the last gets its body again,
+    /// though the state changed; one after it renders the change. The
+    /// window's end is reached by moving the kept body's time back.
+    #[tokio::test]
+    async fn a_body_is_served_again_for_cache_for_and_then_rendered_anew() {
+        use crate::node::{Node, NodeRole, NodeSpec, NodeStore};
+        let dir = tempfile::tempdir().unwrap();
+        let m = VmManager::with_db_path(dir.path().join("t.db")).unwrap();
+        let first = body(&m).await;
+        assert!(!first.contains("node=\"node-a\""), "{first}");
+        let node = Node::new(
+            "node-a-id",
+            NodeSpec {
+                name: "node-a".into(),
+                role: NodeRole::Agent,
+                unschedulable: false,
+                labels: Default::default(),
+                br_int_datapath: Default::default(),
+                bridge_mappings: Default::default(),
+                drop_spare_files_before: None,
+                cordoned_devices: Default::default(),
+            },
+        );
+        NodeStore::new(m.database()).put(&node).unwrap();
+        assert!(render(&m).await.contains("node=\"node-a\""));
+        let again = body(&m).await;
+        assert!(Arc::ptr_eq(&first, &again), "{again}");
+        let kept = Instant::now()
+            .checked_sub(CACHE_FOR + Duration::from_secs(1))
+            .unwrap();
+        m.metrics_body.lock().unwrap().as_mut().unwrap().0 = kept;
+        let after = body(&m).await;
+        assert!(after.contains("node=\"node-a\""), "{after}");
+        assert!(Arc::ptr_eq(&after, &body(&m).await));
     }
 }
