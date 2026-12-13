@@ -337,3 +337,31 @@ test("there is no Slow operations card while none needs a look", async ({ page }
   await expect(page.getByText("Leader, term 3")).toBeVisible();
   await expect(page.getByText("Slow operations")).toHaveCount(0);
 });
+
+test("the Images' home card offers shared datastores and sets one", async ({ page }) => {
+  // spec/36-image-service.md I6.
+  await mockCluster(page);
+  let saved: unknown = null;
+  await rpcRoute(page, `${CLUSTER_SVC}/GetImageSettings`, () => ok({ settings: {} }));
+  await rpcRoute(page, "glidex.storage.v1.DatastoreService/ListDatastores", () =>
+    ok({
+      datastores: [
+        { id: "ds-nfs", name: "nfs", driver: "DATASTORE_DRIVER_SHARED_DIR" },
+        { id: "ds-local", name: "local", driver: "DATASTORE_DRIVER_DIR" },
+      ],
+    }),
+  );
+  await rpcRoute(page, `${CLUSTER_SVC}/PutImageSettings`, (req) => {
+    saved = req;
+    return ok({ settings: { home: "ds-nfs", home_name: "nfs", updated_by: "api:admin", updated_at: JOINED } });
+  });
+  await page.goto("/cluster");
+  const card = page.getByTestId("image-home");
+  await expect(card).toContainText("None: a node fills its copy");
+  const select = page.getByLabel("Home datastore");
+  await expect(select.locator("option")).toHaveText(["None", "nfs (shared-dir)"]);
+  await select.selectOption("ds-nfs");
+  await page.getByRole("button", { name: "Set home" }).click();
+  await expect(card).toContainText("Every ready image keeps a copy in nfs");
+  expect(saved).toEqual({ home: "ds-nfs" });
+});

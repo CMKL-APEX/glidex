@@ -2819,6 +2819,82 @@ async fn a_disk_on_a_datastore_goes_where_the_datastore_is() {
     .await;
 }
 
+/// The images' home (spec/36-image-service.md I6): a shared-dir datastore
+/// named by name, refused for a node-local one or one that doesn't exist;
+/// the home datastore can't be deleted until the home is cleared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn the_images_home_is_a_shared_datastore() {
+    let _one = serial().await;
+    let root = datastore_root();
+    let server = lone_server().await;
+    let made = |name: &str, shared: bool| {
+        let dir = root.join(format!("{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut body = json!({ "name": name, "path": dir });
+        if shared {
+            body["driver"] = json!("DATASTORE_DRIVER_SHARED_DIR");
+        }
+        body
+    };
+    for body in [made("home-nfs", true), made("home-plain", false)] {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let (s, v) = call(&server, "POST", "/datastores", Some(body.clone()), &[]).await;
+            if s == StatusCode::CONFLICT && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+            assert_eq!(s, StatusCode::CREATED, "{v}");
+            break;
+        }
+    }
+    let uri = "/cluster/settings/images";
+    let (s, v) = call(&server, "GET", uri, None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["settings"]["home"].as_str().unwrap_or_default(),
+        "",
+        "{v}"
+    );
+
+    let put = |home: &str| Some(json!({ "home": home }));
+    let (s, v) = call(&server, "PUT", uri, put("home-plain"), &[]).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("shared-dir or hyperstor"),
+        "{v}"
+    );
+    let (s, v) = call(&server, "PUT", uri, put("nowhere"), &[]).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    let (s, v) = call(&server, "PUT", uri, put("home-nfs"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id = v["settings"]["home"].as_str().unwrap().to_string();
+    assert_ne!(id, "home-nfs", "kept by id: {v}");
+    assert_eq!(v["settings"]["home_name"], "home-nfs", "{v}");
+    assert!(is_time(&v["settings"]["updated_at"]), "{v}");
+    let (_, v) = call(&server, "GET", uri, None, &[]).await;
+    assert_eq!(v["settings"]["home"], id.as_str(), "{v}");
+
+    let (s, v) = call(&server, "DELETE", "/datastores/home-nfs", None, &[]).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(
+        v["message"].as_str().unwrap().contains("images' home"),
+        "{v}"
+    );
+    let (s, v) = call(&server, "PUT", uri, put(""), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["settings"]["home"].as_str().unwrap_or_default(),
+        "",
+        "{v}"
+    );
+    let (s, v) = call(&server, "DELETE", "/datastores/home-nfs", None, &[]).await;
+    assert!(s.is_success(), "{s} {v}");
+}
+
 /// A shared datastore (spec/24-storage.md S3): claimed by one node and found
 /// by the other through its marker; a disk on it is bound to no node, made
 /// by its worker, and its worker follows the VM that uses it (S6).

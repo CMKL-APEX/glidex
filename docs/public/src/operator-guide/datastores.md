@@ -291,6 +291,8 @@ Refused, with `409 conflict` and the reason:
   to it;
 - deleting a datastore while disks are on it: move or delete them
   first. On the **Datastores** page, **Delete** is disabled meanwhile;
+- deleting the images' home: set another home, or none, first
+  ([The images' home](#the-images-home));
 - deleting an LVM-thin datastore while a node keeps an image's volume
   in it (`gxctl datastore show` lists them as *image volumes*): delete
   those images first, or remove their `gx-i-…` volumes with `lvremove`.
@@ -847,6 +849,26 @@ the image.
 The **Images** page lists these copies apart from the node copies (*in
 1 shared datastore*). They have no **Remove** button: they go when the
 image is deleted, which isn't possible while a linked disk uses it.
+
+### The images' home
+
+A cluster can name one shared datastore, `shared-dir` or `hyperstor`,
+as the images' **home**: where every ready image keeps a copy that the
+nodes fill their own copies from. Set it on the **Cluster** page's
+*Images' home* card, or:
+
+```bash
+gxctl cluster images --home nfs1     # by name or id
+gxctl cluster images                 # show it
+gxctl cluster images --no-home       # clear it
+```
+
+The call is `PUT /cluster/settings/images` and needs `image-admin` (or
+`system-admin`). It's refused, with `400`, on a host without a cluster
+and for a node-local or LVM-thin datastore. The home datastore can't be
+deleted until another home, or none, is set.
+
+Setting the home records it; glidex doesn't copy images there yet.
 
 ## Who may use a datastore
 

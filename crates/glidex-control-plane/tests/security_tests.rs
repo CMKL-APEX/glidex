@@ -3976,3 +3976,36 @@ async fn bringing_a_nic_up_takes_update_vm() {
         "{e}"
     );
 }
+
+/// The images' home (spec/36-image-service.md I6) is set with
+/// `configureImages` (an image admin's), and only in a cluster.
+#[tokio::test]
+async fn the_images_home_is_an_image_admins_setting_for_a_cluster() {
+    let h = harness();
+    let pa = h.project("pa");
+    let (alice, dave) = (h.user("alice"), h.user("dave"));
+    h.link(
+        "role.editor",
+        Ent::User(alice.clone()),
+        Ent::Project(pa.clone()),
+    );
+    h.link("role.image-admin", Ent::User(dave.clone()), Ent::Cluster);
+    let (a, d) = (As::Bearer(h.token(&alice)), As::Bearer(h.token(&dave)));
+    let uri = "/cluster/settings/images";
+    let home = |h: &str| Some(json!({ "home": h }));
+
+    let (s, _, _) = h.call("PUT", uri, home("local"), &a).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = h.call("GET", uri, None, &a).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // An image admin, on a host without a cluster: no home to set.
+    let (s, v, _) = h.call("PUT", uri, home("local"), &d).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"].as_str().unwrap().contains("for a cluster"),
+        "{v}"
+    );
+    let (s, v, _) = h.call("PUT", uri, home(""), &d).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["settings"]["updated_by"].as_str().is_some(), "{v}");
+}

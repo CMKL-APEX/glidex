@@ -170,6 +170,22 @@ impl ClusterService for Svc {
         op_async!(self, ctx, req, svc::put_pci_settings)
     }
 
+    async fn get_image_settings(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, GetImageSettingsRequest>,
+    ) -> ServiceResult<GetImageSettingsResponse> {
+        op!(self, ctx, req, svc::get_image_settings)
+    }
+
+    async fn put_image_settings(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, PutImageSettingsRequest>,
+    ) -> ServiceResult<PutImageSettingsResponse> {
+        op_async!(self, ctx, req, svc::put_image_settings)
+    }
+
     async fn get_edge_defaults(
         &self,
         ctx: RequestContext,

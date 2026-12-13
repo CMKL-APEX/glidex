@@ -524,6 +524,8 @@ same ids and names.
 |  | `PutOvnSettings` | `PUT /cluster/settings/ovn` |
 |  | `GetPciSettings` | `GET /cluster/settings/pci` |
 |  | `PutPciSettings` | `PUT /cluster/settings/pci` |
+|  | `GetImageSettings` | `GET /cluster/settings/images` |
+|  | `PutImageSettings` | `PUT /cluster/settings/images` |
 |  | `GetEdgeDefaults` | `GET /cluster/settings/ovn/edge-defaults` |
 |  | `GetOvnOverview` | `GET /cluster/ovn` |
 |  | `GetOvnTunnels` | `GET /cluster/ovn/tunnels` |

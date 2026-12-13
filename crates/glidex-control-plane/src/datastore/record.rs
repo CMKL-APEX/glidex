@@ -456,6 +456,17 @@ pub fn delete(
     image_name: &dyn Fn(&str) -> String,
 ) -> Result<(), DatastoreError> {
     db.write(Origin::Api, |tx| -> Result<(), DatastoreError> {
+        // The images' home (spec/36-image-service.md I6) is unset first.
+        let meta = tx.open_table(TableId::Meta.definition())?;
+        let home = meta
+            .get(crate::image_settings::KEY)?
+            .and_then(|v| crate::image_settings::home_of(v.value()));
+        if home.as_deref() == Some(id) {
+            return Err(DatastoreError::Conflict(
+                "it is the images' home: set another home, or none, first".into(),
+            ));
+        }
+        drop(meta);
         let mut on = Vec::new();
         for r in tx.open_table(TableId::Disks.definition())?.iter()? {
             let (_, v) = r?;

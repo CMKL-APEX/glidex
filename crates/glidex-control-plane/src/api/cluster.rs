@@ -211,6 +211,26 @@ pub async fn put_pci_settings(
     Ok(Proto(StatusCode::OK, svc::put_pci_settings(&c, req).await?))
 }
 
+// ---- the images' home (spec/36-image-service.md I6)
+
+pub async fn get_image_settings(c: Caller) -> Result<impl IntoResponse, ApiErr> {
+    Ok(Proto(
+        StatusCode::OK,
+        svc::get_image_settings(&c, Default::default())?,
+    ))
+}
+
+pub async fn put_image_settings(
+    c: Caller,
+    b: Option<Json<Value>>,
+) -> Result<impl IntoResponse, ApiErr> {
+    let req = body(b, &[])?;
+    Ok(Proto(
+        StatusCode::OK,
+        svc::put_image_settings(&c, req).await?,
+    ))
+}
+
 pub async fn edge_defaults(c: Caller) -> Result<impl IntoResponse, ApiErr> {
     Ok(Proto(
         StatusCode::OK,

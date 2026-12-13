@@ -959,6 +959,100 @@ pub async fn put_pci_settings(
     proto_of(pci_view(c), PCI_VIEW)
 }
 
+// ---- the images' home (spec/36-image-service.md I6) -----------------------
+
+const IMAGE_VIEW: &[(&str, Rule)] = &[("settings.updated_at", Rule::Secs)];
+
+fn image_settings_view(m: &crate::state::VmManager) -> Value {
+    let s = crate::image_settings::read(&m.database());
+    let home = s.home.clone().unwrap_or_default();
+    let home_name = s
+        .home
+        .as_deref()
+        .and_then(|id| {
+            crate::datastore::record::find(&m.database(), id)
+                .ok()
+                .flatten()
+        })
+        .map(|d| d.name)
+        .unwrap_or_default();
+    let mut v = json!({ "home": home, "home_name": home_name, "updated_by": s.updated_by });
+    if s.updated_at != 0 {
+        v["updated_at"] = json!(s.updated_at);
+    }
+    json!({ "settings": v })
+}
+
+/// `GET /cluster/settings/images` (`readCluster`): the images' home.
+pub fn get_image_settings(
+    call: &Call,
+    _req: pb::GetImageSettingsRequest,
+) -> ServiceResult<pb::GetImageSettingsResponse> {
+    call.require(Ent::Cluster, EntitySet::new())?;
+    proto_of(image_settings_view(call.manager()), IMAGE_VIEW)
+}
+
+/// `PUT /cluster/settings/images` (`configureImages`): set the images'
+/// home, a shared-dir or hyperstor datastore by id or name, or clear it.
+/// A home is for a cluster.
+pub async fn put_image_settings(
+    call: &Call,
+    b: pb::PutImageSettingsRequest,
+) -> ServiceResult<pb::PutImageSettingsResponse> {
+    call.require(Ent::Cluster, EntitySet::new())?;
+    call.set_target("cluster:images".to_string());
+    call.audit_always();
+    let m = call.manager();
+    let key = b.home.trim();
+    let home = if key.is_empty() {
+        None
+    } else {
+        if m.cluster().is_none() {
+            return Err(invalid(
+                "the images' home is for a cluster: every node fills its copies from it",
+            ));
+        }
+        let ds = crate::datastore::record::find(&m.database(), key)
+            .map_err(|e| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "persistence_error",
+                    e.to_string(),
+                )
+            })?
+            .ok_or_else(|| {
+                err(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    format!("no datastore {key}"),
+                )
+            })?;
+        Some(ds.id)
+    };
+    let s = crate::image_settings::ImageClusterSettings {
+        home,
+        updated_by: call.actor(),
+        updated_at: crate::tenancy::now(),
+    };
+    crate::image_settings::write(&m.database(), &s).map_err(|e| {
+        use crate::datastore::record::DatastoreError as E;
+        match e {
+            E::NotFound(k) => err(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("no datastore {k}"),
+            ),
+            E::Invalid(m) => invalid(m),
+            e => err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "persistence_error",
+                e.to_string(),
+            ),
+        }
+    })?;
+    proto_of(image_settings_view(m), IMAGE_VIEW)
+}
+
 /// `GET /cluster/settings/ovn/edge-defaults` (spec/16-clustering-ui.md §8a): a
 /// shared edge that should work for this cluster, from what the nodes
 /// report, and notes on what couldn't be worked out. Nothing is written.

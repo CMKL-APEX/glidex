@@ -704,6 +704,10 @@ fn help_text() -> String {
         "cluster ovn edge [--gateway-nodes N1,N2] [--physnet P] [--external-cidr C] [--gateway IP] [--external-ip IP] [--external-pool C | --no-external-pool] | --clear".cyan()
     );
     line!(
+        "  {} - The images' home datastore (shared-dir or hyperstor): show, set or clear it",
+        "cluster images [--home <datastore> | --no-home]".cyan()
+    );
+    line!(
         "  {} - Long operations: list, show, follow until they end, cancel",
         "op list [--kind K] [--target T] [--state S] [--project P] | op get <id> | op watch <id> | op cancel <id>".cyan()
     );

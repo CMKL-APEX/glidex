@@ -379,6 +379,7 @@ pub async fn cluster(client: &ApiClient, args: &[&str]) {
             );
         }
         Some("ovn") => cluster_ovn(client, &args[1..]).await,
+        Some("images") => cluster_images(client, &args[1..]).await,
         Some("status") | None => {
             let v = answer!(
                 svc!(rpc(client)).get_cluster_status(GetClusterStatusRequest {
@@ -923,6 +924,64 @@ async fn cluster_ovn(client: &ApiClient, args: &[&str]) {
             }
         }
         Some(_) => usage(CLUSTER_OVN_USAGE),
+    }
+}
+
+const CLUSTER_IMAGES_USAGE: &str = "Usage: cluster images [--home <datastore> | --no-home]";
+
+/// What `cluster images` prints.
+fn image_settings_lines(s: &ImageSettings) -> Vec<String> {
+    let home = if s.home.is_empty() {
+        "none: copies are filled from other nodes".to_string()
+    } else if s.home_name.is_empty() || s.home_name == s.home {
+        s.home.clone()
+    } else {
+        format!("{} ({})", s.home_name, s.home)
+    };
+    let mut out = vec![format!("Images' home: {home}")];
+    if let Some(t) = s.updated_at.as_option() {
+        out.push(format!(
+            "  set by {} at {}",
+            s.updated_by,
+            format_unix_time(t.seconds.max(0) as u64)
+        ));
+    }
+    out
+}
+
+/// The request `cluster images` makes, if it changes anything.
+fn image_settings_request(args: &[&str]) -> Result<Option<PutImageSettingsRequest>, String> {
+    match (flag_value(args, "--home"), has_flag(args, "--no-home")) {
+        (Some(_), true) => Err(CLUSTER_IMAGES_USAGE.into()),
+        (Some(h), false) if !h.trim().is_empty() => Ok(Some(PutImageSettingsRequest {
+            home: h.trim().to_string(),
+            ..Default::default()
+        })),
+        (Some(_), false) => Err(CLUSTER_IMAGES_USAGE.into()),
+        (None, true) => Ok(Some(PutImageSettingsRequest::default())),
+        (None, false) if args.is_empty() || args == ["show"] => Ok(None),
+        (None, false) => Err(CLUSTER_IMAGES_USAGE.into()),
+    }
+}
+
+/// `cluster images`: show or set the images' home
+/// (spec/36-image-service.md I6).
+async fn cluster_images(client: &ApiClient, args: &[&str]) {
+    let s = svc!(rpc(client));
+    let req = match image_settings_request(args) {
+        Ok(r) => r,
+        Err(e) => return usage(&e),
+    };
+    let now = match req {
+        None => answer!(s.get_image_settings(GetImageSettingsRequest::default())).settings,
+        Some(req) => {
+            let r = answer!(s.put_image_settings(req));
+            println!("{}", "Saved.".green());
+            r.settings
+        }
+    };
+    for l in image_settings_lines(now.as_option().unwrap_or(&ImageSettings::default())) {
+        println!("{l}");
     }
 }
 
@@ -1908,6 +1967,34 @@ mod tests {
 
     use super::*;
     use glidex_api::proto::glidex::common::v1::ConditionStatus;
+
+    #[test]
+    fn cluster_images_reads_its_flags() {
+        assert_eq!(image_settings_request(&[]), Ok(None));
+        assert_eq!(image_settings_request(&["show"]), Ok(None));
+        assert_eq!(
+            image_settings_request(&["--home", "shared"])
+                .unwrap()
+                .unwrap()
+                .home,
+            "shared"
+        );
+        assert_eq!(
+            image_settings_request(&["--no-home"])
+                .unwrap()
+                .unwrap()
+                .home,
+            ""
+        );
+        for bad in [
+            &["--home", "a", "--no-home"][..],
+            &["--home", ""],
+            &["--home"],
+            &["sideways"],
+        ] {
+            assert!(image_settings_request(bad).is_err(), "{bad:?}");
+        }
+    }
 
     /// A line without its ANSI colours.
     fn plain(s: &str) -> String {
