@@ -144,15 +144,9 @@ fn firmware_vm(name: &str) -> Value {
 }
 
 fn run_ok(cmd: &mut Command) -> String {
-    let out = cmd
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run {:?}: {}", cmd.get_program(), e));
-    assert!(
-        out.status.success(),
-        "{:?} failed: {}",
-        cmd.get_program(),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // Through run_command: a half-ended qemu-img would hang `output()` (#835).
+    let out = glidex_control_plane::images::qemu_img::run_command(cmd)
+        .unwrap_or_else(|e| panic!("{cmd:?}: {e}"));
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 

@@ -199,14 +199,12 @@ async fn systemd_runner_launches_adopts_and_stops() {
     };
 
     let rootfs = tmp.path().join("root.raw");
-    assert!(
+    glidex_control_plane::images::qemu_img::run_command(
         Command::new("qemu-img")
             .args(["convert", "-O", "raw", &image])
-            .arg(&rootfs)
-            .status()
-            .unwrap()
-            .success()
-    );
+            .arg(&rootfs),
+    )
+    .unwrap();
     let db = tmp.path().join("cp.db");
 
     // Launch through StartUnit; the unit is the instance.

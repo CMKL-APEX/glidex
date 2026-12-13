@@ -3287,15 +3287,13 @@ async fn a_worker_puts_the_image_in_a_shared_datastore_for_a_linked_disk() {
     let id = "img-c";
     let base = server.manager.images().image_path(id);
     std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    assert!(
+    glidex_control_plane::images::qemu_img::run_command(
         std::process::Command::new("qemu-img")
             .args(["create", "-q", "-f", "qcow2"])
             .arg(&base)
-            .arg("64M")
-            .status()
-            .unwrap()
-            .success()
-    );
+            .arg("64M"),
+    )
+    .unwrap();
     let sha = glidex_control_plane::images::download::sha256_path(&base).unwrap();
     let size = std::fs::metadata(&base).unwrap().len();
     let img = json!({
@@ -3365,11 +3363,12 @@ async fn a_worker_puts_the_image_in_a_shared_datastore_for_a_linked_disk() {
             .any(|c| c["datastore_name"] == "nfs-img" && c["state"] == "ready"),
         "{i}"
     );
-    let info = std::process::Command::new("qemu-img")
-        .args(["info", "--output=json"])
-        .arg(&file)
-        .output()
-        .unwrap();
+    let info = glidex_control_plane::images::qemu_img::run_command(
+        std::process::Command::new("qemu-img")
+            .args(["info", "--output=json"])
+            .arg(&file),
+    )
+    .unwrap();
     let info: Value = serde_json::from_slice(&info.stdout).unwrap();
     assert_eq!(
         info["backing-filename"],

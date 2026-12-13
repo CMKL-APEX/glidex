@@ -7,10 +7,8 @@ use std::path::Path;
 use std::process::Command;
 
 fn qemu_img(args: &[&str]) -> bool {
-    Command::new("qemu-img")
-        .args(args)
-        .output()
-        .is_ok_and(|o| o.status.success())
+    // Through run_command: a half-ended qemu-img would hang `output()` (#835).
+    glidex_control_plane::images::qemu_img::run_command(Command::new("qemu-img").args(args)).is_ok()
 }
 
 fn run_check(make: impl FnOnce(&Path) -> bool) -> Option<CheckResult> {

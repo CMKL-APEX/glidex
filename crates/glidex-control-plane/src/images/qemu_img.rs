@@ -619,6 +619,47 @@ mod tests {
 
     const PYTHON: &str = "/usr/bin/python3";
 
+    /// This crate's own `qemu-img` and `qemu-io` command lines, in its
+    /// tests too, run through [`run_command`] (or a test's `run_ok`, which
+    /// does): waiting on a half-ended tool directly hangs for ever (#835).
+    #[test]
+    fn every_qemu_img_call_in_this_crate_is_through_run_command() {
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    rust_files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        rust_files(&root.join("src"), &mut files);
+        rust_files(&root.join("tests"), &mut files);
+        let mut direct = Vec::new();
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap();
+            for tool in ["img", "io"] {
+                let call = format!("Command::new(\"qemu-{tool}\")");
+                for (at, _) in text.match_indices(&call) {
+                    // The statement the call is in, up to the call.
+                    let start = text[..at].rfind([';', '{']).map_or(0, |i| i + 1);
+                    let before = &text[start..at];
+                    if !before.contains("run_command(") && !before.contains("run_ok(") {
+                        let line = text[..at].lines().count();
+                        direct.push(format!(
+                            "{}:{line}",
+                            f.strip_prefix(root).unwrap().display()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(direct.is_empty(), "qemu-img run directly at {direct:?}");
+    }
+
     /// A tool that, for its first `n` runs, half-ends as `qemu-img` did in
     /// #782: its main thread exits on its own while another thread, with
     /// the output pipes open, sleeps on. Later runs end normally. Each run
