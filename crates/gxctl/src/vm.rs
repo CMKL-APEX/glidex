@@ -359,6 +359,22 @@ pub async fn get(client: &ApiClient, args: &[&str]) {
         println!("  Migration:  {line}");
     }
     println!("  Hypervisor: {}", storage::hypervisor_name(&vm.hypervisor));
+    if let Some(f) = vm.fork_of.as_option() {
+        let vms = client.list_vms().await.unwrap_or_default();
+        let name = |id: &str| {
+            vms.iter()
+                .find(|v| v.id == id)
+                .map(|v| v.name.clone())
+                .unwrap_or_else(|| id.to_string())
+        };
+        println!("  {}", fork_of_line(f, name));
+    }
+    if vm.restore_pending {
+        println!(
+            "  Restore:    {}",
+            "pending: its first start restores its checkpoint".yellow()
+        );
+    }
     if let Some(c) = vm.conditions.iter().find(|c| {
         c.kind == "PylonManaged"
             && c.status.as_known() == Some(ConditionStatus::CONDITION_STATUS_FALSE)
@@ -436,7 +452,7 @@ pub async fn get(client: &ApiClient, args: &[&str]) {
     }
     for (i, nic) in vm.nics.iter().enumerate() {
         println!(
-            "  NIC {}:      {} {} {}{}{}{}",
+            "  NIC {}:      {} {} {}{}{}{}{}",
             i,
             nic.network_name.as_deref().unwrap_or(&nic.network).cyan(),
             nic.mac,
@@ -457,6 +473,11 @@ pub async fn get(client: &ApiClient, args: &[&str]) {
                 String::new()
             } else {
                 format!(" allows {}", nic.allowed_addresses.join(", "))
+            },
+            if nic.down {
+                format!(" {}", "down (nic-up brings it up)".yellow())
+            } else {
+                String::new()
             }
         );
     }
@@ -689,6 +710,238 @@ fn migration_line(m: &VmMigration) -> String {
 /// What a cancel left: cancelling, or finishing because the guest had
 /// already moved; and the operation it went through, if any
 /// (spec/34-operations.md D21), for `gxctl op watch`.
+/// `Fork of:` in `get`: a fork's lineage (spec/33-agent-sandboxes.md
+/// D23), its VMs by name where `name` knows them.
+fn fork_of_line(f: &ForkOf, name: impl Fn(&str) -> String) -> String {
+    let vm = name(&f.vm);
+    if f.root == f.vm {
+        format!("Fork of:    {vm}, checkpoint {}", f.checkpoint)
+    } else {
+        format!(
+            "Fork of:    {vm}, checkpoint {} (family of {})",
+            f.checkpoint,
+            name(&f.root)
+        )
+    }
+}
+
+/// One line for a checkpoint: its id, phase, VM, node, and how long the VM
+/// paused for it, or why it failed.
+fn checkpoint_line(c: &Checkpoint) -> String {
+    let word = enum_word(&c.phase, "CHECKPOINT_PHASE_");
+    let phase = match c.phase.as_known() {
+        _ if c.deleting => "deleting".yellow().to_string(),
+        Some(CheckpointPhase::CHECKPOINT_PHASE_READY) => format!("{word:<8}").green().to_string(),
+        Some(CheckpointPhase::CHECKPOINT_PHASE_FAILED) => format!("{word:<8}").red().to_string(),
+        _ => format!("{word:<8}").yellow().to_string(),
+    };
+    let node = if c.node_name.is_empty() {
+        &c.node
+    } else {
+        &c.node_name
+    };
+    let mut line = format!("{}  {}  {}", c.id.cyan(), phase, c.vm_name);
+    if !node.is_empty() {
+        line.push_str(&format!(" on {node}"));
+    }
+    if let Some(t) = c.taken_at.as_option() {
+        line.push_str(&format!(", {}", format_unix_time(t.seconds.max(0) as u64)));
+    }
+    match c.phase.as_known() {
+        Some(CheckpointPhase::CHECKPOINT_PHASE_READY) => {
+            line.push_str(&format!(", paused {} ms", c.stall_ms))
+        }
+        Some(CheckpointPhase::CHECKPOINT_PHASE_FAILED) if !c.message.is_empty() => {
+            line.push_str(&format!(": {}", c.message))
+        }
+        _ => {}
+    }
+    line
+}
+
+/// `checkpoint take <name|id> [--no-wait] | list <name|id> | show <id> |
+/// rm <id>`: a running VM's checkpoints (spec/33-agent-sandboxes.md SB1).
+/// `take` waits until the checkpoint is ready or has failed.
+pub async fn checkpoint(client: &ApiClient, args: &[&str]) {
+    const USAGE: &str = "Usage: checkpoint take <name|id> [--no-wait] | list <name|id> | show <checkpoint> | rm <checkpoint>";
+    let (Some(&sub), Some(&target)) = (args.first(), args.get(1)) else {
+        return usage(USAGE);
+    };
+    let t = match rpc(client).await {
+        Ok(t) => t,
+        Err(e) => return err(e),
+    };
+    match sub {
+        "list" | "ls" => {
+            let Some(id) = resolve(client, &args[1..], USAGE).await else {
+                return;
+            };
+            match t
+                .list_checkpoints(ListCheckpointsRequest {
+                    id,
+                    ..Default::default()
+                })
+                .await
+                .map(|r| r.into_owned().checkpoints)
+            {
+                Ok(all) if all.is_empty() => println!("No checkpoints."),
+                Ok(all) => all
+                    .iter()
+                    .for_each(|c| println!("  {}", checkpoint_line(c))),
+                Err(e) => err(e),
+            }
+        }
+        "take" => {
+            let Some(id) = resolve(client, &args[1..], USAGE).await else {
+                return;
+            };
+            let mut c = match t
+                .create_checkpoint(CreateCheckpointRequest {
+                    id,
+                    ..Default::default()
+                })
+                .await
+                .map(|r| r.into_owned().checkpoint.into_option())
+            {
+                Ok(Some(c)) => c,
+                Ok(None) => return,
+                Err(e) => return err(e),
+            };
+            if has_flag(args, "--no-wait") {
+                return println!("{} {}", "Checkpoint:".green(), checkpoint_line(&c));
+            }
+            // Taking one pauses the VM about half a second per GiB (§0.1);
+            // writing its memory out takes longer.
+            for _ in 0..600 {
+                if matches!(
+                    c.phase.as_known(),
+                    Some(CheckpointPhase::CHECKPOINT_PHASE_READY)
+                        | Some(CheckpointPhase::CHECKPOINT_PHASE_FAILED)
+                ) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                match t
+                    .get_checkpoint(GetCheckpointRequest {
+                        id: c.id.clone(),
+                        ..Default::default()
+                    })
+                    .await
+                    .map(|r| r.into_owned().checkpoint.into_option())
+                {
+                    Ok(Some(next)) => c = next,
+                    Ok(None) => return,
+                    Err(e) => return err(e),
+                }
+            }
+            match c.phase.as_known() {
+                Some(CheckpointPhase::CHECKPOINT_PHASE_FAILED) => {
+                    err(format!("checkpoint {} failed: {}", c.id, c.message))
+                }
+                _ => println!("{} {}", "Checkpoint:".green(), checkpoint_line(&c)),
+            }
+        }
+        "show" | "get" => match t
+            .get_checkpoint(GetCheckpointRequest {
+                id: target.to_string(),
+                ..Default::default()
+            })
+            .await
+            .map(|r| r.into_owned().checkpoint.into_option())
+        {
+            Ok(Some(c)) => {
+                println!("{}", checkpoint_line(&c));
+                for d in &c.disks {
+                    println!(
+                        "  disk {} → volume {} at epoch {}",
+                        d.disk, d.volume, d.epoch
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(e) => err(e),
+        },
+        "rm" | "delete" => match t
+            .delete_checkpoint(DeleteCheckpointRequest {
+                id: target.to_string(),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(_) => println!("{} {}", "Deleting checkpoint:".green(), target),
+            Err(e) => err(e),
+        },
+        _ => usage(USAGE),
+    }
+}
+
+/// `fork <checkpoint> [--count N]`: `N` (default 1, at most 16) VMs
+/// restored from a ready checkpoint, next to it, their NICs held down
+/// (spec/33-agent-sandboxes.md SB1, D14, D23).
+pub async fn fork(client: &ApiClient, args: &[&str]) {
+    const USAGE: &str = "Usage: fork <checkpoint> [--count N]";
+    let Some(&id) = args.first().filter(|a| !a.starts_with("--")) else {
+        return usage(USAGE);
+    };
+    let count = match flag_value(args, "--count").map(str::parse::<u32>) {
+        None if has_flag(args, "--count") => return usage(USAGE),
+        None => 1,
+        Some(Ok(n)) if (1..=16).contains(&n) => n,
+        Some(_) => return usage("--count takes 1 to 16"),
+    };
+    let t = match rpc(client).await {
+        Ok(t) => t,
+        Err(e) => return err(e),
+    };
+    match t
+        .create_forks(CreateForksRequest {
+            id: id.to_string(),
+            count,
+            ..Default::default()
+        })
+        .await
+        .map(|r| r.into_owned().vms)
+    {
+        Ok(vms) => {
+            let names: Vec<&str> = vms.iter().map(|v| v.name.as_str()).collect();
+            println!("{} {}", "Forked:".green(), names.join(", "));
+            if vms.iter().any(|v| v.nics.iter().any(|n| n.down)) {
+                println!("  Their NICs are down: nic-up <name|id> <index> brings one up.");
+            }
+        }
+        Err(e) => err(e),
+    }
+}
+
+/// `nic-up <name|id> <index>`: bring up a NIC held down, a fork's
+/// (spec/33-agent-sandboxes.md D14), on the running VM without a restart.
+pub async fn nic_up(client: &ApiClient, args: &[&str]) {
+    const USAGE: &str = "Usage: nic-up <name|id> <index>";
+    let Some(index) = args.get(1).and_then(|i| i.parse::<u32>().ok()) else {
+        return usage(USAGE);
+    };
+    let Some(id) = resolve(client, args, USAGE).await else {
+        return;
+    };
+    let t = match rpc(client).await {
+        Ok(t) => t,
+        Err(e) => return err(e),
+    };
+    match t
+        .bring_nic_up(BringNicUpRequest {
+            id,
+            index,
+            ..Default::default()
+        })
+        .await
+        .map(|r| r.into_owned().vm.into_option())
+    {
+        Ok(Some(vm)) => println!("{} {} NIC {}", "Up:".green(), vm.name, index),
+        Ok(None) => {}
+        Err(e) => err(e),
+    }
+}
+
 fn cancel_line(vm: &Vm, operation: Option<&str>) -> String {
     let phase = vm
         .migration
@@ -2471,6 +2724,54 @@ pub async fn network(client: &ApiClient, attach: bool, args: &[&str]) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_checkpoint_line_says_how_long_the_vm_paused_or_why_it_failed() {
+        use super::*;
+        colored::control::set_override(false);
+        let mut c = Checkpoint {
+            id: "c1".into(),
+            vm_name: "labkit".into(),
+            node_name: "node-a".into(),
+            phase: CheckpointPhase::CHECKPOINT_PHASE_READY.into(),
+            stall_ms: 480,
+            ..Default::default()
+        };
+        assert_eq!(
+            checkpoint_line(&c),
+            "c1  ready     labkit on node-a, paused 480 ms"
+        );
+        c.phase = CheckpointPhase::CHECKPOINT_PHASE_FAILED.into();
+        c.message = "no hyperstor".into();
+        assert_eq!(
+            checkpoint_line(&c),
+            "c1  failed    labkit on node-a: no hyperstor"
+        );
+        c.deleting = true;
+        assert!(checkpoint_line(&c).contains("deleting"));
+    }
+
+    #[test]
+    fn a_forks_lineage_names_its_root_when_it_is_a_forks_fork() {
+        use super::*;
+        let name = |id: &str| match id {
+            "v1" => "labkit".to_string(),
+            "v2" => "labkit-fork-1".to_string(),
+            other => other.to_string(),
+        };
+        let mut f = ForkOf {
+            checkpoint: "c1".into(),
+            vm: "v1".into(),
+            root: "v1".into(),
+            ..Default::default()
+        };
+        assert_eq!(fork_of_line(&f, name), "Fork of:    labkit, checkpoint c1");
+        f.vm = "v2".into();
+        assert_eq!(
+            fork_of_line(&f, name),
+            "Fork of:    labkit-fork-1, checkpoint c1 (family of labkit)"
+        );
+    }
 
     #[test]
     fn device_requests_parse() {

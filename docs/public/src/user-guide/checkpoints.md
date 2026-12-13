@@ -1,0 +1,153 @@
+# Checkpoints and forks
+
+A **checkpoint** is a running VM's memory and disks at one instant. A
+**fork** is a new VM restored from a checkpoint: it starts where the VM
+was, with its programs running and its files as they were, while the VM
+goes on. Agents use forks to try several paths from the same state, and
+people use them to copy a set-up machine without booting it again.
+
+This is the first stage of agent sandboxes (spec/33-agent-sandboxes.md,
+SB1). What it doesn't do yet is listed at the end of this page.
+
+## What can be checkpointed
+
+A VM can be checkpointed when:
+
+- it is running;
+- it is a Cloud Hypervisor or Pylon VM (not QEMU);
+- it has no PCI devices passed through to it (no GPUs);
+- all its disks are on a `hyperstor` datastore;
+- in a cluster, every server runs a version that supports checkpoints.
+
+Otherwise taking one is refused (`409`), saying why.
+
+You need the VM project's `operator` role (or `editor` or `owner`). The
+permissions are `checkpointVm` and `forkCheckpoint`
+([Access control](../operator-guide/access-control.md)). Anyone who can
+see the VM can see its checkpoints.
+
+## Take a checkpoint
+
+```bash
+gxctl checkpoint take labkit
+# Checkpoint: 3f2c…  ready     labkit on node-a, 2026-12-13 09:12 UTC, paused 480 ms
+```
+
+The VM's node pauses the VM, saves its memory, snapshots its disks, and
+resumes it. The pause is about half a second per GiB of the VM's memory;
+the line shows how long it was. `--no-wait` returns at once, with the
+checkpoint `pending`.
+
+The checkpoint is crash-consistent: the disks are as they would be after
+a power cut at that instant, and the memory matches them.
+
+`gxctl checkpoint list labkit` lists a VM's checkpoints,
+`gxctl checkpoint show <checkpoint>` shows one with its disks' snapshots.
+
+## Fork it
+
+```bash
+gxctl fork 3f2c… --count 3
+# Forked: labkit-fork-1, labkit-fork-2, labkit-fork-3
+#   Their NICs are down: nic-up <name|id> <index> brings one up.
+```
+
+`--count` is 1 to 16 (default 1). The forks start at once. Each is an
+ordinary VM in the same project:
+
+- **Name:** `<root>-fork-<n>`, with the next free numbers. The root is the
+  first VM of the lineage: forks of `labkit-fork-1` are named
+  `labkit-fork-4`, `labkit-fork-5`, and so on.
+- **Place:** the checkpoint's node.
+- **Disks:** a copy-on-write clone of each of the checkpoint's disks, on
+  the same datastore. The fork owns them; they go when it is deleted.
+- **Configuration:** the VM's as it is now: vCPUs, memory, networks,
+  restart policy.
+- **NICs:** on the same networks, with MACs of their own, and **held
+  down**: nothing goes in or out (below).
+- **First start:** restored from the checkpoint rather than booted.
+  `gxctl get` shows `Restore: pending` until the guest runs; later starts
+  boot from its disks as any VM does.
+
+`gxctl get labkit-fork-2` shows its lineage:
+
+```text
+  Fork of:    labkit, checkpoint 3f2c…
+```
+
+A fork can be checkpointed and forked in turn; its forks are in the same
+family, named under the same root.
+
+Forking is all or none. It is refused (`409`) when:
+
+- the checkpoint isn't ready;
+- the VM's disks changed since the checkpoint (a disk added or removed);
+- the family would have more than 16 forks, or the node more than 64;
+- the project's quotas (vCPUs, memory, disk) would be passed.
+
+## The fork's network
+
+A fork's guest is a copy of its parent's: it still has the parent's
+hostname, MAC address, IP address, SSH host keys, `machine-id` and the
+state of its random number generator. On the network it would talk as
+its parent. That is why glidex holds each of its NICs down: the port is
+plugged in but carries nothing.
+
+Before you bring a NIC up, make the guest itself, from its
+[console](console.md):
+
+- set the interface's MAC address to the fork's (`gxctl get` shows it on
+  the `NIC` line), and get a new address;
+- give it its own hostname, `machine-id` and SSH host keys, if anything
+  relies on them.
+
+Then:
+
+```bash
+gxctl nic-up labkit-fork-2 0
+```
+
+The NIC comes up on the running VM, without a restart. Its index is its
+place in `gxctl get`, from 0. The API is
+`POST /vms/{id}/nics/{index}/up`, and needs `updateVm`.
+
+## Delete
+
+Delete in this order: the forks, then the checkpoint, then the VM.
+
+- A checkpoint with forks can't be deleted (`409`, naming them).
+- A VM with checkpoints can't be deleted (`409`, naming them).
+
+```bash
+gxctl delete labkit-fork-1
+gxctl checkpoint rm 3f2c…
+```
+
+Deleting a checkpoint removes its memory file and its disk snapshots.
+
+## Not yet
+
+- A guest agent hook that gives a fork its own identity and brings its
+  network up (SB2). Until then, it is done by hand, as above.
+- Families with a lifetime and their own quota, and keeping a fork
+  (SB3).
+- Forks on another node (SB4).
+- Forks in the web UI, and usage per family (SB5).
+- Pylon forks registered with `pylond` under their own id (SB1 task 6).
+- A fork whose VM's vCPUs or memory changed since the checkpoint runs
+  with the checkpoint's in the guest, but glidex records the VM's current
+  ones.
+
+## API
+
+The REST calls are in the [REST reference](../api/rest.md) under VMs;
+each has an RPC twin in `glidex.vm.v1.VmService`
+([RPC reference](../api/rpc.md)):
+
+| Call | What |
+|---|---|
+| `POST /vms/{id}/checkpoints` | Take a checkpoint |
+| `GET /vms/{id}/checkpoints` | A VM's checkpoints |
+| `GET /checkpoints/{id}`, `DELETE /checkpoints/{id}` | One checkpoint |
+| `POST /checkpoints/{id}/forks {count}` | Fork it |
+| `POST /vms/{id}/nics/{index}/up` | Bring a NIC up |

@@ -98,6 +98,12 @@ See [Logging in](../user-guide/logging-in.md).
 | `migrate <vm> [--node N] [--downtime-ms MS] [--no-wait]` | Live-migrate a running VM to `N`, or where it fits best, and follow it to `Migrated` or the reason it failed (cluster operators, `migrateVm`). With a [long operation](#long-operations) (its id printed), it follows that: a line per change of the phase, the pass and the memory sent (`copying to node b1, pass 2 (1.2 GiB of 4.0 GiB)`), exiting non-zero when the migration fails or is cancelled, as `op watch` does; without one (a server without long operations), it follows the VM's phase. Ctrl-C stops following, not the migration |
 | `migrate <vm> --check [--node N]` | Whether a running VM can live-migrate, and to which nodes, moving nothing |
 | `migrate <vm> --cancel` | Cancel a live migration while the guest hasn't moved; through its [operation](#long-operations), whose id it prints, when it has one |
+| `checkpoint take <vm> [--no-wait]` | Take a checkpoint of a running VM and wait until it is ready, printing how long the VM paused, or why it failed. See [Checkpoints and forks](../user-guide/checkpoints.md) |
+| `checkpoint list <vm>` | A VM's checkpoints |
+| `checkpoint show <checkpoint>` | A checkpoint, with its disks' snapshots |
+| `checkpoint rm <checkpoint>` | Delete a checkpoint; refused while forks of it exist |
+| `fork <checkpoint> [--count N]` | Make `N` (1 to 16, default 1) VMs restored from a ready checkpoint, named `<root>-fork-<n>`, their NICs held down |
+| `nic-up <vm> <index>` | Bring up a NIC held down (a fork's), on the running VM, without a restart |
 | `service-account <vm> [--set <account> \| --none]` | Show or change the VM's service account, the identity its guest gets glidex tokens for (from its next token) |
 | `kernel <vm> [--set <kernel image>] [--follow on\|off] [--extract]` | Show a kernel-boot VM's kernel (and the booted and previous ones when following the guest); change it from the next start; take the kernel on its disk |
 | `rename <vm> <new-name>` | Rename a VM, and the root disk it made from an image; the guest's hostname follows at the next start |

@@ -1069,6 +1069,7 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
                     });
                     let origin = match d.origin.as_option().and_then(|o| o.origin.as_ref()) {
                         Some(Origin::Image(i)) => format!("image ({})", clone_name(&i.mode)),
+                        Some(Origin::Fork(_)) => "fork".to_string(),
                         _ => "blank".to_string(),
                     };
                     println!(

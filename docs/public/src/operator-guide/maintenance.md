@@ -75,6 +75,7 @@ restarts and adoptions.
 | `/var/lib/glidex-control-plane/.glidex/images/`, `disks/` | Cloud images, firmware and VM disks: the built-in `local` datastore. |
 | `/srv/glidex/<name>/` | Registered [datastores](datastores.md): `disks/`, and on a shared datastore also `images/` (copies for linked disks), `.locks/` and the `.glidex-datastore` marker. |
 | `/dev/<vg>/gx-d-<disk-id>`, `gx-i-<image-id>` | Disks and image volumes of [LVM-thin datastores](datastores.md#lvm-thin), in your volume groups. A volume no VM is using may be inactive, with no device node. |
+| `/var/lib/glidex-control-plane/.glidex/checkpoints/` | [Checkpoints](../user-guide/checkpoints.md) taken on this node, one directory each: the VM's saved state and its memory file, as large as the VM's memory. Deleting the checkpoint removes it. `forks/<vm>/` is a fork's restore directory, gone once the fork runs. |
 | `/var/lib/glidex-control-plane/.glidex/tls/` | The API's self-signed certificate and key, if you didn't configure one. |
 | `/var/lib/glidex-control-plane/.glidex/cluster/` | In a cluster: this node's identity, certificates and Raft log. |
 | `/etc/glidex/` | Site configuration: `control-plane.json`, `netd.json`, `stord.json`, `policies/`, `install.conf`, and certificates you put there. |

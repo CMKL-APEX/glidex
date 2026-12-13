@@ -12,6 +12,7 @@
 - [Images and disks](user-guide/images-and-disks.md)
 - [Guest credentials](user-guide/credentials.md)
 - [Virtual machines](user-guide/vms.md)
+- [Checkpoints and forks](user-guide/checkpoints.md)
 - [Kernel boot](user-guide/kernel-boot.md)
 - [Networks](user-guide/networks.md)
 - [Console](user-guide/console.md)
