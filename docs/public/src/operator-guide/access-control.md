@@ -96,7 +96,7 @@ Given on one project. Each includes the one above it.
 | Role | May |
 |---|---|
 | `viewer` | See the project, its VMs, disks and usage. |
-| `operator` | Also start, stop and pause VMs, and open their consoles. |
+| `operator` | Also start, stop and pause VMs, open their consoles, and checkpoint and fork them. |
 | `editor` | Also create, change and delete VMs and disks, manage credentials, and attach networks. |
 | `owner` | Also manage the project's bindings and service-account tokens, give a VM one of its service accounts, manage its networks and network sharing, turn a NIC's port security off, and read its audit log. |
 
@@ -516,6 +516,8 @@ Actions of these features, and who has them out of the box:
 | `useDatastore` | `Glidex::Datastore::"<datastore-id>"` | Everyone (base policy `base.use-datastore`); checked when a disk is created on the datastore or moved to it. Forbid it to keep a datastore for some (see [Who may use a datastore](datastores.md#who-may-use-a-datastore)). |
 | `moveDisk` | `Glidex::Disk` | `editor` of the disk's project, with `useDatastore` on the destination. |
 | `placeVm` | `Glidex::Vm` | `system-admin`. |
+| `checkpointVm` | `Glidex::Vm` | `operator` of the VM's project (so `editor` and `owner` too): taking and deleting the VM's checkpoints ([REST](../api/rest.md)). Reading them takes `readVm`. |
+| `forkCheckpoint` | `Glidex::Vm` (the checkpoint's VM) | `operator` of the VM's project, as `checkpointVm`. The forks are new VMs in that project, made without `createVm`; project quotas still apply. |
 | `readHostTopology`, `listPciPools` | the host | `auditor`, `net-admin`. |
 | `readMetrics` | the host | `auditor`, `monitoring`. |
 | `prepareDevice`, `releaseDevice`, `cordonDevice` (also uncordons), `setSriovVfs` | the host | `net-admin`, on the cluster or that host. |

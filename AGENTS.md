@@ -152,6 +152,9 @@ sudo -n -g glidex -u $USER env HOME=$HOME PATH=$PATH GLIDEX_E2E_GROUP=glidex-adm
 - **Merging, when asked.** In stack order: retarget the next PR to
   `main`, let CI run on it, rerun a failed `build` once, merge with a
   merge commit (not a squash), then delete the merged branches.
+  CI starts on a PR opened, pushed to or reopened against `main`, not
+  on a change of base: after retargeting, close and reopen the PR (or
+  push to it) so its checks run.
 
 ## Writing
 
