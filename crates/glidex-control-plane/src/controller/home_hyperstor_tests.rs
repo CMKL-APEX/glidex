@@ -266,3 +266,48 @@ async fn a_raw_home_leaves_one_original_copy_and_goes_when_cleared() {
     assert!(fake.pool_of(&volume).is_none(), "the volume");
     assert!(m.held_elsewhere(&id) || m.held_by_any_node(&id));
 }
+
+/// A node that is the worker of a linked disk on the home lets its copy go
+/// when asked once the disk is made: the disk is a clone of the image
+/// volume and needs no copy on the node. While the disk is being made it
+/// keeps it. The leader asking and the node letting go agree on this.
+#[tokio::test]
+async fn a_linked_disks_worker_lets_its_copy_go_once_the_disk_is_made() {
+    use crate::images::{CloneMode, Disk, DiskOrigin, DiskPhase};
+    ctl_dir();
+    let fake = FakeHyperstor::start().await;
+    let id = format!("img-{}", uuid::Uuid::new_v4().simple());
+    let (_dir, m, mut img, _) = manager(&fake, &id).await;
+    assert_eq!(m.reconcile_store_copies(&img).await.unwrap(), None);
+    assert_eq!(m.reconcile_image_cache(&img).await.unwrap(), None);
+    let me = m.local_node_id();
+    let file = m.images.image_path(&id);
+    assert!(file.exists());
+
+    let mut d = Disk::new(
+        "disk-1".into(),
+        "disk-1".into(),
+        "p".into(),
+        DiskFormat::Raw,
+        SIZE,
+        DiskOrigin::Image {
+            image_id: id.clone(),
+            mode: CloneMode::Linked,
+        },
+    );
+    d.datastore = HOME.into();
+    d.worker = Some(me.clone());
+    d.phase = DiskPhase::Creating;
+    m.images.put_disk(&d).unwrap();
+    img.release = vec![me.clone()];
+    m.images.put_image(&img).unwrap();
+
+    m.reconcile_image_cache(&img).await.unwrap();
+    assert!(file.exists(), "kept while the disk is made from it");
+
+    d.phase = DiskPhase::Ready;
+    m.images.put_disk(&d).unwrap();
+    m.reconcile_image_cache(&img).await.unwrap();
+    assert!(!file.exists(), "let go once the disk is made");
+    assert!(own_row(&m, &id).is_none());
+}
