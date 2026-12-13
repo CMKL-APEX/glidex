@@ -32,6 +32,11 @@ pub struct CacheRow {
     /// §10.2): what the leader records on the image once the row is Ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extracted: Option<crate::images::extract::ExtractedKernel>,
+    /// A shared datastore's copy made as the images' home
+    /// (spec/36-image-service.md §7): kept while the datastore is the
+    /// home, let go once it isn't and no linked disk there uses it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
 }
 
 fn cache_key(image: &str, node: &str) -> String {
@@ -411,6 +416,7 @@ impl VmManager {
                         verified_at: crate::tenancy::now(),
                         error: String::new(),
                         extracted: None,
+                        home: false,
                     }),
                 )?;
             }
@@ -436,6 +442,7 @@ impl VmManager {
                 verified_at: 0,
                 error: String::new(),
                 extracted: None,
+                home: false,
             }),
         )?;
         let mut result: Result<u64, String> = Ok(0);
@@ -510,6 +517,7 @@ impl VmManager {
                         verified_at: crate::tenancy::now(),
                         error: String::new(),
                         extracted: None,
+                        home: false,
                     }),
                 )?;
                 // Disks and VMs waiting for the file.
@@ -532,6 +540,7 @@ impl VmManager {
                         verified_at: 0,
                         error: e,
                         extracted: None,
+                        home: false,
                     }),
                 )?;
                 Ok(Some(Duration::from_secs(30)))

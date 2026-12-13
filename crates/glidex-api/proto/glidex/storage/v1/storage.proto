@@ -358,6 +358,9 @@ message ImageCopy {
   // what linked disks there overlay (spec/24-storage.md S9).
   optional string datastore = 7;
   optional string datastore_name = 8 [json_name = "datastore_name"];
+  // The images' home copy (spec/36-image-service.md §7): kept while the
+  // datastore is the home.
+  optional bool home = 9;
 }
 
 message Image {

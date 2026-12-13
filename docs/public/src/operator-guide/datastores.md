@@ -868,7 +868,17 @@ The call is `PUT /cluster/settings/images` and needs `image-admin` (or
 and for a node-local or LVM-thin datastore. The home datastore can't be
 deleted until another home, or none, is set.
 
-Setting the home records it; glidex doesn't copy images there yet.
+Once a home is set, every ready disk image gets a copy there, at
+`images/<image-id>.qcow2` like a linked disk's, made by a node that has
+the image and reaches the datastore, checked against the image's
+checksum, and at most `GLIDEX_MAX_DOWNLOADS` at a time per node (images
+that were ready before the home was set too). The **Images** page marks
+it *(home)*. It goes only with the image. Setting another home makes the
+copies there; the old home's copies go once no linked disk on that
+datastore uses them.
+
+Nodes don't fill their own copies from the home yet, and firmware and
+kernel images get no home copy yet.
 
 ## Who may use a datastore
 

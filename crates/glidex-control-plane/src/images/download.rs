@@ -795,6 +795,12 @@ impl ImageManager {
         tasks.insert(id, handle.abort_handle());
     }
 
+    /// One of the download slots (`GLIDEX_MAX_DOWNLOADS`), for other bulk
+    /// copies of images: the images' home copies (spec/36-image-service.md §7).
+    pub(crate) async fn download_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.downloads.clone().acquire_owned().await.ok()
+    }
+
     async fn run_download(self: &Arc<Self>, id: &str) -> Result<(), ImageError> {
         let _permit = self
             .downloads

@@ -791,7 +791,13 @@ function Copies({ img, onRemove }: { img: ImageInfo; onRemove?: (node: string) =
       <ul className="mt-1 space-y-0.5">
         {stores.map((c) => (
           <li key={`ds:${c.datastore}`}>
-            <span className="font-medium">datastore {c.datastore_name ?? c.datastore}</span>:{" "}
+            <span className="font-medium">datastore {c.datastore_name ?? c.datastore}</span>
+            {c.home && (
+              <span className="ml-1 text-gray-500" data-testid="image-home-copy" title="The images' home: nodes fill their copies from it">
+                (home)
+              </span>
+            )}
+            :{" "}
             {c.state === "failed" ? (
               <span className="text-red-600">failed{c.error ? `: ${c.error}` : ""}</span>
             ) : c.state === "downloading" ? (

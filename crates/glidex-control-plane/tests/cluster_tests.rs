@@ -2895,6 +2895,162 @@ async fn the_images_home_is_a_shared_datastore() {
     assert!(s.is_success(), "{s} {v}");
 }
 
+/// The images' home on a shared-dir datastore (spec/36-image-service.md
+/// §7): an image that was ready before the home was set gets its home copy,
+/// checked and marked; moving the home makes the new copy and lets the old
+/// one go once no linked disk there uses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn every_image_gets_a_copy_in_the_images_home() {
+    use glidex_control_plane::store::{Origin, TableId};
+    use sha2::{Digest, Sha256};
+    let _one = serial().await;
+    let root = datastore_root();
+    let server = lone_server().await;
+    let mut dirs = Vec::new();
+    for name in ["home-a", "home-b"] {
+        let dir = root.join(format!("{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&dir).unwrap();
+        let body = json!({ "name": name, "path": dir, "driver": "DATASTORE_DRIVER_SHARED_DIR" });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let (s, v) = call(&server, "POST", "/datastores", Some(body.clone()), &[]).await;
+            if s == StatusCode::CONFLICT && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+            assert_eq!(s, StatusCode::CREATED, "{v}");
+            break;
+        }
+        wait_for("the server reaching it", || async {
+            let (_, v) = call(&server, "GET", &format!("/datastores/{name}"), None, &[]).await;
+            v["datastore"]["node_status"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|r| r["reachable"] == true))
+        })
+        .await;
+        dirs.push(dir);
+    }
+
+    // An image the server holds, ready before any home.
+    let data = vec![4u8; 70_000];
+    let sha = glidex_control_plane::cluster::pki::hex(&Sha256::digest(&data));
+    let id = "img-home";
+    let img = json!({
+        "id": id, "name": "homed", "kind": "disk", "source": { "kind": "url", "url": "http://example.invalid/x", "expected_sha256": sha },
+        "status": { "state": "ready" }, "format": "qcow2", "virtual_size_bytes": 1048576, "file_size_bytes": data.len(), "sha256": sha,
+        "arch": "x86_64", "created_at": 1,
+    });
+    let path = server.manager.images().image_path(id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &data).unwrap();
+    server
+        .manager
+        .database()
+        .write(
+            Origin::Api,
+            |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                tx.open_table(TableId::Images.definition())?
+                    .insert(id, img.to_string().as_bytes())?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let set_home = |name: &'static str| {
+        let server = &server;
+        async move {
+            let (s, v) = call(
+                server,
+                "PUT",
+                "/cluster/settings/images",
+                Some(json!({ "home": name })),
+                &[],
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+        }
+    };
+    let file_in = |dir: &std::path::Path| dir.join("images").join(format!("{id}.qcow2"));
+    let copies = || async {
+        let (_, v) = call(&server, "GET", &format!("/images/{id}"), None, &[]).await;
+        image_copies(&v)
+    };
+
+    set_home("home-a").await;
+    wait_for("the home copy in home-a", || async {
+        copies()
+            .await
+            .iter()
+            .any(|c| c["datastore_name"] == "home-a" && c["state"] == "ready" && c["home"] == true)
+    })
+    .await;
+    assert_eq!(
+        std::fs::read(file_in(&dirs[0])).unwrap(),
+        data,
+        "a checked copy"
+    );
+
+    // A linked disk on home-a keeps its copy once the home moves.
+    let ds_a = call(&server, "GET", "/datastores/home-a", None, &[])
+        .await
+        .1["datastore"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let disk = json!({ "id": "d-home", "name": "d-home", "project": "", "format": "qcow2", "size_bytes": 0,
+        "origin": { "kind": "image", "image_id": id, "mode": "linked" }, "created_at": 1, "phase": "failed",
+        "datastore": ds_a });
+    let put_disk = |v: Option<&Value>| {
+        server
+            .manager
+            .database()
+            .write(
+                Origin::Api,
+                |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                    let mut t = tx.open_table(TableId::Disks.definition())?;
+                    match v {
+                        Some(v) => {
+                            t.insert("d-home", v.to_string().as_bytes())?;
+                        }
+                        None => {
+                            t.remove("d-home")?;
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap()
+    };
+    put_disk(Some(&disk));
+    set_home("home-b").await;
+    wait_for("the home copy in home-b", || async {
+        copies()
+            .await
+            .iter()
+            .any(|c| c["datastore_name"] == "home-b" && c["state"] == "ready" && c["home"] == true)
+    })
+    .await;
+    assert_eq!(std::fs::read(file_in(&dirs[1])).unwrap(), data);
+    // home-a's copy stays for its linked disk, no longer the home's.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let now = copies().await;
+    assert!(
+        now.iter()
+            .any(|c| c["datastore_name"] == "home-a" && c["home"] != true),
+        "{now:?}"
+    );
+    assert!(file_in(&dirs[0]).exists());
+    // Once the disk is gone, it goes.
+    put_disk(None);
+    wait_for("home-a's copy let go", || async {
+        !file_in(&dirs[0]).exists()
+            && !copies()
+                .await
+                .iter()
+                .any(|c| c["datastore_name"] == "home-a")
+    })
+    .await;
+}
+
 /// A shared datastore (spec/24-storage.md S3): claimed by one node and found
 /// by the other through its marker; a disk on it is bound to no node, made
 /// by its worker, and its worker follows the VM that uses it (S6).
