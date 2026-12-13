@@ -3166,6 +3166,144 @@ async fn nodes_fill_their_copies_from_the_images_home() {
     assert!(!on_server.exists(), "the server's copy came back");
 }
 
+/// IM2's acceptance (spec/36-image-service.md §11, IM2 task 5): with a
+/// `shared-dir` images' home, an image uploaded on the server is stored
+/// once, in the home (the server's staging copy is let go once the home
+/// copy is ready), and a disk made from it on a node that never had it
+/// gets its copy from the home: no other node holds one meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn an_uploaded_image_is_kept_in_the_home_and_used_from_it() {
+    if !glidex_control_plane::images::qemu_img::QEMU_IMG.available() {
+        eprintln!("qemu-img not available: skipped");
+        return;
+    }
+    let _one = serial().await;
+    let root = datastore_root();
+    let (server, agent) = server_and_agent().await;
+    let (server_id, agent_id) = (
+        server.manager.local_node_id(),
+        agent.manager.local_node_id(),
+    );
+
+    // The home: a shared-dir datastore both nodes reach.
+    let dir = root.join(format!("home-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir(&dir).unwrap();
+    let body = json!({ "name": "home", "path": dir, "driver": "DATASTORE_DRIVER_SHARED_DIR" });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (s, v) = call(&server, "POST", "/datastores", Some(body.clone()), &[]).await;
+        if s == StatusCode::CONFLICT && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        }
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        break;
+    }
+    wait_for("both nodes reaching it", || async {
+        let (_, v) = call(&server, "GET", "/datastores/home", None, &[]).await;
+        v["datastore"]["node_status"]
+            .as_array()
+            .is_some_and(|r| r.len() == 2 && r.iter().all(|r| r["reachable"] == true))
+    })
+    .await;
+    let (s, v) = call(
+        &server,
+        "PUT",
+        "/cluster/settings/images",
+        Some(json!({ "home": "home" })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // A raw disk image of 2 MiB uploaded into a project, staged and
+    // installed on the server.
+    let (s, v) = create_project(&server, "pa").await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let pa = v["project"]["id"].as_str().unwrap().to_string();
+    let data: Vec<u8> = (0..2u32 << 20).map(|i| (i % 251) as u8).collect();
+    let sha = {
+        use sha2::Digest;
+        glidex_control_plane::cluster::pki::hex(&sha2::Sha256::digest(&data))
+    };
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/projects/{pa}/images/uploads"),
+        Some(json!({ "name": "up", "size_bytes": data.len(), "sha256": sha })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["image"]["id"].as_str().unwrap().to_string();
+    assert_eq!(v["image"]["upload"]["node"], server_id.as_str(), "{v}");
+    let uri = format!("/images/uploads/{id}");
+    let range = [(
+        "content-range",
+        format!("bytes 0-{}/{}", data.len() - 1, data.len()),
+    )];
+    let (s, v) = call_bytes(&server, "PUT", &uri, data.clone(), &range).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = call(&server, "POST", &format!("{uri}/finish"), None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["image"]["status"]["state"], "IMAGE_STATE_READY", "{v}");
+    let staged = server.manager.images().image_path(&id);
+    let in_home = dir.join("images").join(format!("{id}.qcow2"));
+    assert!(!agent.manager.images().image_path(&id).exists());
+
+    // Stored once: the home copy ready, the staging copy let go.
+    let image = || async {
+        call(&server, "GET", &format!("/images/{id}"), None, &[])
+            .await
+            .1
+    };
+    wait_for("the home copy, and the staging copy let go", || async {
+        let c = image_copies(&image().await);
+        c.iter()
+            .any(|c| c["datastore_name"] == "home" && c["state"] == "ready" && c["home"] == true)
+            && !c.iter().any(|c| c["node"].is_string())
+            && !staged.exists()
+    })
+    .await;
+    assert!(in_home.exists());
+    let v = image().await;
+    assert_eq!(v["image"]["status"]["state"], "IMAGE_STATE_READY", "{v}");
+
+    // A disk from it on the agent, which never had it: its copy comes
+    // from the home, as no node holds one.
+    let (s, d) = call(
+        &server,
+        "POST",
+        "/disks",
+        Some(json!({ "name": "from-home", "project": pa, "image": id, "node": "agent1" })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let disk = d["disk"]["id"].as_str().unwrap().to_string();
+    wait_for("the disk made, or failed", || async {
+        let (_, d) = call(&server, "GET", &format!("/disks/{disk}"), None, &[]).await;
+        matches!(
+            d["disk"]["phase"].as_str(),
+            Some("DISK_PHASE_READY" | "DISK_PHASE_FAILED")
+        )
+    })
+    .await;
+    let (_, d) = call(&server, "GET", &format!("/disks/{disk}"), None, &[]).await;
+    assert_eq!(d["disk"]["phase"], "DISK_PHASE_READY", "{d}");
+    let copies = image_copies(&image().await);
+    let nodes: Vec<&Value> = copies.iter().filter(|c| c["node"].is_string()).collect();
+    assert_eq!(nodes.len(), 1, "only the agent's copy: {copies:?}");
+    assert_eq!(nodes[0]["node"], agent_id.as_str());
+    assert_eq!(nodes[0]["state"], "ready");
+    assert_eq!(
+        std::fs::read(agent.manager.images().image_path(&id)).unwrap(),
+        std::fs::read(&in_home).unwrap(),
+        "the home copy's bytes"
+    );
+    assert!(!staged.exists(), "the server never got a copy back");
+}
+
 /// A shared datastore (spec/24-storage.md S3): claimed by one node and found
 /// by the other through its marker; a disk on it is bound to no node, made
 /// by its worker, and its worker follows the VM that uses it (S6).
