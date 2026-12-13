@@ -206,6 +206,7 @@ pub fn image_pb(i: &ImageResponse) -> pb::Image {
                 pinned: c.pinned.then_some(true),
                 datastore: c.datastore.clone(),
                 datastore_name: c.datastore_name.clone(),
+                home: c.home.then_some(true),
                 ..Default::default()
             })
             .collect(),

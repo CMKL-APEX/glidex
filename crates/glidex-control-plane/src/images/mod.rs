@@ -910,6 +910,9 @@ pub struct ImageCopy {
     pub datastore: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub datastore_name: Option<String>,
+    /// The images' home copy (spec/36-image-service.md §7).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

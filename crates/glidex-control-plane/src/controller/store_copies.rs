@@ -8,6 +8,12 @@
 //! there), under the datastore's lock for that image, from this node's own
 //! copy when it has one, else from a node that does; it is checked against
 //! the image's digest before it is used.
+//!
+//! With the images' home set to a shared datastore
+//! (spec/36-image-service.md I6, §7), every ready disk image has a copy
+//! there too, made by a node that holds its file and reaches the home, at
+//! most `GLIDEX_MAX_DOWNLOADS` at a time. It is kept while the datastore is
+//! the home; once another is, it goes when no linked disk there uses it.
 
 use super::image_cache::{CachePhase, CacheRow};
 use crate::datastore::record::{self, Datastore};
@@ -85,8 +91,36 @@ impl VmManager {
         ds.image_copy_path(&self.local_node_id(), id)
     }
 
+    /// The images' home, when it is a datastore holding image files
+    /// (`shared-dir`).
+    pub(crate) fn images_home(&self) -> Option<Datastore> {
+        let db = self.store.database();
+        let home = crate::image_settings::read(&db).home?;
+        record::find(&db, &home)
+            .ok()
+            .flatten()
+            .filter(|d| d.holds_image_files())
+    }
+
+    /// Whether this node reaches shared datastore `ds` (its last check).
+    fn reaches(&self, ds: &Datastore) -> bool {
+        record::rows(&self.store.database(), &ds.id)
+            .unwrap_or_default()
+            .get(&self.local_node_id())
+            .is_some_and(|r| r.reachable)
+    }
+
+    /// Whether a linked disk on datastore `ds` comes from image `img`.
+    fn linked_disks_on(&self, img: &str, ds: &str) -> bool {
+        self.images.list_disks().iter().any(|d| {
+            let linked = matches!(&d.origin, DiskOrigin::Image { image_id, mode: CloneMode::Linked } if image_id == img);
+            linked && (d.datastore == ds || d.moving.as_ref().is_some_and(|m| m.datastore == ds))
+        })
+    }
+
     /// The shared datastores this node must put `img` in now: those where
-    /// it makes a linked disk from it (its worker) and no ready copy is.
+    /// it makes a linked disk from it (its worker) and no ready copy is,
+    /// and the images' home when this node holds the file and reaches it.
     fn stores_needing(&self, img: &Image) -> Vec<Datastore> {
         let db = self.store.database();
         let ready: Vec<String> = self
@@ -120,7 +154,44 @@ impl VmManager {
                 out.push(ds);
             }
         }
+        if let Some(home) = self.images_home()
+            && !ready.contains(&home.id)
+            && !out.iter().any(|o| o.id == home.id)
+            && self.images.image_path(&img.id).exists()
+            && self.reaches(&home)
+        {
+            out.push(home);
+        }
         out
+    }
+
+    /// The home's copy of `img` marked as such (one made for a linked disk
+    /// before the home was set), and copies made for a home that no longer
+    /// is one let go once no linked disk there uses them.
+    fn tend_home_copies(&self, img: &Image) -> Result<(), VmManagerError> {
+        let db = self.store.database();
+        let home = self.images_home().map(|d| d.id);
+        for (ds_id, mut row) in self.store_copies(&img.id) {
+            let is_home = home.as_deref() == Some(ds_id.as_str());
+            if is_home && !row.home && row.phase == CachePhase::Ready {
+                row.home = true;
+                self.put_store_row(&img.id, &ds_id, Some(&row))?;
+                continue;
+            }
+            if is_home || !row.home || self.linked_disks_on(&img.id, &ds_id) {
+                continue;
+            }
+            let Some(ds) = record::find(&db, &ds_id).ok().flatten() else {
+                continue;
+            };
+            if !self.reaches(&ds) {
+                continue;
+            }
+            tracing::info!(image = %img.name, datastore = %ds.name, "letting go of a former home's copy");
+            let _ = std::fs::remove_file(self.store_image_path(&ds, &img.id));
+            self.put_store_row(&img.id, &ds_id, None)?;
+        }
+        Ok(())
     }
 
     /// Put `img` in the shared datastores that need it here (S9). Every node
@@ -129,6 +200,7 @@ impl VmManager {
         if img.kind != ImageKind::Disk || !matches!(img.status, ImageStatus::Ready) {
             return Ok(None);
         }
+        self.tend_home_copies(img)?;
         let mut again = None;
         for ds in self.stores_needing(img) {
             match self.make_store_copy(img, &ds).await {
@@ -165,6 +237,14 @@ impl VmManager {
             Ok(None) => return Err("another node is copying it".into()),
             Err(e) => return Err(format!("{}: {e}", lock.display())),
         };
+        let home = self.images_home().is_some_and(|h| h.id == ds.id);
+        // Home copies of every image at once would be a storm of copies:
+        // they take the download slots.
+        let _slot = if home {
+            Some(self.images.download_slot().await)
+        } else {
+            None
+        };
         let dest = self.store_image_path(ds, &img.id);
         let dir = dest.parent().expect("a file in images/").to_path_buf();
         std::fs::DirBuilder::new()
@@ -185,6 +265,7 @@ impl VmManager {
                     verified_at: 0,
                     error: String::new(),
                     extracted: None,
+                    home,
                 }),
             )
             .map_err(|e| e.to_string())?;
@@ -210,6 +291,7 @@ impl VmManager {
                         verified_at: 0,
                         error: e.clone(),
                         extracted: None,
+                        home,
                     }),
                 );
                 return Err(e);
@@ -226,6 +308,7 @@ impl VmManager {
                 verified_at: crate::tenancy::now(),
                 error: String::new(),
                 extracted: None,
+                home,
             }),
         )
         .map_err(|e| e.to_string())

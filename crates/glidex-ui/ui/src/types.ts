@@ -547,6 +547,8 @@ export interface ImageCopy {
   /** A shared datastore's copy (`node` empty): what linked disks there overlay (spec/24-storage.md S9). */
   datastore?: string;
   datastore_name?: string;
+  /** The images' home copy (spec/36-image-service.md §7). */
+  home?: boolean;
 }
 
 export interface ImageInfo {

@@ -2152,6 +2152,16 @@ impl VmManager {
                     {
                         self.apply_ovn_settings();
                     }
+                    // The images' home changed: every image's copies there
+                    // are made, or let go (spec/36-image-service.md §7).
+                    if a.keys
+                        .iter()
+                        .any(|(t, k)| crate::image_settings::is_key(*t, k))
+                    {
+                        for i in self.images.list_images() {
+                            self.queue.add(crate::controller::queue::Key::Image(i.id));
+                        }
+                    }
                     if a.keys
                         .iter()
                         .any(|(t, k)| crate::pci_settings::is_key(*t, k))
@@ -4713,6 +4723,7 @@ impl VmManager {
                 pinned: false,
                 datastore: None,
                 datastore_name: None,
+                home: false,
             })
             .collect();
         // Copies wanted on chosen nodes, and copies asked to go (§9.2.2).
@@ -4738,6 +4749,7 @@ impl VmManager {
                     pinned: true,
                     datastore: None,
                     datastore_name: None,
+                    home: false,
                 });
             }
         }
@@ -4749,6 +4761,7 @@ impl VmManager {
     /// The copies of image `id` in shared datastores (spec/24-storage.md S9).
     fn datastore_copies(&self, id: &str) -> Vec<images::ImageCopy> {
         let db = self.store.database();
+        let home = crate::image_settings::read(&db).home;
         self.store_copies(id)
             .into_iter()
             .map(|(ds, row)| images::ImageCopy {
@@ -4763,6 +4776,7 @@ impl VmManager {
                 bytes: row.bytes,
                 error: row.error,
                 pinned: false,
+                home: home.as_deref() == Some(ds.as_str()),
                 datastore_name: crate::datastore::record::find(&db, &ds)
                     .ok()
                     .flatten()
