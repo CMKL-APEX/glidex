@@ -229,7 +229,7 @@ impl VmManager {
             .images
             .list_disks()
             .into_iter()
-            .filter(|d| d.node.as_deref() == Some(node) && matches!(&d.origin, crate::images::DiskOrigin::Image { image_id, .. } if *image_id == img.id))
+            .filter(|d| self.disk_needs_image_on(d, &img.id, node))
             .map(|d| format!("disk {}", d.name))
             .collect();
         out.extend(
@@ -333,9 +333,36 @@ impl VmManager {
         Ok(self.images.image_response(&img, false))
     }
 
+    /// Whether disk `d` needs image `id`'s file on `node`: a disk bound to
+    /// it, whose file is made from it or overlays it; or a shared disk that
+    /// node is still making from it. A made shared disk overlays the
+    /// datastore's copy, or is a clone of its image volume, so it doesn't.
+    /// The leader asking a copy to go and the node letting it go both ask
+    /// this, so they agree.
+    fn disk_needs_image_on(&self, d: &crate::images::Disk, id: &str, node: &str) -> bool {
+        use crate::images::DiskPhase;
+        if !matches!(&d.origin, crate::images::DiskOrigin::Image { image_id, .. } if image_id == id)
+        {
+            return false;
+        }
+        match &d.node {
+            Some(n) => n == node,
+            None => {
+                self.images.is_shared(d)
+                    && d.worker.as_deref() == Some(node)
+                    && matches!(d.phase, DiskPhase::Pending | DiskPhase::Creating)
+            }
+        }
+    }
+
     /// Whether anything on this node needs `img`'s file.
     async fn needs_image_here(&self, img: &Image) -> bool {
-        let disks = self.images.list_disks().into_iter().any(|d| self.is_local_disk(&d) && matches!(&d.origin, crate::images::DiskOrigin::Image { image_id, .. } if *image_id == img.id));
+        let me = self.local_node_id();
+        let disks = self
+            .images
+            .list_disks()
+            .iter()
+            .any(|d| self.disk_needs_image_on(d, &img.id, &me));
         if disks {
             return true;
         }
