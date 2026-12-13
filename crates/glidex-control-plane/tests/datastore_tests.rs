@@ -592,13 +592,13 @@ async fn a_linked_disk_on_a_shared_datastore_overlays_the_datastores_copy() {
     let images = h.app.manager.images();
     let base = images.image_path(id);
     std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    let out = std::process::Command::new("qemu-img")
-        .args(["create", "-q", "-f", "qcow2"])
-        .arg(&base)
-        .arg("64M")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
+    glidex_control_plane::images::qemu_img::run_command(
+        std::process::Command::new("qemu-img")
+            .args(["create", "-q", "-f", "qcow2"])
+            .arg(&base)
+            .arg("64M"),
+    )
+    .unwrap();
     let sha = glidex_control_plane::images::download::sha256_path(&base).unwrap();
     let size = std::fs::metadata(&base).unwrap().len();
     let img = json!({
@@ -764,15 +764,13 @@ async fn disks_move_between_datastores() {
     let images = h.app.manager.images();
     let base = images.image_path(id);
     std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-    assert!(
+    glidex_control_plane::images::qemu_img::run_command(
         std::process::Command::new("qemu-img")
             .args(["create", "-q", "-f", "qcow2"])
             .arg(&base)
-            .arg("64M")
-            .status()
-            .unwrap()
-            .success()
-    );
+            .arg("64M"),
+    )
+    .unwrap();
     let sha = glidex_control_plane::images::download::sha256_path(&base).unwrap();
     let size = std::fs::metadata(&base).unwrap().len();
     let img = json!({
@@ -978,10 +976,13 @@ async fn lvm_disks_on_a_real_pool() {
         .args(["-o", "-n", "1:2048:+32M", "-t", "1:8300"])
         .stdout(std::process::Stdio::null())
         .arg(&raw));
-    sh(std::process::Command::new("qemu-img")
-        .args(["convert", "-q", "-f", "raw", "-O", "qcow2"])
-        .arg(&raw)
-        .arg(&base));
+    glidex_control_plane::images::qemu_img::run_command(
+        std::process::Command::new("qemu-img")
+            .args(["convert", "-q", "-f", "raw", "-O", "qcow2"])
+            .arg(&raw)
+            .arg(&base),
+    )
+    .unwrap();
     let sha = glidex_control_plane::images::download::sha256_path(&base).unwrap();
     let img = json!({
         "id": img_id, "name": img_id, "kind": "disk",

@@ -292,13 +292,11 @@ mod tests {
     }
 
     fn qemu_img(args: &[&str]) {
-        let out = Command::new("qemu-img").args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "qemu-img {:?}: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
+        // Through run_command: a half-ended qemu-img would hang `output()`
+        // (#835).
+        if let Err(e) = qemu_img::run_command(Command::new("qemu-img").args(args)) {
+            panic!("qemu-img {args:?}: {e}");
+        }
     }
 
     /// A work directory with `make` building its input at the given path.
