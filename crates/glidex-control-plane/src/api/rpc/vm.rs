@@ -212,6 +212,18 @@ impl VmService for Svc {
         .await
     }
 
+    async fn create_forks(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, CreateForksRequest>,
+    ) -> ServiceResult<CreateForksResponse> {
+        let req = req.to_owned_message();
+        unary(&self.app, &ctx, |c| async move {
+            svc::create_forks(&c.expect("authenticated operation"), req).await
+        })
+        .await
+    }
+
     async fn create_checkpoint(
         &self,
         ctx: RequestContext,
