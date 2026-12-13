@@ -703,6 +703,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "connectrpc"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "179d899e8b2aa52194add45e0b7e66d6e47dfd46f56233c37b1b5770876cbf1e"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "buffa",
+ "bytes",
+ "flate2",
+ "futures",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "percent-encoding",
+ "pin-project",
+ "serde",
+ "serde_json",
+ "sync_wrapper",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tower-http 0.6.11",
+ "tracing",
+ "wasm-bindgen-futures",
+ "zstd 0.13.4",
+]
+
+[[package]]
 name = "connectrpc-build"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -738,7 +771,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d20fc0ce78972ca7473b961953a8d57f5fd5943b184c65c971a96305f28bbebb"
 dependencies = [
  "buffa",
- "connectrpc",
+ "connectrpc 0.9.1",
  "futures",
  "http-body",
  "serde",
@@ -749,13 +782,13 @@ dependencies = [
 
 [[package]]
 name = "connectrpc-reflection"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97d238bfbb8155bfa144b62b2f03b8285063c59cbdcba53b14dfb93b68e6673a"
+checksum = "4b30b0285aff562a8b3dcfc6797b2a0f6fc1dbe4cf044a3d80691c0a560c1e05"
 dependencies = [
  "buffa",
  "buffa-descriptor",
- "connectrpc",
+ "connectrpc 0.10.0",
  "futures",
  "http-body",
  "serde",
@@ -1393,7 +1426,7 @@ version = "0.0.10-dev"
 dependencies = [
  "buffa",
  "buffa-types",
- "connectrpc",
+ "connectrpc 0.9.1",
  "connectrpc-build",
  "prost-reflect",
  "protox",
@@ -1450,7 +1483,7 @@ dependencies = [
  "buffa-types",
  "bytes",
  "cedar-policy",
- "connectrpc",
+ "connectrpc 0.9.1",
  "connectrpc-health",
  "connectrpc-reflection",
  "dirs",
@@ -1786,7 +1819,7 @@ dependencies = [
  "buffa-types",
  "clap",
  "colored",
- "connectrpc",
+ "connectrpc 0.9.1",
  "dirs",
  "futures-util",
  "glidex-api",
@@ -2004,7 +2037,7 @@ source = "git+https://github.com/CMKL-APEX/hyperstor?rev=2d438d81a4fb6288fcf8df5
 dependencies = [
  "buffa",
  "buffa-types",
- "connectrpc",
+ "connectrpc 0.9.1",
  "connectrpc-build",
  "protox",
  "serde",
