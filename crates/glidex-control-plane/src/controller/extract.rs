@@ -291,6 +291,9 @@ impl VmManager {
                 phase: CachePhase::Ready,
                 extracted: Some(k),
                 home: false,
+                raw_sha256: None,
+                volume: None,
+                derived: false,
                 ..
             }) => {
                 k.apply(img);
@@ -384,6 +387,9 @@ impl VmManager {
                         error: String::new(),
                         extracted: Some(kernel),
                         home: false,
+                        raw_sha256: None,
+                        volume: None,
+                        derived: false,
                     },
                     Err(e) => {
                         tracing::warn!(image = %task_id, "kernel extraction failed: {e}");
@@ -394,6 +400,9 @@ impl VmManager {
                             error: e.to_string(),
                             extracted: None,
                             home: false,
+                            raw_sha256: None,
+                            volume: None,
+                            derived: false,
                         }
                     }
                 };

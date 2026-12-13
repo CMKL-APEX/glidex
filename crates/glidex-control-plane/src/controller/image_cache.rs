@@ -5,7 +5,9 @@
 //! A node gets its copy from a shared datastore's copy it reaches, the
 //! images' home first (spec/36-image-service.md §7), else from a node that
 //! has one, over the node API, and checks it against the digest in the
-//! record before using it. (The plan
+//! record before using it. From a hyperstor home's raw volume (I12, I13)
+//! it reads, checks the raw digest and converts: that copy is derived,
+//! and serves no other node. (The plan
 //! has each node download from the source; copying from a holder keeps one
 //! pull per image and the same check.)
 
@@ -39,6 +41,17 @@ pub struct CacheRow {
     /// home, let go once it isn't and no linked disk there uses it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub home: bool,
+    /// A raw copy's content sha256 (a hyperstor home's image volume,
+    /// spec/36-image-service.md I12, I13): what a node reading it checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_sha256: Option<String>,
+    /// The hyperstor volume a block datastore's copy is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<String>,
+    /// A node's copy converted from a raw copy (I13): not the image's
+    /// bytes, so never a source for another node.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub derived: bool,
 }
 
 fn cache_key(image: &str, node: &str) -> String {
@@ -345,7 +358,7 @@ impl VmManager {
         let mut nodes: Vec<String> = self
             .image_caches(&img.id)
             .into_iter()
-            .filter(|(n, r)| *n != me && r.phase == CachePhase::Ready)
+            .filter(|(n, r)| *n != me && r.phase == CachePhase::Ready && !r.derived)
             .map(|(n, _)| n)
             .collect();
         for n in self.others_reaching_a_copy(&img.id) {
@@ -364,12 +377,22 @@ impl VmManager {
         })
     }
 
-    /// Whether another node has a ready copy of image `id`.
+    /// Whether another node has a ready copy of image `id` that is the
+    /// image's bytes (not one converted from a raw copy, I13).
     pub(crate) fn held_by_a_node(&self, id: &str) -> bool {
         let me = self.local_node_id();
         self.image_caches(id)
             .iter()
-            .any(|(n, r)| *n != me && r.phase == CachePhase::Ready)
+            .any(|(n, r)| *n != me && r.phase == CachePhase::Ready && !r.derived)
+    }
+
+    /// Whether this node's copy of image `id` was converted from a raw
+    /// copy (I13): it serves no other node.
+    pub(crate) fn own_copy_derived(&self, id: &str) -> bool {
+        let me = self.local_node_id();
+        self.image_cache_rows(id)
+            .iter()
+            .any(|(n, r)| *n == me && r.derived)
     }
 
     /// Whether image `id`'s bytes are kept somewhere other than this node:
@@ -444,6 +467,9 @@ impl VmManager {
                         error: String::new(),
                         extracted: None,
                         home: false,
+                        raw_sha256: None,
+                        volume: None,
+                        derived: row.as_ref().is_some_and(|r| r.derived),
                     }),
                 )?;
             }
@@ -455,8 +481,15 @@ impl VmManager {
             return Ok(None);
         }
         // A shared datastore's copy (the images' home first) when this
-        // node reaches one; else a node with a copy.
+        // node reaches one; else a raw one it reaches (a hyperstor home's
+        // volume, I12); else a node with a copy.
         let home = self.shared_file_here(&img.id);
+        if home.is_none()
+            && img.kind == crate::images::ImageKind::Disk
+            && let Some((ds, volume, raw_sha256)) = self.raw_copy_here(&img.id)
+        {
+            return self.fill_from_raw(img, &ds, &volume, &raw_sha256).await;
+        }
         let holder = match home {
             Some(_) => None,
             None => match self.holder_of(img) {
@@ -480,6 +513,9 @@ impl VmManager {
                 error: String::new(),
                 extracted: None,
                 home: false,
+                raw_sha256: None,
+                volume: None,
+                derived: false,
             }),
         )?;
         let mut result: Result<u64, String> = Ok(0);
@@ -574,6 +610,9 @@ impl VmManager {
                         error: String::new(),
                         extracted: None,
                         home: false,
+                        raw_sha256: None,
+                        volume: None,
+                        derived: false,
                     }),
                 )?;
                 // Disks and VMs waiting for the file.
@@ -597,8 +636,97 @@ impl VmManager {
                         error: e,
                         extracted: None,
                         home: false,
+                        raw_sha256: None,
+                        volume: None,
+                        derived: false,
                     }),
                 )?;
+                Ok(Some(Duration::from_secs(30)))
+            }
+        }
+    }
+
+    /// This node's copy of disk image `img` from raw copy `volume` in
+    /// hyperstor datastore `ds` (spec/36-image-service.md I13): read with
+    /// `hsctl read-volume`, checked against `raw_sha256`, converted to
+    /// qcow2, and recorded as derived.
+    async fn fill_from_raw(
+        &self,
+        img: &Image,
+        ds: &crate::datastore::record::Datastore,
+        volume: &str,
+        raw_sha256: &str,
+    ) -> Next {
+        let row = |phase, bytes, error: String| CacheRow {
+            phase,
+            bytes,
+            verified_at: if bytes > 0 { crate::tenancy::now() } else { 0 },
+            error,
+            extracted: None,
+            home: false,
+            raw_sha256: None,
+            volume: None,
+            derived: true,
+        };
+        self.put_cache_row(
+            &img.id,
+            Some(row(CachePhase::Downloading, 0, String::new())),
+        )?;
+        let Some(driver) = crate::datastore::hyperstor::HyperstorDriver::of(ds, None) else {
+            return Ok(None);
+        };
+        let dest = self.images.image_file(img);
+        let (volume, want, size) = (
+            volume.to_string(),
+            raw_sha256.to_string(),
+            img.virtual_size_bytes,
+        );
+        let d = dest.clone();
+        let done = tokio::task::spawn_blocking(move || -> Result<u64, String> {
+            let raw = d.with_extension("raw.part");
+            let part = d.with_extension("cache.part");
+            let r = (|| {
+                driver
+                    .read_volume(&volume, size, &raw)
+                    .map_err(|e| e.to_string())?;
+                let have = crate::datastore::hyperstor::raw_digest(&raw, size)
+                    .map_err(|e| e.to_string())?;
+                if have != want {
+                    return Err(format!(
+                        "volume {volume} does not match the home copy's raw digest"
+                    ));
+                }
+                use crate::images::qemu_img::{DiskFormat, convert};
+                convert(&raw, DiskFormat::Raw, &part, DiskFormat::Qcow2)
+                    .map_err(|e| e.to_string())?;
+                std::fs::rename(&part, &d).map_err(|e| format!("{}: {e}", d.display()))?;
+                std::fs::metadata(&d)
+                    .map(|m| m.len())
+                    .map_err(|e| e.to_string())
+            })();
+            let _ = std::fs::remove_file(&raw);
+            let _ = std::fs::remove_file(&part);
+            r
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        match done {
+            Ok(bytes) => {
+                tracing::info!(image = %img.name, datastore = %ds.name, "copy converted from the image's raw home copy");
+                self.put_cache_row(&img.id, Some(row(CachePhase::Ready, bytes, String::new())))?;
+                for d in self.images.list_disks() {
+                    if matches!(&d.origin, crate::images::DiskOrigin::Image { image_id, .. } if *image_id == img.id)
+                    {
+                        self.queue
+                            .add(crate::controller::queue::Key::Disk(d.id.clone()));
+                    }
+                }
+                Ok(None)
+            }
+            Err(e) => {
+                tracing::warn!(image = %img.name, datastore = %ds.name, "filling from the raw home copy: {}", e);
+                self.put_cache_row(&img.id, Some(row(CachePhase::Failed, 0, e)))?;
                 Ok(Some(Duration::from_secs(30)))
             }
         }

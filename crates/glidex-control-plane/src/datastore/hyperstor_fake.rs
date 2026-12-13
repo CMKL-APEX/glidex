@@ -2,7 +2,12 @@
 //! it (spec/24-storage.md S41): mutual TLS on loopback with certificates
 //! from a root of its own, Connect over protobuf, and the calls a move
 //! between two pools makes: `ListVolumes`, `MoveVolume`, and the
-//! operations' `GetOperation`, `ListOperations` and `CancelOperation`.
+//! operations' `GetOperation`, `ListOperations` and `CancelOperation`;
+//! and those an image volume takes (spec/36-image-service.md I12):
+//! `CreateVolume`, `DeleteVolume`, `ListSnapshots`, `CreateSnapshot`,
+//! `ListTrash` (always empty: a deleted volume is gone at once) and
+//! `PurgeFromTrash`. [`fake_ctl`] is an `hsctl` that keeps each volume's
+//! bytes in a file.
 //! Every call is recorded by name, so a test can say what was never
 //! asked (`DeleteVolume`). Any other call is answered `unimplemented`.
 //!
@@ -49,6 +54,10 @@ pub struct State {
     pub calls: Vec<String>,
     /// `MoveVolume`'s refusal: its Connect code and message.
     pub refuse_move: Option<(&'static str, String)>,
+    /// Volume id → its name, for volumes `CreateVolume` made.
+    pub names: BTreeMap<String, String>,
+    /// Volume id → its snapshots `(name, epoch)`.
+    pub snapshots: BTreeMap<String, Vec<(String, u64)>>,
 }
 
 pub struct FakeHyperstor {
@@ -121,7 +130,7 @@ fn answer(state: &Mutex<State>, method: &str, body: &[u8]) -> (u16, &'static str
                         id: id.clone(),
                         pool: *p,
                         size: 1 << 30,
-                        name: id.clone(),
+                        name: s.names.get(id).cloned().unwrap_or_else(|| id.clone()),
                         state: "active".into(),
                         ..Default::default()
                     })
@@ -194,6 +203,74 @@ fn answer(state: &Mutex<State>, method: &str, body: &[u8]) -> (u16, &'static str
             }
             ok(&op_pb(o))
         }
+        "CreateVolume" => {
+            let req = match pb::CreateVolumeRequest::decode_from_slice(body) {
+                Ok(r) => r,
+                Err(e) => return bad(e),
+            };
+            if s.volumes.contains_key(&req.id) {
+                return error("already_exists", &format!("volume {} exists", req.id));
+            }
+            s.volumes.insert(req.id.clone(), req.pool);
+            s.names.insert(req.id.clone(), req.name.clone());
+            ok(&pb::CreateVolumeResponse::default())
+        }
+        "DeleteVolume" => {
+            let req = match pb::DeleteVolumeRequest::decode_from_slice(body) {
+                Ok(r) => r,
+                Err(e) => return bad(e),
+            };
+            if s.volumes.remove(&req.id).is_none() {
+                return error("not_found", &format!("no volume {}", req.id));
+            }
+            s.names.remove(&req.id);
+            s.snapshots.remove(&req.id);
+            ok(&pb::DeleteVolumeResponse::default())
+        }
+        "ListSnapshots" => {
+            let req = match pb::ListSnapshotsRequest::decode_from_slice(body) {
+                Ok(r) => r,
+                Err(e) => return bad(e),
+            };
+            ok(&pb::ListSnapshotsResponse {
+                snapshots: s
+                    .snapshots
+                    .get(&req.id)
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, epoch)| pb::Snapshot {
+                        epoch: *epoch,
+                        name: name.clone(),
+                        state: "active".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        }
+        "CreateSnapshot" => {
+            let req = match pb::CreateSnapshotRequest::decode_from_slice(body) {
+                Ok(r) => r,
+                Err(e) => return bad(e),
+            };
+            if !s.volumes.contains_key(&req.id) {
+                return error("not_found", &format!("no volume {}", req.id));
+            }
+            let snaps = s.snapshots.entry(req.id.clone()).or_default();
+            let epoch = snaps.len() as u64 + 1;
+            snaps.push((req.name.clone(), epoch));
+            ok(&pb::CreateSnapshotResponse {
+                snapshot: buffa::MessageField::some(pb::Snapshot {
+                    epoch,
+                    name: req.name,
+                    state: "active".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        }
+        "ListTrash" => ok(&pb::ListTrashResponse::default()),
+        "PurgeFromTrash" => error("not_found", "nothing in the trash"),
         _ => error(
             "unimplemented",
             &format!("the fake doesn't answer {method}"),
@@ -359,5 +436,94 @@ impl FakeHyperstor {
                 o.message = why.into();
             }
         });
+    }
+}
+
+/// An `hsctl` for tests: `write-volume` and `read-volume` on files named
+/// for the volumes in `dir` (the script is `dir/hsctl`).
+pub fn fake_ctl(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let ctl = dir.join("hsctl");
+    let script = format!(
+        r#"#!/bin/sh
+# --map M <verb> --id V --offset O (--file F [--sparse] | --size S --out F)
+shift 2; verb=$1; shift
+vol= off=0 size= file= out=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --id) vol=$2; shift 2;;
+    --offset) off=$2; shift 2;;
+    --size) size=$2; shift 2;;
+    --file) file=$2; shift 2;;
+    --out) out=$2; shift 2;;
+    *) shift;;
+  esac
+done
+v="{dir}/vol-$vol"
+case "$verb" in
+  write-volume) dd if="$file" of="$v" bs=4096 seek=$((off / 4096)) conv=notrunc,sparse status=none;;
+  read-volume) [ -f "$v" ] || {{ echo "no volume $vol" >&2; exit 1; }}
+    dd if="$v" of="$out" bs=4096 skip=$((off / 4096)) count=$((size / 4096)) status=none;;
+  *) echo "the fake doesn't do $verb" >&2; exit 1;;
+esac
+"#,
+        dir = dir.display()
+    );
+    std::fs::write(&ctl, script).unwrap();
+    std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ctl
+}
+
+/// A secrets key in memory: what a server's opens hyperstor identities'
+/// keys with.
+#[derive(Default)]
+pub struct FakeSecrets(Mutex<std::collections::HashMap<(String, String), String>>);
+
+impl crate::cluster::runtime::SecretsKey for FakeSecrets {
+    fn kek(
+        &self,
+    ) -> (
+        zeroize::Zeroizing<Vec<u8>>,
+        Option<zeroize::Zeroizing<Vec<u8>>>,
+    ) {
+        (zeroize::Zeroizing::new(vec![7; 32]), None)
+    }
+    fn install_kek(&self, _: &[u8], _: Option<&[u8]>) -> Result<(), String> {
+        Ok(())
+    }
+    fn can_rotate(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn rewrap(&self) -> Result<usize, String> {
+        Ok(0)
+    }
+    fn kek_id(&self) -> String {
+        "test".into()
+    }
+    fn seal_value(&self, owner: &str, field: &str, value: &str) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert((owner.into(), field.into()), value.into());
+        Ok(())
+    }
+    fn open_value(
+        &self,
+        owner: &str,
+        field: &str,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, String> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .get(&(owner.to_string(), field.to_string()))
+            .map(|v| zeroize::Zeroizing::new(v.clone())))
+    }
+    fn forget_value(&self, owner: &str, field: &str) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .remove(&(owner.to_string(), field.to_string()));
+        Ok(())
     }
 }

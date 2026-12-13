@@ -895,6 +895,25 @@ made from the old one, and the old one goes once the new one is ready.
 With the home cleared, a former home's copy stays while it holds the
 only copy of an image.
 
+#### A hyperstor home
+
+With a `hyperstor` home, an image's home copy is its **image volume**,
+raw, with its `golden` snapshot: the volume that linked disks on that
+datastore are cloned from, so they need no other copy. The leader makes
+it from a checked copy of the image and records the sha256 of the raw
+content. A volume that was already there, made for a linked disk, is
+read back and must hold the image.
+
+A node that needs the image reads the volume with `hsctl read-volume`,
+checks it against that sha256 and converts it to qcow2. Its copy is not
+the image's original bytes, so it never serves another node: a node
+that doesn't reach the datastore gets the image from a node holding the
+original bytes, or from a `shared-dir` copy.
+
+Moving the home from `hyperstor` to `shared-dir` after node copies have
+gone isn't handled yet: the new home's copy waits for a node holding
+the original bytes, and the volume stays meanwhile.
+
 Firmware and kernel images get no home copy yet.
 
 ## Who may use a datastore

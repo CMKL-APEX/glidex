@@ -9,6 +9,8 @@
 pub mod checkpoint;
 pub mod disk;
 pub mod extract;
+#[cfg(test)]
+mod home_hyperstor_tests;
 pub mod image;
 pub mod image_cache;
 pub mod migration;
