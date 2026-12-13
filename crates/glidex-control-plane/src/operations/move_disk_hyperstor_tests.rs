@@ -8,68 +8,13 @@
 use super::State;
 use super::runner::{Act, Next, advance};
 use crate::datastore::hyperstor::{HsState, volume_id};
-use crate::datastore::hyperstor_fake::{CLUSTER, FakeHyperstor};
+use crate::datastore::hyperstor_fake::{CLUSTER, FakeHyperstor, FakeSecrets};
 use crate::datastore::record::{self, Datastore};
 use crate::images::qemu_img::DiskFormat;
 use crate::images::{CloneMode, Disk, DiskOrigin};
 use crate::state::VmManager;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
-
-/// A secrets key in memory: what a server's opens the identities' keys
-/// with.
-#[derive(Default)]
-struct Secrets(Mutex<HashMap<(String, String), String>>);
-
-impl crate::cluster::runtime::SecretsKey for Secrets {
-    fn kek(
-        &self,
-    ) -> (
-        zeroize::Zeroizing<Vec<u8>>,
-        Option<zeroize::Zeroizing<Vec<u8>>>,
-    ) {
-        (zeroize::Zeroizing::new(vec![7; 32]), None)
-    }
-    fn install_kek(&self, _: &[u8], _: Option<&[u8]>) -> Result<(), String> {
-        Ok(())
-    }
-    fn can_rotate(&self) -> Result<(), String> {
-        Ok(())
-    }
-    fn rewrap(&self) -> Result<usize, String> {
-        Ok(0)
-    }
-    fn kek_id(&self) -> String {
-        "test".into()
-    }
-    fn seal_value(&self, owner: &str, field: &str, value: &str) -> Result<(), String> {
-        self.0
-            .lock()
-            .unwrap()
-            .insert((owner.into(), field.into()), value.into());
-        Ok(())
-    }
-    fn open_value(
-        &self,
-        owner: &str,
-        field: &str,
-    ) -> Result<Option<zeroize::Zeroizing<String>>, String> {
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .get(&(owner.to_string(), field.to_string()))
-            .map(|v| zeroize::Zeroizing::new(v.clone())))
-    }
-    fn forget_value(&self, owner: &str, field: &str) -> Result<(), String> {
-        self.0
-            .lock()
-            .unwrap()
-            .remove(&(owner.to_string(), field.to_string()));
-        Ok(())
-    }
-}
 
 /// A standalone manager (operations on; its controllers don't run, so a
 /// test runs the mover's round) with three hyperstor datastores of the
@@ -79,7 +24,7 @@ async fn manager(fake: &FakeHyperstor) -> (tempfile::TempDir, Arc<VmManager>) {
     let dir = tempfile::tempdir().unwrap();
     let m = VmManager::with_db_path(dir.path().join("t.db")).unwrap();
     assert!(m.operations_supported());
-    let secrets = Arc::new(Secrets::default());
+    let secrets = Arc::new(FakeSecrets::default());
     for (id, pool, cluster) in [
         ("hs-a", 1, CLUSTER),
         ("hs-b", 2, CLUSTER),

@@ -7638,8 +7638,10 @@ impl crate::cluster::runtime::NodeHandlers for HandlersOf {
             // Without a copy of its own, a node serves a shared datastore's
             // it reaches, the images' home first (spec/36-image-service.md §7).
             ("main", _) => {
+                // A copy converted from a raw copy is not the image's
+                // bytes (I13).
                 let own = m.images.image_file(&img);
-                if own.exists() {
+                if own.exists() && !m.own_copy_derived(&img.id) {
                     return Some(own);
                 }
                 return m.shared_file_here(&img.id);

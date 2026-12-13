@@ -181,6 +181,21 @@ pub fn ctl_path() -> PathBuf {
     )
 }
 
+/// Tests' `hsctl`s by the map address their datastores name
+/// (`hyperstor_fake::fake_ctl`): drivers of those run it.
+#[cfg(test)]
+pub(crate) static TEST_CTL: std::sync::Mutex<std::collections::BTreeMap<String, PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The `hsctl` a driver for map service `map` runs.
+fn ctl_for(_map: &str) -> PathBuf {
+    #[cfg(test)]
+    if let Some(p) = TEST_CTL.lock().unwrap().get(_map) {
+        return p.clone();
+    }
+    ctl_path()
+}
+
 /// [`ctl_path`] from the variable's value and `PATH`.
 fn ctl_from(named: Option<std::ffi::OsString>, path: Option<std::ffi::OsString>) -> PathBuf {
     if let Some(p) = named {
@@ -318,6 +333,37 @@ fn id_of(id: &str, domain: &str) -> String {
         Ok(u) => u.simple().to_string(),
         Err(_) => hyperstor_pki::sha256_hex(format!("{domain}{id}").as_bytes())[..32].to_string(),
     }
+}
+
+/// The sha256 of raw image `file` as a `size`-byte volume holds it: its
+/// bytes, then zeros to `size` (a volume is never shorter than the image;
+/// a file is never longer than its volume). Blocks.
+pub fn raw_digest(file: &Path, size: u64) -> Result<String, ImageError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(file)
+        .map_err(|e| ImageError::Io(format!("{}: {e}", file.display())))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut n: u64 = 0;
+    while n < size {
+        let want = buf.len().min((size - n) as usize);
+        let got = f
+            .read(&mut buf[..want])
+            .map_err(|e| ImageError::Io(format!("{}: {e}", file.display())))?;
+        if got == 0 {
+            break;
+        }
+        h.update(&buf[..got]);
+        n += got as u64;
+    }
+    buf.fill(0);
+    while n < size {
+        let want = buf.len().min((size - n) as usize);
+        h.update(&buf[..want]);
+        n += want as u64;
+    }
+    Ok(crate::cluster::pki::hex(&h.finalize()))
 }
 
 /// The path the partition code reads and writes `volume` through.
@@ -541,13 +587,13 @@ impl HyperstorDriver {
         identity: Option<Identity>,
     ) -> Self {
         Self {
+            ctl: ctl_for(&map),
             api,
             map,
             pool,
             datastore,
             identity,
             vhost_dir: vhost_dir(),
-            ctl: ctl_path(),
             node: String::new(),
         }
     }
@@ -977,7 +1023,8 @@ impl HyperstorDriver {
     }
 
     /// A `size`-byte volume `id` holding image `file` (any format qemu-img
-    /// reads), written with zero blocks skipped.
+    /// reads), written with zero blocks skipped. Returns the sha256 of the
+    /// raw content written (spec/36-image-service.md I13).
     fn fill_from_image(
         &self,
         id: &str,
@@ -985,7 +1032,7 @@ impl HyperstorDriver {
         file: &Path,
         size: u64,
         project: Option<&str>,
-    ) -> Result<(), ImageError> {
+    ) -> Result<String, ImageError> {
         // Converted first, so that the volume exists only while it is
         // written (holding its lease: another worker sees it filling).
         let tmp = tempfile::Builder::new()
@@ -994,6 +1041,7 @@ impl HyperstorDriver {
             .map_err(|e| ImageError::Io(format!("temporary directory: {e}")))?;
         let raw = tmp.path().join("image.raw");
         qemu_img::convert(file, DiskFormat::Qcow2, &raw, DiskFormat::Raw)?;
+        let digest = raw_digest(&raw, size)?;
         self.create(id, name, size, project)?;
         let r = write_region_with(
             &self.ctl,
@@ -1005,7 +1053,7 @@ impl HyperstorDriver {
         if r.is_err() {
             let _ = self.discard(id);
         }
-        r
+        r.map(|()| digest)
     }
 
     /// The image volume for `image_id`, with its `golden` snapshot, made
@@ -1018,6 +1066,18 @@ impl HyperstorDriver {
         file: &Path,
         size: u64,
     ) -> Result<(String, u64), ImageError> {
+        self.image_volume_made(image_id, file, size)
+            .map(|(id, epoch, _)| (id, epoch))
+    }
+
+    /// [`Self::image_volume`], with the raw content's sha256 when this
+    /// call wrote it.
+    fn image_volume_made(
+        &self,
+        image_id: &str,
+        file: &Path,
+        size: u64,
+    ) -> Result<(String, u64, Option<String>), ImageError> {
         let id = self.image_volume_of(image_id)?;
         let deadline = std::time::Instant::now() + Duration::from_secs(30 * 60);
         // Each round makes progress or waits; a few rounds of another
@@ -1033,7 +1093,7 @@ impl HyperstorDriver {
             match self.volume(&id)? {
                 Some(_) => {
                     if let Some(epoch) = self.golden(&id)? {
-                        return Ok((id, epoch));
+                        return Ok((id, epoch, None));
                     }
                     let v = self.volume(&id)?;
                     let filling = v.as_ref().is_some_and(|v| !v.attached_by.is_empty());
@@ -1056,18 +1116,18 @@ impl HyperstorDriver {
                     self.free_id(&id)?;
                     // Shared by every project's disks: in hyperstor's
                     // `default` (S33).
-                    match self.fill_from_image(
+                    let digest = match self.fill_from_image(
                         &id,
                         &self.image_volume_name(image_id),
                         file,
                         size,
                         None,
                     ) {
-                        Ok(()) => {}
+                        Ok(d) => d,
                         // Another worker made it first.
                         Err(ImageError::Io(m)) if m.contains("exists") => continue,
                         Err(e) => return Err(e),
-                    }
+                    };
                     let (vid, name) = (id.clone(), GOLDEN.to_string());
                     let snap = self.call(|c| {
                         let (id, name) = (vid.clone(), name.clone());
@@ -1083,10 +1143,55 @@ impl HyperstorDriver {
                     })?;
                     let epoch =
                         snap.ok_or_else(|| ImageError::Io("no snapshot in the answer".into()))?;
-                    return Ok((id, epoch));
+                    return Ok((id, epoch, Some(digest)));
                 }
             }
         }
+    }
+
+    /// The images' home copy of image `image_id` (spec/36-image-service.md
+    /// I12, I13): its volume, made from `file` (the checked image, any
+    /// format qemu-img reads) when there is none, and the sha256 of its
+    /// raw content. A volume made before (for a linked disk) is read back
+    /// and must hold what `file` converts to. Returns `(volume, raw sha256)`.
+    pub fn home_volume(
+        &self,
+        image_id: &str,
+        file: &Path,
+        size: u64,
+    ) -> Result<(String, String), ImageError> {
+        let (id, _, made) = self.image_volume_made(image_id, file, size)?;
+        if let Some(digest) = made {
+            return Ok((id, digest));
+        }
+        let tmp = tempfile::Builder::new()
+            .prefix(".gx-hyperstor")
+            .tempdir()
+            .map_err(|e| ImageError::Io(format!("temporary directory: {e}")))?;
+        let raw = tmp.path().join("image.raw");
+        qemu_img::convert(file, DiskFormat::Qcow2, &raw, DiskFormat::Raw)?;
+        let want = raw_digest(&raw, size)?;
+        let _ = std::fs::remove_file(&raw);
+        let back = tmp.path().join("volume.raw");
+        self.read_volume(&id, size, &back)?;
+        let have = raw_digest(&back, size)?;
+        if have != want {
+            return Err(ImageError::Io(format!(
+                "image {image_id}'s volume {id} doesn't hold the image"
+            )));
+        }
+        Ok((id, want))
+    }
+
+    /// The first `size` bytes of volume `id` into file `out`.
+    pub fn read_volume(&self, id: &str, size: u64, out: &Path) -> Result<(), ImageError> {
+        read_region_with(
+            &self.ctl,
+            Path::new(&tool_path(&self.map, id)),
+            0,
+            size,
+            out,
+        )
     }
 
     /// Delete image `image_id`'s volume (its golden snapshot with it); one
@@ -1453,13 +1558,15 @@ impl StorageDriver for HyperstorDriver {
                 path,
                 size_bytes,
                 linked: false,
-            } => self.fill_from_image(
-                &id,
-                &disk.name,
-                path,
-                size.max(size_bytes),
-                project_of(disk),
-            ),
+            } => self
+                .fill_from_image(
+                    &id,
+                    &disk.name,
+                    path,
+                    size.max(size_bytes),
+                    project_of(disk),
+                )
+                .map(|_| ()),
             VolumeSource::Image {
                 path,
                 size_bytes,
