@@ -3051,6 +3051,121 @@ async fn every_image_gets_a_copy_in_the_images_home() {
     .await;
 }
 
+/// With the images' home on a shared datastore (spec/36-image-service.md
+/// IM2 task 3): once the home copy is ready the server lets its own copy
+/// go, so the bytes are stored once, the image stays ready, and a node
+/// that wants a copy fills it from the home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn nodes_fill_their_copies_from_the_images_home() {
+    use glidex_control_plane::store::{Origin, TableId};
+    use sha2::{Digest, Sha256};
+    let _one = serial().await;
+    let root = datastore_root();
+    let (server, agent) = server_and_agent().await;
+    let agent_id = agent.manager.local_node_id();
+    let dir = root.join(format!("home-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir(&dir).unwrap();
+    let body = json!({ "name": "home", "path": dir, "driver": "DATASTORE_DRIVER_SHARED_DIR" });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (s, v) = call(&server, "POST", "/datastores", Some(body.clone()), &[]).await;
+        if s == StatusCode::CONFLICT && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        }
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        break;
+    }
+    wait_for("both nodes reaching it", || async {
+        let (_, v) = call(&server, "GET", "/datastores/home", None, &[]).await;
+        v["datastore"]["node_status"]
+            .as_array()
+            .is_some_and(|r| r.len() == 2 && r.iter().all(|r| r["reachable"] == true))
+    })
+    .await;
+
+    // An image only the server holds.
+    let data = vec![6u8; 90_000];
+    let sha = glidex_control_plane::cluster::pki::hex(&Sha256::digest(&data));
+    let id = "img-filled";
+    let img = json!({
+        "id": id, "name": "filled", "kind": "disk", "source": { "kind": "url", "url": "http://example.invalid/x", "expected_sha256": sha },
+        "status": { "state": "ready" }, "format": "qcow2", "virtual_size_bytes": 1048576, "file_size_bytes": data.len(), "sha256": sha,
+        "arch": "x86_64", "created_at": 1,
+    });
+    let on_server = server.manager.images().image_path(id);
+    std::fs::create_dir_all(on_server.parent().unwrap()).unwrap();
+    std::fs::write(&on_server, &data).unwrap();
+    server
+        .manager
+        .database()
+        .write(
+            Origin::Api,
+            |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                tx.open_table(TableId::Images.definition())?
+                    .insert(id, img.to_string().as_bytes())?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let image = || async {
+        call(&server, "GET", &format!("/images/{id}"), None, &[])
+            .await
+            .1
+    };
+    wait_for("the server's copy", || async {
+        image_copies(&image().await)
+            .iter()
+            .any(|c| c["node"].is_string() && c["state"] == "ready")
+    })
+    .await;
+
+    let (s, v) = call(
+        &server,
+        "PUT",
+        "/cluster/settings/images",
+        Some(json!({ "home": "home" })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the home copy, and the server's let go", || async {
+        let c = image_copies(&image().await);
+        c.iter()
+            .any(|c| c["datastore_name"] == "home" && c["state"] == "ready")
+            && !c.iter().any(|c| c["node"].is_string())
+            && !on_server.exists()
+    })
+    .await;
+    // Stored once, and still ready.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let v = image().await;
+    assert_eq!(v["image"]["status"]["state"], "IMAGE_STATE_READY", "{v}");
+    assert!(!on_server.exists());
+
+    // A node that wants a copy fills it from the home.
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/images/{id}/copies"),
+        Some(json!({ "node": "agent1" })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    wait_for("the agent's copy", || async {
+        image_copies(&image().await)
+            .iter()
+            .any(|c| c["node"] == agent_id.as_str() && c["state"] == "ready")
+    })
+    .await;
+    assert_eq!(
+        std::fs::read(agent.manager.images().image_path(id)).unwrap(),
+        data
+    );
+    assert!(!on_server.exists(), "the server's copy came back");
+}
+
 /// A shared datastore (spec/24-storage.md S3): claimed by one node and found
 /// by the other through its marker; a disk on it is bound to no node, made
 /// by its worker, and its worker follows the VM that uses it (S6).

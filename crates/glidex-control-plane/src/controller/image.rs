@@ -204,13 +204,13 @@ impl VmManager {
                     |n: Next| -> Next { n.map(|d| d.or(tending.then(|| Duration::from_secs(10)))) };
                 if self.cluster().is_some()
                     && !self.images.image_file(&img).exists()
-                    && self.image_caches(&img.id).iter().any(|(n, r)| {
-                        *n != self.local_node_id()
-                            && r.phase == crate::controller::image_cache::CachePhase::Ready
-                    })
+                    && self.held_elsewhere(&img.id)
                 {
-                    // Another node has the file: this leader fetches it only if it needs it.
-                    return again(self.reconcile_image_cache(&img).await);
+                    // Another node, or the images' home, has the file: this
+                    // leader fetches it only if it needs it.
+                    let own = self.reconcile_image_cache(&img).await?;
+                    let stores = self.reconcile_store_copies(&img).await?;
+                    return again(Ok(own.or(stores)));
                 }
                 // A published image's files are linked where its project
                 // image's are: here, or by the nodes that have them;
@@ -266,13 +266,8 @@ impl VmManager {
                         "FileFound",
                         "the image's file is back",
                     );
-                } else if self.cluster().is_some()
-                    && self.image_caches(&img.id).iter().any(|(n, r)| {
-                        *n != self.local_node_id()
-                            && r.phase == crate::controller::image_cache::CachePhase::Ready
-                    })
-                {
-                    // Another node has it (§9.2.2).
+                } else if self.cluster().is_some() && self.held_elsewhere(&img.id) {
+                    // Another node, or the images' home, has it (§9.2.2).
                     img.status = ImageStatus::Ready;
                     self.images.put_image(&img)?;
                     self.image_event(
