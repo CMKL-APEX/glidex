@@ -711,7 +711,20 @@ dependencies = [
  "anyhow",
  "buffa",
  "buffa-codegen",
- "connectrpc-codegen",
+ "connectrpc-codegen 0.9.0",
+ "tempfile",
+]
+
+[[package]]
+name = "connectrpc-build"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "029b83b8982dffe347ff15e423636a310a08472b9d2893339625bc76c3663e14"
+dependencies = [
+ "anyhow",
+ "buffa",
+ "buffa-codegen",
+ "connectrpc-codegen 0.10.0",
  "tempfile",
 ]
 
@@ -720,6 +733,22 @@ name = "connectrpc-codegen"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "514a7a6fbe705d532ddf490c221db7bd52c5b94fd691cb257a7c18e5646355bb"
+dependencies = [
+ "anyhow",
+ "buffa",
+ "buffa-codegen",
+ "heck",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "connectrpc-codegen"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c7c7da717d03412c04410a7ae7df484a0bbb6924bd61ec99ce81057889b06f6"
 dependencies = [
  "anyhow",
  "buffa",
@@ -1394,7 +1423,7 @@ dependencies = [
  "buffa",
  "buffa-types",
  "connectrpc",
- "connectrpc-build",
+ "connectrpc-build 0.10.0",
  "prost-reflect",
  "protox",
  "serde",
@@ -2005,7 +2034,7 @@ dependencies = [
  "buffa",
  "buffa-types",
  "connectrpc",
- "connectrpc-build",
+ "connectrpc-build 0.9.0",
  "protox",
  "serde",
 ]

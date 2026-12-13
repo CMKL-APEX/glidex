@@ -20,6 +20,6 @@ serde_json = { workspace = true }
 client = ["connectrpc/client", "connectrpc/client-tls"]
 
 [build-dependencies]
-connectrpc-build = "=0.9.0"
+connectrpc-build = "=0.10.0"
 protox = "0.10"
 prost-reflect = "0.16"
