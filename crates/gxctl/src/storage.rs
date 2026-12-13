@@ -1953,6 +1953,15 @@ fn received(ranges: &[(u64, u64)], from: u64, to: u64) -> bool {
     ranges.iter().any(|&(s, e)| s <= from && to <= e)
 }
 
+/// The project an upload goes into: the command's own `--project`, else the
+/// global `-p`, else the server's default (empty).
+fn upload_project(args: &[&str], global: Option<String>) -> String {
+    flag_value(args, "--project")
+        .map(String::from)
+        .or(global)
+        .unwrap_or_default()
+}
+
 /// `image upload <file> …`: start an upload (or `--resume` one), send the
 /// file's bytes in ranges, and finish it.
 async fn upload(client: &ApiClient, args: &[&str], u: &str) {
@@ -2014,9 +2023,7 @@ async fn upload(client: &ApiClient, args: &[&str], u: &str) {
                 Some(a) => return err(format!("--arch {a}: x86_64 or aarch64")),
             };
             let req = CreateImageUploadRequest {
-                project: flag_value(args, "--project")
-                    .unwrap_or_default()
-                    .to_string(),
+                project: upload_project(args, client.project()),
                 name,
                 size_bytes: size,
                 sha256: Some(sha256),
@@ -2139,6 +2146,15 @@ async fn upload(client: &ApiClient, args: &[&str], u: &str) {
 #[cfg(test)]
 mod upload_tests {
     use super::*;
+
+    #[test]
+    fn an_upload_goes_into_the_global_project_unless_given_its_own() {
+        let args = ["upload", "disk.qcow2"];
+        assert_eq!(upload_project(&args, Some("p".into())), "p");
+        assert_eq!(upload_project(&args, None), "");
+        let own = ["upload", "disk.qcow2", "--project", "q"];
+        assert_eq!(upload_project(&own, Some("p".into())), "q");
+    }
 
     #[test]
     fn ranges_read_across_the_kernel_and_its_initramfs() {
