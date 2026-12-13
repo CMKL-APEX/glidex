@@ -289,6 +289,20 @@ impl VmManager {
             self.disk_retry.lock().unwrap().remove(id);
             return Ok(None);
         };
+        // A linked disk on a block datastore: its image records it (I15).
+        if self.store.database().can_write()
+            && let crate::images::DiskOrigin::Image {
+                image_id,
+                mode: crate::images::CloneMode::Linked,
+            } = &disk.origin
+            && self
+                .images
+                .get_image(image_id)
+                .is_ok_and(|i| !i.linked_disks.contains(&disk.id))
+            && self.images.datastore_is_hyperstor(&disk.datastore)
+        {
+            self.queue.add(Key::Image(image_id.clone()));
+        }
         // A shared disk's worker is the leader's to choose (S6).
         if disk.node.is_none()
             && disk.moving.is_none()

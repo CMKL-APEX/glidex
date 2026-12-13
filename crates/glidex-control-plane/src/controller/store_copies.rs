@@ -298,10 +298,17 @@ impl VmManager {
                 else {
                     continue;
                 };
+                // Deleted linked disks' clones, in the trash, hold it: purged
+                // now that it is to go (I15).
+                let trashed = self.trashed_clones(img);
+                if let Err(e) = purge_clones(&d, &trashed) {
+                    tracing::info!(image = %img.name, datastore = %ds.name, "purging the image volume's deleted clones: {}", e);
+                }
                 match d.delete_image_volume(&img.id) {
                     Ok(()) => {
                         tracing::info!(image = %img.name, datastore = %ds.name, "letting go of a former home's image volume");
                         self.put_store_row(&img.id, &ds_id, None)?;
+                        self.forget_linked_disks(&img.id, &trashed)?;
                     }
                     // Clones still use it (S24).
                     Err(ImageError::Busy(e)) => {
@@ -633,7 +640,7 @@ impl VmManager {
     /// Remove image `id`'s volume from every lvm datastore on this node
     /// (spec/24-storage.md §11.1). One a snapshot still uses stays (stord says
     /// busy); deleting the image waited for its linked disks. Blocks.
-    pub(crate) fn drop_image_volumes(&self, id: &str) {
+    pub(crate) fn drop_image_volumes(&self, id: &str, trashed: &[String]) {
         use crate::datastore::lvm;
         let me = self.local_node_id();
         let Ok(all) = record::list(&self.store.database()) else {
@@ -650,6 +657,10 @@ impl VmManager {
                 else {
                     continue;
                 };
+                // Deleted linked disks' clones, in the trash, hold it (I15).
+                if let Err(e) = purge_clones(&d, trashed) {
+                    tracing::info!(image = %id, datastore = %ds.name, "purging the image volume's deleted clones: {}", e);
+                }
                 match d.delete_image_volume(id) {
                     Ok(()) => {}
                     // A deleted disk's clone, in hyperstor's trash, still
@@ -692,3 +703,58 @@ async fn digest_ok(p: &Path, want: &str) -> bool {
 }
 
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+impl VmManager {
+    /// The linked disks made from image `img`'s volume whose disks are gone:
+    /// their clones wait in hyperstor's trash (I15).
+    pub(crate) fn trashed_clones(&self, img: &Image) -> Vec<String> {
+        img.linked_disks
+            .iter()
+            .filter(|d| self.images.get_disk(d).is_err())
+            .cloned()
+            .collect()
+    }
+
+    /// The leader records image `img`'s linked disks on a hyperstor
+    /// datastore (I15). Whether it added any.
+    pub(crate) fn note_linked_disks(&self, img: &mut Image) -> bool {
+        let mut added = false;
+        for d in self.images.list_disks() {
+            let linked = matches!(&d.origin, DiskOrigin::Image { image_id, mode: CloneMode::Linked } if *image_id == img.id);
+            if linked
+                && !img.linked_disks.contains(&d.id)
+                && self.images.datastore_is_hyperstor(&d.datastore)
+            {
+                img.linked_disks.push(d.id);
+                added = true;
+            }
+        }
+        added
+    }
+
+    /// Image `id`'s purged clones, off its record.
+    fn forget_linked_disks(&self, id: &str, purged: &[String]) -> Result<(), VmManagerError> {
+        if purged.is_empty() {
+            return Ok(());
+        }
+        let Ok(mut img) = self.images.get_image(id) else {
+            return Ok(());
+        };
+        img.linked_disks.retain(|d| !purged.contains(d));
+        self.images.put_image(&img)?;
+        Ok(())
+    }
+}
+
+/// Purges deleted disks' clones from hyperstor's trash; hyperstor lets
+/// them go in the background, and the volume once they are.
+fn purge_clones(
+    d: &crate::datastore::hyperstor::HyperstorDriver,
+    disks: &[String],
+) -> Result<(), ImageError> {
+    use crate::datastore::StorageDriver as _;
+    for id in disks {
+        d.purge_from_trash(id)?;
+    }
+    Ok(())
+}

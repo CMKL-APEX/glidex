@@ -311,3 +311,77 @@ async fn a_linked_disks_worker_lets_its_copy_go_once_the_disk_is_made() {
     assert!(!file.exists(), "let go once the disk is made");
     assert!(own_row(&m, &id).is_none());
 }
+
+/// A deleted linked disk's clone, in hyperstor's trash, holds the image
+/// volume: when the home is cleared the leader purges it, then the volume
+/// goes, and the image forgets the disk (spec/36-image-service.md I15).
+/// While the home stays, the clone stays in the trash.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_former_homes_volume_purges_its_deleted_clones_and_goes() {
+    use crate::datastore::hyperstor::volume_id;
+    use crate::images::{CloneMode, Disk, DiskOrigin};
+    ctl_dir();
+    let fake = FakeHyperstor::start().await;
+    let id = format!("img-{}", uuid::Uuid::new_v4().simple());
+    let (_dir, m, mut img, _) = manager(&fake, &id).await;
+    let volume = image_volume_id(&id, HOME);
+    assert_eq!(m.reconcile_store_copies(&img).await.unwrap(), None);
+    assert_eq!(m.reconcile_image_cache(&img).await.unwrap(), None);
+
+    // A linked disk on the home, recorded by the leader.
+    let mut d = Disk::new(
+        "disk-linked".into(),
+        "disk-linked".into(),
+        "p".into(),
+        DiskFormat::Raw,
+        SIZE,
+        DiskOrigin::Image {
+            image_id: id.clone(),
+            mode: CloneMode::Linked,
+        },
+    );
+    d.datastore = HOME.into();
+    m.images.put_disk(&d).unwrap();
+    assert!(m.note_linked_disks(&mut img));
+    assert!(!m.note_linked_disks(&mut img), "recorded once");
+    assert_eq!(img.linked_disks, vec![d.id.clone()]);
+    // Stored, as the leader's image controller does.
+    m.images.insert_image_with(&img, None).unwrap();
+
+    // The disk deleted: its clone waits in the trash, and nothing purges
+    // it while the home stays.
+    m.images.uncache_disk(&d.id);
+    let clone = volume_id(&d);
+    fake.state
+        .lock()
+        .unwrap()
+        .trashed_clones
+        .insert(volume.clone(), vec![clone.clone()]);
+    assert_eq!(m.reconcile_store_copies(&img).await.unwrap(), None);
+    assert!(fake.pool_of(&volume).is_some());
+    assert!(
+        !fake
+            .state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|c| c == "PurgeFromTrash")
+    );
+
+    // The home cleared: the clone purged, then the volume gone.
+    crate::image_settings::write(
+        &m.database(),
+        &crate::image_settings::ImageClusterSettings {
+            home: None,
+            updated_by: "test".into(),
+            updated_at: 2,
+        },
+    )
+    .unwrap();
+    m.reconcile_store_copies(&img).await.unwrap();
+    assert!(fake.state.lock().unwrap().trashed_clones[&volume].is_empty());
+    assert!(fake.pool_of(&volume).is_none(), "the volume");
+    assert!(home_row(&m, &id).is_none(), "the former home's row");
+    assert!(m.images.get_image(&id).unwrap().linked_disks.is_empty());
+}

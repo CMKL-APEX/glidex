@@ -608,6 +608,7 @@ impl ImageManager {
             deletion_requested_at: None,
             pinned: req.nodes.clone(),
             release: Vec::new(),
+            linked_disks: Vec::new(),
             keep_server_copy: req.keep_server_copy.unwrap_or(true),
             initrd: None,
             cmdline: req.cmdline.clone(),
