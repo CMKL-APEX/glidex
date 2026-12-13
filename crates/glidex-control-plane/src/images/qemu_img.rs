@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Format of a managed disk or image file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -212,29 +212,61 @@ pub fn stoppable<T>(stop: &Stop, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// How long a tool may stay half-ended, its main thread gone but the
+/// process not, before it is killed. A normal exit takes milliseconds.
+const LINGER_LIMIT: Duration = Duration::from_secs(2);
+
 /// Run a command and turn a non-zero exit into `ImageError::Tool`; under a
 /// [`Stop`], `ImageError::Stopped` once it is asked.
+///
+/// A tool that half-ends is killed and run once more. `qemu-img` sometimes
+/// dies of a crash in its main thread while another of its threads lives
+/// on (#782). The process then never exits, and that thread keeps its
+/// output pipes open. Waiting for it, or for the end of its output, would
+/// block for ever. Every tool run here can be run again with the same
+/// result.
 fn run(tool: &Tool, mut cmd: Command) -> Result<Output, ImageError> {
-    let out = match STOP.with(|s| s.borrow().clone()) {
-        None => cmd.output(),
-        Some(stop) => return run_stoppable(tool, cmd, &stop),
-    }
-    .map_err(|e| ImageError::Io(format!("{}: {}", tool.name, e)))?;
+    run_named(tool.name, &mut cmd)
+}
+
+/// [`run`], for a command line built elsewhere (the tests' own `qemu-img`
+/// and `sgdisk` calls), named by its program.
+pub fn run_command(cmd: &mut Command) -> Result<Output, ImageError> {
+    let name = cmd.get_program().to_string_lossy().into_owned();
+    run_named(&name, cmd)
+}
+
+fn run_named(name: &str, cmd: &mut Command) -> Result<Output, ImageError> {
+    let stop = STOP.with(|s| s.borrow().clone()).unwrap_or_default();
+    let out = match run_once(name, cmd, &stop)? {
+        Some(out) => out,
+        None => {
+            tracing::warn!(
+                tool = name,
+                "the tool's main thread ended but the tool did not; killed it, running it again"
+            );
+            run_once(name, cmd, &stop)?.ok_or_else(|| ImageError::Tool {
+                tool: name.to_string(),
+                stderr: "its main thread ended twice without the tool exiting; killed".into(),
+            })?
+        }
+    };
     if !out.status.success() {
-        return Err(tool_failure(tool, &out));
+        return Err(failure(name, &out));
     }
     Ok(out)
 }
 
-/// [`run`] under `stop`: the child is waited for in steps, and killed when
-/// the stop is asked. Its output is read on threads of their own, so a
-/// child that writes much never blocks on a full pipe.
-fn run_stoppable(tool: &Tool, mut cmd: Command, stop: &Stop) -> Result<Output, ImageError> {
-    let stopped = || ImageError::Stopped(format!("{} was stopped", tool.name));
+/// One run of `cmd`, waited for in steps: killed when `stop` is asked
+/// (`ImageError::Stopped`), or when it half-ends (`None`, see [`run`]).
+/// Its output is read on threads of their own, so a child that writes much
+/// never blocks on a full pipe.
+fn run_once(name: &str, cmd: &mut Command, stop: &Stop) -> Result<Option<Output>, ImageError> {
+    let stopped = || ImageError::Stopped(format!("{name} was stopped"));
     if stop.asked() {
         return Err(stopped());
     }
-    let io = |e: std::io::Error| ImageError::Io(format!("{}: {}", tool.name, e));
+    let io = |e: std::io::Error| ImageError::Io(format!("{name}: {e}"));
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -252,36 +284,55 @@ fn run_stoppable(tool: &Tool, mut cmd: Command, stop: &Stop) -> Result<Output, I
     };
     let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
     let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    // Short naps first: most tools end in milliseconds.
+    let mut nap = Duration::from_millis(1);
+    let mut half_ended_at = None;
     let status = loop {
         if let Some(s) = child.try_wait().map_err(io)? {
             break s;
         }
-        if stop.asked() {
+        let half_ended = main_thread_ended(child.id())
+            && half_ended_at.get_or_insert_with(Instant::now).elapsed() >= LINGER_LIMIT;
+        if stop.asked() || half_ended {
             let _ = child.kill();
             let _ = child.wait();
             let _ = (out.join(), err.join());
-            return Err(stopped());
+            return if half_ended { Ok(None) } else { Err(stopped()) };
         }
-        std::thread::sleep(STOP_LOOK);
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(STOP_LOOK);
     };
-    let out = Output {
+    Ok(Some(Output {
         status,
         stdout: out.join().unwrap_or_default(),
         stderr: err.join().unwrap_or_default(),
-    };
-    if !out.status.success() {
-        return Err(tool_failure(tool, &out));
-    }
-    Ok(out)
+    }))
+}
+
+/// Whether child `pid`'s main thread has ended (it is a zombie) though the
+/// child, not yet reaped by us, has not: another of its threads lives on.
+fn main_thread_ended(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| {
+            // `pid (comm) state …`; comm may hold spaces and parentheses.
+            let rest = &s[s.rfind(')')? + 1..];
+            rest.split_whitespace().next().map(|st| st == "Z")
+        })
+        .unwrap_or(false)
 }
 
 pub fn tool_failure(tool: &Tool, out: &Output) -> ImageError {
+    failure(tool.name, out)
+}
+
+fn failure(name: &str, out: &Output) -> ImageError {
     let mut msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if msg.is_empty() {
         msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
     }
     ImageError::Tool {
-        tool: tool.name.to_string(),
+        tool: name.to_string(),
         stderr: msg,
     }
 }
@@ -559,5 +610,112 @@ pub fn growpart(path: &Path, partition: u32) -> Result<GrowOutcome, ImageError> 
         // Exit 1 + NOCHANGE is growpart's "nothing to do".
         Some(1) if stdout.contains("NOCHANGE") => Ok(GrowOutcome::NoChange),
         _ => Err(tool_failure(&GROWPART, &out)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PYTHON: &str = "/usr/bin/python3";
+
+    /// A tool that, for its first `n` runs, half-ends as `qemu-img` did in
+    /// #782: its main thread exits on its own while another thread, with
+    /// the output pipes open, sleeps on. Later runs end normally. Each run
+    /// adds its pid to `runs`.
+    fn half_ending_tool(runs: &Path, n: u32) -> Command {
+        let script = r#"
+import ctypes, os, sys, threading, time
+runs, n, sys_exit = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with open(runs, "a") as f:
+    f.write(f"{os.getpid()}\n")
+with open(runs) as f:
+    run = len(f.read().split())
+if run > n:
+    print("whole")
+    sys.exit(0)
+threading.Thread(target=time.sleep, args=(600,)).start()
+print("half", flush=True)
+ctypes.CDLL(None).syscall(sys_exit, 0)
+"#;
+        let mut cmd = Command::new(PYTHON);
+        cmd.args(["-c", script])
+            .arg(runs)
+            .arg(n.to_string())
+            .arg(libc::SYS_exit.to_string());
+        cmd
+    }
+
+    const FAKE: Tool = Tool {
+        name: "fake-tool",
+        packages: ("", "", ""),
+    };
+
+    /// `run` on a thread of its own, so that a hang fails the test.
+    fn run_within(cmd: Command, limit: Duration) -> Result<Output, ImageError> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(run(&FAKE, cmd)));
+        rx.recv_timeout(limit)
+            .expect("the run never returned: it waits on a half-ended tool")
+    }
+
+    fn pids(runs: &Path) -> Vec<u32> {
+        std::fs::read_to_string(runs)
+            .unwrap()
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_tool_that_half_ends_is_killed_and_run_again() {
+        if !Path::new(PYTHON).exists() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let runs = tmp.path().join("runs");
+        let out = run_within(half_ending_tool(&runs, 1), Duration::from_secs(60)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "whole\n");
+        let pids = pids(&runs);
+        assert_eq!(pids.len(), 2, "{pids:?}");
+        assert!(!Path::new(&format!("/proc/{}", pids[0])).exists());
+    }
+
+    #[test]
+    fn a_tool_that_half_ends_twice_fails() {
+        if !Path::new(PYTHON).exists() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let runs = tmp.path().join("runs");
+        let err = run_within(half_ending_tool(&runs, 2), Duration::from_secs(60)).unwrap_err();
+        assert!(
+            matches!(&err, ImageError::Tool { tool, .. } if tool == "fake-tool"),
+            "{err:?}"
+        );
+        for pid in pids(&runs) {
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "{pid} lives on"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_that_fails_or_succeeds_is_reported_as_before() {
+        let mut ok = Command::new("sh");
+        ok.args(["-c", "echo out; echo err >&2"]);
+        let out = run(&FAKE, ok).unwrap();
+        assert_eq!(
+            (&out.stdout[..], &out.stderr[..]),
+            (&b"out\n"[..], &b"err\n"[..])
+        );
+        let mut bad = Command::new("sh");
+        bad.args(["-c", "echo broken >&2; exit 3"]);
+        let err = run(&FAKE, bad).unwrap_err();
+        assert!(
+            matches!(&err, ImageError::Tool { stderr, .. } if stderr == "broken"),
+            "{err:?}"
+        );
     }
 }
