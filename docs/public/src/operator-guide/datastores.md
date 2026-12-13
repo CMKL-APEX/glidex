@@ -916,6 +916,13 @@ plus that one copy. When the home is cleared or moved, the volume goes
 once that copy is there, and the image is kept as it was before the
 home was set, on that server.
 
+Deleting a linked disk on a hyperstor datastore puts its clone in
+hyperstor's trash, where it can be restored, and the clone still needs
+the image volume. When the volume is to go (the home cleared or moved,
+or the image deleted), glidex first purges from the trash the clones of
+the linked disks made from it, then deletes the volume. Until then,
+those deleted disks can be restored.
+
 An image's copies (the Images page, or `copies` in `GET /images/{id}`)
 show which is which: the volume's entry carries its `raw_sha256`, and
 a node's copy converted from it is marked *converted* (`derived`).

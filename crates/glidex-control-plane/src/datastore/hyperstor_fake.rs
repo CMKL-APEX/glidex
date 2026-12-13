@@ -6,7 +6,7 @@
 //! and those an image volume takes (spec/36-image-service.md I12):
 //! `CreateVolume`, `DeleteVolume`, `ListSnapshots`, `CreateSnapshot`,
 //! `ListTrash` (always empty: a deleted volume is gone at once) and
-//! `PurgeFromTrash`. [`fake_ctl`] is an `hsctl` that keeps each volume's
+//! `PurgeFromTrash` (of the clones a test puts in `trashed_clones`). [`fake_ctl`] is an `hsctl` that keeps each volume's
 //! bytes in a file.
 //! Every call is recorded by name, so a test can say what was never
 //! asked (`DeleteVolume`). Any other call is answered `unimplemented`.
@@ -58,6 +58,9 @@ pub struct State {
     pub names: BTreeMap<String, String>,
     /// Volume id → its snapshots `(name, epoch)`.
     pub snapshots: BTreeMap<String, Vec<(String, u64)>>,
+    /// Volume id → the ids of its clones in the trash, which keep it from
+    /// being deleted until they are purged (spec/36-image-service.md I15).
+    pub trashed_clones: BTreeMap<String, Vec<String>>,
 }
 
 pub struct FakeHyperstor {
@@ -220,6 +223,12 @@ fn answer(state: &Mutex<State>, method: &str, body: &[u8]) -> (u16, &'static str
                 Ok(r) => r,
                 Err(e) => return bad(e),
             };
+            if s.trashed_clones.get(&req.id).is_some_and(|c| !c.is_empty()) {
+                return error(
+                    "failed_precondition",
+                    "the snapshot at epoch 1 has clones (or a rollback) that depend on it",
+                );
+            }
             if s.volumes.remove(&req.id).is_none() {
                 return error("not_found", &format!("no volume {}", req.id));
             }
@@ -270,7 +279,23 @@ fn answer(state: &Mutex<State>, method: &str, body: &[u8]) -> (u16, &'static str
             })
         }
         "ListTrash" => ok(&pb::ListTrashResponse::default()),
-        "PurgeFromTrash" => error("not_found", "nothing in the trash"),
+        "PurgeFromTrash" => {
+            let req = match pb::PurgeFromTrashRequest::decode_from_slice(body) {
+                Ok(r) => r,
+                Err(e) => return bad(e),
+            };
+            let mut found = false;
+            for clones in s.trashed_clones.values_mut() {
+                let before = clones.len();
+                clones.retain(|c| *c != req.id);
+                found |= clones.len() != before;
+            }
+            if found {
+                ok(&pb::PurgeFromTrashResponse::default())
+            } else {
+                error("not_found", "nothing in the trash")
+            }
+        }
         _ => error(
             "unimplemented",
             &format!("the fake doesn't answer {method}"),

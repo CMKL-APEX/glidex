@@ -183,6 +183,14 @@ impl ImageManager {
         Ok(disk)
     }
 
+    /// Whether datastore `id` is a hyperstor one.
+    pub fn datastore_is_hyperstor(&self, id: &str) -> bool {
+        crate::datastore::record::find(&self.db, id)
+            .ok()
+            .flatten()
+            .is_some_and(|d| d.driver.is_hyperstor())
+    }
+
     /// Whether the datastore `key` names (else the default for disks) keeps
     /// block volumes. One that doesn't exist is not: `choose_datastore`
     /// says so.

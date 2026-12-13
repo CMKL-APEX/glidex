@@ -68,7 +68,9 @@ impl VmManager {
             self.drop_store_copies(&img)?;
             let m = self.arc();
             let image = img.id.clone();
-            let _ = tokio::task::spawn_blocking(move || m.drop_image_volumes(&image)).await;
+            let trashed = self.trashed_clones(&img);
+            let _ =
+                tokio::task::spawn_blocking(move || m.drop_image_volumes(&image, &trashed)).await;
             // Every node's copy goes first (§9.2); the record is the leader's to remove.
             if self.cluster().is_some() {
                 self.drop_image_cache(&img)?;
@@ -194,6 +196,11 @@ impl VmManager {
             }
             ImageStatus::Failed { .. } => Ok(None),
             ImageStatus::Ready => {
+                // Linked disks on a hyperstor datastore, whose clones are
+                // purged with the volume (spec/36-image-service.md I15).
+                if self.note_linked_disks(&mut img) {
+                    self.images.put_image(&img)?;
+                }
                 // Copies on chosen nodes, copies let go (§9.2.2).
                 let tending = if self.cluster().is_some() {
                     self.tend_image_copies(&mut img).await?

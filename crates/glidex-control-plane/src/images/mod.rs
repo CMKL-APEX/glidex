@@ -317,6 +317,12 @@ pub struct Image {
     /// copy is gone (§9.2.2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub release: Vec<String>,
+    /// Linked disks made from its image volume on a hyperstor datastore,
+    /// recorded by the leader: a deleted one's clone waits in hyperstor's
+    /// trash and holds the volume, so it is purged when the volume is to
+    /// go (spec/36-image-service.md I15).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_disks: Vec<String>,
     /// `false`: a copy nothing needs nor pins goes once a pinned node has
     /// one (the downloading server's, §9.2.2).
     #[serde(default = "keep_copies", skip_serializing_if = "is_true")]
@@ -2557,6 +2563,7 @@ mod tests {
             deletion_requested_at: None,
             pinned: Vec::new(),
             release: Vec::new(),
+            linked_disks: Vec::new(),
             keep_server_copy: true,
             initrd: None,
             cmdline: None,
