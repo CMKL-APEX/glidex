@@ -910,9 +910,11 @@ the image's original bytes, so it never serves another node: a node
 that doesn't reach the datastore gets the image from a node holding the
 original bytes, or from a `shared-dir` copy.
 
-Moving the home from `hyperstor` to `shared-dir` after node copies have
-gone isn't handled yet: the new home's copy waits for a node holding
-the original bytes, and the volume stays meanwhile.
+Because the volume isn't the image's original bytes, one server keeps
+its copy of them when the others go: the image is stored as its volume
+plus that one copy. When the home is cleared or moved, the volume goes
+once that copy is there, and the image is kept as it was before the
+home was set, on that server.
 
 Firmware and kernel images get no home copy yet.
 

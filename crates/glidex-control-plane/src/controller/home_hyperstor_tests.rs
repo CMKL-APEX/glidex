@@ -211,3 +211,58 @@ async fn a_hyperstor_home_holds_the_image_as_its_volume_and_nodes_convert_it() {
         row.error
     );
 }
+
+/// With a raw home (I14) one copy of the image's bytes stays on a node
+/// when the others go; clearing the home then lets the volume go, since
+/// that copy holds the image.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_raw_home_leaves_one_original_copy_and_goes_when_cleared() {
+    ctl_dir();
+    let fake = FakeHyperstor::start().await;
+    let id = format!("img-{}", uuid::Uuid::new_v4().simple());
+    let (_dir, m, mut img, _) = manager(&fake, &id).await;
+    let volume = image_volume_id(&id, HOME);
+    assert_eq!(m.reconcile_store_copies(&img).await.unwrap(), None);
+    assert_eq!(home_row(&m, &id).unwrap().phase, CachePhase::Ready);
+
+    // This node's copy (written by its reconcile), another node's, and a
+    // derived one.
+    assert_eq!(m.reconcile_image_cache(&img).await.unwrap(), None);
+    let me = m.local_node_id();
+    let mut row = own_row(&m, &id).expect("this node's copy");
+    m.put_cache_row_of(&id, "node-b", Some(row.clone()))
+        .unwrap();
+    row.derived = true;
+    m.put_cache_row_of(&id, "node-c", Some(row)).unwrap();
+
+    m.tend_image_copies(&mut img).await.unwrap();
+    let released = img.release.clone();
+    assert!(released.contains(&"node-c".to_string()), "{released:?}");
+    let kept: Vec<&str> = [me.as_str(), "node-b"]
+        .into_iter()
+        .filter(|n| !released.iter().any(|r| r == n))
+        .collect();
+    assert_eq!(kept.len(), 1, "one original copy kept: {released:?}");
+    // Asked again, the one kept stays.
+    m.tend_image_copies(&mut img).await.unwrap();
+    assert_eq!(img.release, released);
+
+    // The released copies gone; the home cleared: the volume goes, as a
+    // node holds the image's bytes.
+    for n in &released {
+        m.put_cache_row_of(&id, n, None).unwrap();
+    }
+    crate::image_settings::write(
+        &m.database(),
+        &crate::image_settings::ImageClusterSettings {
+            home: None,
+            updated_by: "test".into(),
+            updated_at: 2,
+        },
+    )
+    .unwrap();
+    m.reconcile_store_copies(&img).await.unwrap();
+    assert!(home_row(&m, &id).is_none(), "the former home's row");
+    assert!(fake.pool_of(&volume).is_none(), "the volume");
+    assert!(m.held_elsewhere(&id) || m.held_by_any_node(&id));
+}
