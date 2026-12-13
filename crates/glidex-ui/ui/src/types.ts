@@ -549,6 +549,10 @@ export interface ImageCopy {
   datastore_name?: string;
   /** The images' home copy (spec/36-image-service.md §7). */
   home?: boolean;
+  /** A raw home copy's sha256, which fills from it are checked against (spec/36-image-service.md I12). */
+  raw_sha256?: string;
+  /** Converted from a raw home copy, not the image's original bytes (I13). */
+  derived?: boolean;
 }
 
 export interface ImageInfo {
