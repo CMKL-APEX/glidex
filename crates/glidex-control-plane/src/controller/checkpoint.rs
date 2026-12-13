@@ -6,7 +6,7 @@
 
 use super::queue::Key;
 use crate::hypervisor::HypervisorType;
-use crate::images::Disk;
+use crate::images::{Disk, ImageError};
 use crate::models::{Vm, VmPhase};
 use crate::sandbox::checkpoint::{self, Checkpoint, CheckpointDisk, CheckpointPhase};
 use crate::state::{NewFork, VmManager, VmManagerError, VmOptions};
@@ -253,22 +253,44 @@ impl VmManager {
             None => None,
         };
         let group = c.group.clone();
-        let removed = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        // Its forks' clones, deleted with them, wait in hyperstor's trash
+        // and hold its snapshots: purge them (D24). Forks still there were
+        // refused at the API (D21); a clone whose disk is still there isn't
+        // in the trash.
+        let trashed: Vec<String> = c
+            .fork_disks
+            .iter()
+            .filter(|d| self.images.get_disk(d).is_err())
+            .cloned()
+            .collect();
+        let removed = tokio::task::spawn_blocking(move || -> Result<(), ImageError> {
             match std::fs::remove_dir_all(&dir) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("{}: {e}", dir.display())),
+                Err(e) => return Err(ImageError::Io(format!("{}: {e}", dir.display()))),
             }
             if let (Some(g), Some(s)) = (group, storage) {
-                s.delete_snapshot_group(&g).map_err(|e| e.to_string())?;
+                for d in &trashed {
+                    s.purge_from_trash(d)?;
+                }
+                s.delete_snapshot_group(&g)?;
             }
             Ok(())
         })
         .await
         .map_err(|e| VmManagerError::PersistenceError(e.to_string()))?;
-        if let Err(why) = removed {
-            tracing::warn!(checkpoint = %c.id, "removing a checkpoint: {why}");
-            return Ok(Some(Duration::from_secs(30)));
+        match removed {
+            Ok(()) => {}
+            // Its forks' clones are being purged: hyperstor lets the
+            // snapshots go once they are.
+            Err(ImageError::Busy(why)) => {
+                tracing::info!(checkpoint = %c.id, "removing a checkpoint waits: {why}");
+                return Ok(Some(Duration::from_secs(10)));
+            }
+            Err(why) => {
+                tracing::warn!(checkpoint = %c.id, "removing a checkpoint: {why}");
+                return Ok(Some(Duration::from_secs(30)));
+            }
         }
         checkpoint::remove(&self.database(), &c.id)
             .map_err(|e| VmManagerError::PersistenceError(e.to_string()))?;
@@ -545,6 +567,18 @@ impl VmManager {
             {
                 Ok((vm, _, o)) => {
                     over.extend(o);
+                    // Its clones, so the checkpoint can purge them from
+                    // hyperstor's trash when it goes (D24).
+                    let disks: Vec<String> = vm
+                        .config()
+                        .root_disk
+                        .iter()
+                        .chain(vm.config().data_disks.iter())
+                        .cloned()
+                        .collect();
+                    if let Err(e) = checkpoint::add_fork_disks(&self.database(), &c.id, &disks) {
+                        tracing::warn!(checkpoint = %c.id, vm_id = %vm.id, "recording a fork's disks: {e}");
+                    }
                     made.push(vm);
                 }
                 Err(e) => {

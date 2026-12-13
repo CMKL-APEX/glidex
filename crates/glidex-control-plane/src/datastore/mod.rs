@@ -286,6 +286,15 @@ pub trait StorageDriver: Send + Sync + std::fmt::Debug {
         Err(not_forkable(None))
     }
 
+    /// Purge disk `id`'s deleted volume from the driver's trash, where it
+    /// would wait, holding the snapshot it was cloned from
+    /// (spec/33-agent-sandboxes.md D24). One already gone is fine; a driver
+    /// without a trash has nothing to do.
+    fn purge_from_trash(&self, id: &str) -> Result<(), ImageError> {
+        let _ = id;
+        Ok(())
+    }
+
     /// `disk`'s volume, ready to be opened on this node.
     fn stage(&self, disk: &Disk) -> Result<VolumeBinding, ImageError> {
         let b = self.binding(disk);

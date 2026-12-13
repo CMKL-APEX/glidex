@@ -927,6 +927,21 @@ async fn forks_are_named_under_their_root_and_own_their_clones() {
         assert_eq!(disks[0].name, format!("{}-root", f.name));
         assert_eq!(disks[0].create.as_ref().unwrap().size_bytes, Some(2 << 30));
     }
+    // The checkpoint knows its forks' clones, to purge them from
+    // hyperstor's trash when it goes (D24).
+    let recorded = checkpoint::find(&db, "c1").unwrap().unwrap().fork_disks;
+    let made: Vec<String> = forks
+        .iter()
+        .flat_map(|f| {
+            let cfg = f.config();
+            cfg.root_disk
+                .iter()
+                .chain(&cfg.data_disks)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(recorded, made);
 
     // A fork of a fork is named under the root, and counts in its family.
     let f1 = &forks[0];

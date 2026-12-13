@@ -125,6 +125,10 @@ gxctl checkpoint rm 3f2c…
 
 Deleting a checkpoint removes its memory file and its disk snapshots.
 
+A deleted fork's disks go to hyperstor's trash, where an operator can
+restore them, until you delete the checkpoint: that purges them for
+good, as they hold its snapshots.
+
 ## Not yet
 
 - A guest agent hook that gives a fork its own identity and brings its
