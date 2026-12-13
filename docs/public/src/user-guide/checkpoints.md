@@ -63,8 +63,8 @@ ordinary VM in the same project:
   the same datastore. The fork owns them; they go when it is deleted.
 - **Configuration:** the VM's as it is now: vCPUs, memory, networks,
   restart policy.
-- **NICs:** on the same networks, with MACs of their own, and marked
-  **held down** (below).
+- **NICs:** on the same networks, with MACs of their own, and **held
+  down**: nothing goes in or out (below).
 - **First start:** restored from the checkpoint rather than booted.
   `gxctl get` shows `Restore: pending` until the guest runs; later starts
   boot from its disks as any VM does.
@@ -90,14 +90,8 @@ Forking is all or none. It is refused (`409`) when:
 A fork's guest is a copy of its parent's: it still has the parent's
 hostname, MAC address, IP address, SSH host keys, `machine-id` and the
 state of its random number generator. On the network it would talk as
-its parent. That is why glidex holds each of its NICs down.
-
-**Known issue (#839):** on a tap NIC, the usual kind, the hold doesn't
-last: Cloud Hypervisor brings the port up when it starts. What keeps a
-fork off the network today is port security: the guest still sends with
-its parent's MAC, which the fork's port doesn't allow. So keep port
-security on for NICs of VMs you fork, and know that once you change the
-guest's MAC to the fork's, it is on the network, before `nic-up`.
+its parent. That is why glidex holds each of its NICs down: the port is
+plugged in but receives and forwards nothing until you bring it up.
 
 Before you bring a NIC up, make the guest itself, from its
 [console](console.md):

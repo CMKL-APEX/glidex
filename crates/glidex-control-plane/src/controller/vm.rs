@@ -176,6 +176,26 @@ fn launch_relevant(spec: &VmSpec) -> serde_json::Value {
     })
 }
 
+/// What `port_drift` does with one NIC's port.
+#[derive(Debug, PartialEq, Eq)]
+enum PortDriftStep {
+    /// There, and up as asked.
+    Fine,
+    /// There and held down: ask netd to hold it again, quietly, as
+    /// ovs-vswitchd forgets the hold when it restarts (glidex#839).
+    HoldAgain,
+    /// Gone, or held down or brought up since: attach it again.
+    Attach,
+}
+
+fn port_drift_step(present: bool, held: bool, wanted_down: bool) -> PortDriftStep {
+    match (present && held == wanted_down, wanted_down) {
+        (true, false) => PortDriftStep::Fine,
+        (true, true) => PortDriftStep::HoldAgain,
+        (false, _) => PortDriftStep::Attach,
+    }
+}
+
 /// `launch.json`'s `spec`: the generation and spec it was built from.
 fn launched_spec(paths: &crate::paths::VmPaths) -> Option<VmSpec> {
     let f = LaunchFile::read(&paths.launch).ok()?;
@@ -2373,26 +2393,36 @@ impl VmManager {
             let Ok(Some(net)) = self.networks.get(&nic.network) else {
                 continue;
             };
-            let Some(live) = bridges
+            let live = bridges
                 .iter()
                 .find(|b| b.spec.name == net.bridge)
-                .and_then(|b| b.live.as_ref())
-            else {
-                continue;
-            };
-            // There, and held down or up as asked: nothing to do. A NIC
-            // brought up (or held down) since is attached again: netd sets
-            // its port's state (spec/33 D14).
+                .and_then(|b| b.live.as_ref());
+            // There and up as asked: nothing to do. A NIC brought up (or
+            // held down) since is attached again: netd sets its port's
+            // state (spec/33 D14). One still held is attached again on
+            // every pass, quietly: the hold is OpenFlow port state that
+            // ovs-vswitchd forgets when it restarts (glidex#839).
             let wanted_down = vm
                 .config()
                 .networks
                 .get(nic.nic_index as usize)
                 .is_some_and(|a| a.down);
-            let present = live.ports.contains(&port);
-            if present && nic.down == wanted_down {
-                st.nics[i].port_ok = true;
-                continue;
-            }
+            // OVN's `br-int` has no bridge record (netd §11.3): there is no
+            // knowing whether the port is there, but a NIC held down, or
+            // brought up since, is still netd's to apply (glidex#840).
+            let present = match live {
+                Some(live) => live.ports.contains(&port),
+                None if !nic.down && !wanted_down => continue,
+                None => true,
+            };
+            let unchanged = match port_drift_step(present, nic.down, wanted_down) {
+                PortDriftStep::Fine => {
+                    st.nics[i].port_ok = true;
+                    continue;
+                }
+                PortDriftStep::HoldAgain => true,
+                PortDriftStep::Attach => false,
+            };
             let tap = net.port_type == glidex_ovs::vm_port::VmPortKind::Tap;
             if tap && !std::path::Path::new("/sys/class/net").join(&port).exists() {
                 st.nics[i].port_ok = false;
@@ -2419,6 +2449,7 @@ impl VmManager {
             let _ports = self.ports_lock.lock().await;
             let netd = self.netd.clone();
             match blocking(move || netd.call::<AttachResult>(Op::AttachVmPort(spec))).await? {
+                Ok(_) if unchanged => st.nics[i].port_ok = true,
                 Ok(r) => {
                     st.nics[i].port_ok = true;
                     st.nics[i].metadata_index = r.metadata_index;
@@ -2926,6 +2957,20 @@ mod tests {
         let mut follow = spec.clone();
         follow.config.kernel_from_disk = true;
         assert_ne!(launch_relevant(&spec), launch_relevant(&follow));
+    }
+
+    /// A port held down is held again on every pass, as ovs-vswitchd
+    /// forgets it on a restart (glidex#839); one up as asked is left alone;
+    /// one gone or changed is attached again.
+    #[test]
+    fn a_held_down_port_is_held_again_on_every_pass() {
+        use super::{PortDriftStep::*, port_drift_step};
+        assert_eq!(port_drift_step(true, true, true), HoldAgain);
+        assert_eq!(port_drift_step(true, false, false), Fine);
+        assert_eq!(port_drift_step(true, true, false), Attach);
+        assert_eq!(port_drift_step(true, false, true), Attach);
+        assert_eq!(port_drift_step(false, false, false), Attach);
+        assert_eq!(port_drift_step(false, true, true), Attach);
     }
 
     /// A NIC held down or brought up applies live, through its port: no
