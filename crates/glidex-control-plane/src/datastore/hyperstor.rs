@@ -448,6 +448,16 @@ fn block_on<T: Send>(f: impl std::future::Future<Output = T> + Send) -> T {
 
 /// An API error as the image code's.
 /// Whether hyperstor's answer says the volume isn't there (any more).
+/// Purge deleted disk `id`'s volume, all of it, from the trash
+/// (spec/33-agent-sandboxes.md D24).
+fn purge_request(id: &str) -> pb::PurgeFromTrashRequest {
+    pb::PurgeFromTrashRequest {
+        id: id_of(id, "glidex-disk:"),
+        epoch: None,
+        ..Default::default()
+    }
+}
+
 fn is_gone(m: &str) -> bool {
     m.contains("no such volume") || m.contains("not found") || m.contains("no volume ")
 }
@@ -1563,6 +1573,18 @@ impl StorageDriver for HyperstorDriver {
         }
     }
 
+    fn purge_from_trash(&self, id: &str) -> Result<(), ImageError> {
+        let req = purge_request(id);
+        match self.trash(|c| {
+            let req = req.clone();
+            async move { c.purge_from_trash(req).await.map(|_| ()) }
+        }) {
+            // Purged already.
+            Err(ImageError::Io(m)) if is_gone(&m) => Ok(()),
+            other => other,
+        }
+    }
+
     fn expand_volume(&self, disk: &Disk, size: u64) -> Result<(), ImageError> {
         self.expand(&volume_id(disk), size)
     }
@@ -2246,6 +2268,16 @@ mod tests {
         assert_eq!((req.id.as_str(), req.epoch), ("vol-parent", 4));
         assert_eq!(req.new_id, volume_id(&fork));
         assert_eq!(req.directory_project, "p-sandbox");
+    }
+
+    /// A fork's deleted disk is purged as the volume it was cloned as,
+    /// whole: its snapshots go with it (D24).
+    #[test]
+    fn a_forks_trashed_clone_is_purged_whole() {
+        let fork = disk("d-fork");
+        let req = purge_request(&fork.id);
+        assert_eq!(req.id, volume_id(&fork));
+        assert_eq!(req.epoch, None);
     }
 
     /// A checkpoint's group names each disk's volume; hyperstor's answer

@@ -63,6 +63,12 @@ pub struct Checkpoint {
     pub taken_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deletion_requested_at: Option<u64>,
+    /// The disks its forks were made with, clones of its snapshots
+    /// (spec/33-agent-sandboxes.md D24): deleted with their forks, they
+    /// wait in hyperstor's trash, and are purged from it when the
+    /// checkpoint goes, whose snapshots they hold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fork_disks: Vec<String>,
 }
 
 impl Checkpoint {
@@ -80,12 +86,13 @@ impl Checkpoint {
             created_at: now,
             taken_at: None,
             deletion_requested_at: None,
+            fork_disks: Vec::new(),
         }
     }
 
     /// What only its node writes: everything but the request's own fields
     /// (`id`, `vm`, `project`, `node`, `created_at`,
-    /// `deletion_requested_at`).
+    /// `deletion_requested_at`, `fork_disks`).
     pub fn same_request(&self, other: &Checkpoint) -> bool {
         self.id == other.id
             && self.vm == other.vm
@@ -93,6 +100,7 @@ impl Checkpoint {
             && self.node == other.node
             && self.created_at == other.created_at
             && self.deletion_requested_at == other.deletion_requested_at
+            && self.fork_disks == other.fork_disks
     }
 }
 
@@ -170,6 +178,7 @@ pub fn put_status(db: &Db, c: &Checkpoint) -> Result<(), CheckpointError> {
         let Some(stored) = stored else { return Ok(()) };
         let mut next = c.clone();
         next.deletion_requested_at = stored.deletion_requested_at;
+        next.fork_disks = stored.fork_disks;
         t.insert(c.id.as_str(), serde_json::to_vec(&next)?.as_slice())?;
         Ok(())
     })
@@ -195,6 +204,28 @@ pub fn request_delete(db: &Db, id: &str, now: u64) -> Result<Option<Checkpoint>,
     )
 }
 
+/// Record `disks`, a fork's clones of `id`'s snapshots (D24).
+pub fn add_fork_disks(db: &Db, id: &str, disks: &[String]) -> Result<(), CheckpointError> {
+    db.write(Origin::Api, |tx| -> Result<(), CheckpointError> {
+        let mut t = tx.open_table(TableId::Checkpoints.definition())?;
+        let stored: Option<Checkpoint> = match t.get(id)? {
+            Some(v) => Some(serde_json::from_slice(v.value())?),
+            None => None,
+        };
+        let Some(mut c) = stored else { return Ok(()) };
+        let before = c.fork_disks.len();
+        for d in disks {
+            if !c.fork_disks.contains(d) {
+                c.fork_disks.push(d.clone());
+            }
+        }
+        if c.fork_disks.len() != before {
+            t.insert(id, serde_json::to_vec(&c)?.as_slice())?;
+        }
+        Ok(())
+    })
+}
+
 /// Remove `id`'s record, once its node has removed its files and group.
 pub fn remove(db: &Db, id: &str) -> Result<(), CheckpointError> {
     db.write(Origin::Controller, |tx| -> Result<(), CheckpointError> {
@@ -217,6 +248,23 @@ mod tests {
     /// Asked for through the API, taken by its node; a deletion asked for
     /// while the node was writing its progress isn't lost; removed at the
     /// end.
+    #[test]
+    fn a_checkpoints_progress_keeps_its_fork_disks() {
+        let (_d, db) = db();
+        let c = Checkpoint::new("c1".into(), "v1".into(), "p1".into(), "n1".into(), 10);
+        create(&db, &c).unwrap();
+        add_fork_disks(&db, "c1", &["d1".into(), "d2".into()]).unwrap();
+        add_fork_disks(&db, "c1", &["d2".into(), "d3".into()]).unwrap();
+        // The node's progress, from its copy before the forks.
+        let mut progress = c.clone();
+        progress.phase = CheckpointPhase::Ready;
+        put_status(&db, &progress).unwrap();
+        let now = find(&db, "c1").unwrap().unwrap();
+        assert_eq!(now.phase, CheckpointPhase::Ready);
+        assert_eq!(now.fork_disks, ["d1", "d2", "d3"]);
+        assert!(!now.same_request(&progress), "a node can't drop them");
+    }
+
     #[test]
     fn a_checkpoints_progress_keeps_a_deletion_asked_for_meanwhile() {
         let (_d, db) = db();
