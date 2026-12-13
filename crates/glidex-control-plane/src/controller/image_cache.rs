@@ -386,6 +386,14 @@ impl VmManager {
             .any(|(n, r)| *n != me && r.phase == CachePhase::Ready && !r.derived)
     }
 
+    /// Whether any node, this one included, has a ready copy of image
+    /// `id` that is the image's bytes.
+    pub(crate) fn held_by_any_node(&self, id: &str) -> bool {
+        self.image_caches(id)
+            .iter()
+            .any(|(_, r)| r.phase == CachePhase::Ready && !r.derived)
+    }
+
     /// Whether this node's copy of image `id` was converted from a raw
     /// copy (I13): it serves no other node.
     pub(crate) fn own_copy_derived(&self, id: &str) -> bool {
@@ -737,7 +745,8 @@ impl VmManager {
     /// has a ready copy, copies that nothing needs nor pins are released;
     /// and so they are once the images' home has a ready copy
     /// (spec/36-image-service.md §7), so that an upload or a download is
-    /// stored once. Returns whether to look again soon.
+    /// stored once, but for one copy of the image's bytes when the home's
+    /// is raw (I14). Returns whether to look again soon.
     pub(crate) async fn tend_image_copies(&self, img: &mut Image) -> Result<bool, VmManagerError> {
         let caches = self.image_caches(&img.id);
         let mut changed = false;
@@ -749,14 +758,26 @@ impl VmManager {
                 .iter()
                 .any(|(n, r)| n == p && r.phase == CachePhase::Ready)
         });
-        let home_ready = self.ready_home_copy(&img.id).is_some();
-        if (!img.keep_server_copy && pinned_ready) || home_ready {
+        let home = self.ready_home_copy(&img.id);
+        // A raw home copy is not the image's bytes (I14): one node keeps
+        // a copy of them.
+        let keep_original = home.as_ref().is_some_and(|h| h.driver.is_hyperstor());
+        if (!img.keep_server_copy && pinned_ready) || home.is_some() {
             for (n, r) in &caches {
                 if r.phase == CachePhase::Ready
                     && !img.pinned.contains(n)
                     && !img.release.contains(n)
                     && self.users_on(img, n).await.is_empty()
                 {
+                    let others_kept = caches.iter().any(|(o, c)| {
+                        o != n
+                            && c.phase == CachePhase::Ready
+                            && !c.derived
+                            && !img.release.contains(o)
+                    });
+                    if keep_original && !r.derived && !others_kept {
+                        continue;
+                    }
                     img.release.push(n.clone());
                     changed = true;
                 }

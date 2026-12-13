@@ -276,7 +276,7 @@ impl VmManager {
             if is_home || !row.home || self.linked_disks_on(&img.id, &ds_id) {
                 continue;
             }
-            if self.ready_home_copy(&img.id).is_none() && !self.held_by_a_node(&img.id) {
+            if self.ready_home_copy(&img.id).is_none() && !self.held_by_any_node(&img.id) {
                 continue;
             }
             let Some(ds) = record::find(&db, &ds_id).ok().flatten() else {
