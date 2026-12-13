@@ -94,7 +94,8 @@ test("a pull shows its operation's progress, and its cancel deletes the image th
   let op: Record<string, unknown> = running(GIB);
   const asked = await mock(page, () => op);
   const sent = (method: string) => asked.filter((a) => a.method === method).map((a) => a.req);
-  page.on("dialog", (d) => void d.accept());
+  // The cancel's confirm() is accepted by the fixture (fixtures.ts); a
+  // second handler here would accept it twice and fail the test.
 
   await page.goto("/images");
   // One status for the operation, though the kernel names it too.
