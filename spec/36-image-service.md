@@ -466,6 +466,7 @@ home; full log in glidex-apex:
 | 2026-12-13 | `a3ebfc7` | 5. One ready copy of the original bytes per image | **pass**. Copies released on servers that were a linked disk's worker stayed `releasing`: fixed in #848 |
 | 2026-12-13 | `a3ebfc7` | 6. Home cleared: images stay `Ready` with an original copy; volumes go | **pass** after a hand purge: a deleted linked disk's clone in the trash held the test image's volume (I15) |
 | 2026-12-13 | `a3ebfc7` | 7. The test image deleted: rows, copies and files go | **pass** |
+| 2026-12-14 | `58ba07a1` | After #848 installed: the copies stuck `releasing` go; step 5 read again from the API (one ready original per image, none `derived`) | **pass** |
 
 ## 16. References
 
