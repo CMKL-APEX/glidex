@@ -916,6 +916,10 @@ plus that one copy. When the home is cleared or moved, the volume goes
 once that copy is there, and the image is kept as it was before the
 home was set, on that server.
 
+An image's copies (the Images page, or `copies` in `GET /images/{id}`)
+show which is which: the volume's entry carries its `raw_sha256`, and
+a node's copy converted from it is marked *converted* (`derived`).
+
 Firmware and kernel images get no home copy yet.
 
 ## Who may use a datastore

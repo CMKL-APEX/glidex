@@ -4708,18 +4708,7 @@ impl VmManager {
             .map(|(node, row)| images::ImageCopy {
                 node_name: self.nodes.get(&node).ok().flatten().map(|n| n.spec.name),
                 node,
-                state: match row.phase {
-                    crate::controller::image_cache::CachePhase::Downloading => "downloading",
-                    crate::controller::image_cache::CachePhase::Ready => "ready",
-                    crate::controller::image_cache::CachePhase::Failed => "failed",
-                }
-                .to_string(),
-                bytes: row.bytes,
-                error: row.error,
-                pinned: false,
-                datastore: None,
-                datastore_name: None,
-                home: false,
+                ..copy_of_row(row)
             })
             .collect();
         // Copies wanted on chosen nodes, and copies asked to go (§9.2.2).
@@ -4746,6 +4735,8 @@ impl VmManager {
                     datastore: None,
                     datastore_name: None,
                     home: false,
+                    raw_sha256: None,
+                    derived: false,
                 });
             }
         }
@@ -4761,23 +4752,13 @@ impl VmManager {
         self.store_copies(id)
             .into_iter()
             .map(|(ds, row)| images::ImageCopy {
-                node: String::new(),
-                node_name: None,
-                state: match row.phase {
-                    crate::controller::image_cache::CachePhase::Downloading => "downloading",
-                    crate::controller::image_cache::CachePhase::Ready => "ready",
-                    crate::controller::image_cache::CachePhase::Failed => "failed",
-                }
-                .to_string(),
-                bytes: row.bytes,
-                error: row.error,
-                pinned: false,
                 home: home.as_deref() == Some(ds.as_str()),
                 datastore_name: crate::datastore::record::find(&db, &ds)
                     .ok()
                     .flatten()
                     .map(|d| d.name),
                 datastore: Some(ds),
+                ..copy_of_row(row)
             })
             .collect()
     }
@@ -7573,6 +7554,30 @@ fn staged_upload(m: &VmManager, id: &str) -> Result<crate::images::Image, (u16, 
     Ok(img)
 }
 
+/// What an image's copy row shows (`GET /images/{id}`'s `copies`); the
+/// caller says whose copy it is.
+fn copy_of_row(row: crate::controller::image_cache::CacheRow) -> images::ImageCopy {
+    use crate::controller::image_cache::CachePhase;
+    images::ImageCopy {
+        node: String::new(),
+        node_name: None,
+        state: match row.phase {
+            CachePhase::Downloading => "downloading",
+            CachePhase::Ready => "ready",
+            CachePhase::Failed => "failed",
+        }
+        .to_string(),
+        bytes: row.bytes,
+        error: row.error,
+        pinned: false,
+        datastore: None,
+        datastore_name: None,
+        home: false,
+        raw_sha256: row.raw_sha256,
+        derived: row.derived,
+    }
+}
+
 fn upload_err(e: ImageError) -> (u16, String) {
     let code = match &e {
         ImageError::InvalidImage(_) => 400,
@@ -7808,6 +7813,36 @@ fn dpu_chassis_connected(ovn: Option<&serde_json::Value>) -> (Option<String>, bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy shows a raw home copy's digest and whether it was converted
+    /// from one (spec/36-image-service.md I12, I13), so a check can see
+    /// which nodes hold the original bytes.
+    #[test]
+    fn a_copy_shows_its_raw_digest_and_whether_it_was_converted() {
+        use crate::controller::image_cache::{CachePhase, CacheRow};
+        let row = |raw: Option<&str>, derived| CacheRow {
+            phase: CachePhase::Ready,
+            bytes: 10,
+            verified_at: 0,
+            error: String::new(),
+            extracted: None,
+            home: false,
+            raw_sha256: raw.map(str::to_string),
+            volume: None,
+            derived,
+        };
+        let home = copy_of_row(row(Some("abc"), false));
+        assert_eq!(home.state, "ready");
+        assert_eq!(home.raw_sha256.as_deref(), Some("abc"));
+        assert!(!home.derived);
+        let converted = copy_of_row(row(None, true));
+        assert!(converted.derived);
+        let v = serde_json::to_value(&converted).unwrap();
+        assert_eq!(v["derived"], true);
+        assert!(v.get("raw_sha256").is_none());
+        let original = serde_json::to_value(copy_of_row(row(None, false))).unwrap();
+        assert!(original.get("derived").is_none(), "{original}");
+    }
 
     /// A DPU whose controller runs but has lost the SB is not connected, so
     /// it is enrolled again; an agent that predates the field is taken at

@@ -361,6 +361,13 @@ message ImageCopy {
   // The images' home copy (spec/36-image-service.md §7): kept while the
   // datastore is the home.
   optional bool home = 9;
+  // The sha256 of the copy's raw bytes, for a raw home copy (a hyperstor
+  // image volume, spec/36-image-service.md I12): what a node's fill
+  // from it is checked against.
+  optional string raw_sha256 = 10 [json_name = "raw_sha256"];
+  // A node's copy converted from a raw home copy, not the image's
+  // original bytes: never a source for another copy (I13).
+  optional bool derived = 11;
 }
 
 message Image {

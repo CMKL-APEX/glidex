@@ -913,6 +913,13 @@ pub struct ImageCopy {
     /// The images' home copy (spec/36-image-service.md §7).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub home: bool,
+    /// A raw home copy's digest, which fills from it are checked against
+    /// (spec/36-image-service.md I12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_sha256: Option<String>,
+    /// Converted from a raw home copy, not the original bytes (I13).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub derived: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

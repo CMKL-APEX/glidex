@@ -207,6 +207,8 @@ pub fn image_pb(i: &ImageResponse) -> pb::Image {
                 datastore: c.datastore.clone(),
                 datastore_name: c.datastore_name.clone(),
                 home: c.home.then_some(true),
+                raw_sha256: c.raw_sha256.clone(),
+                derived: c.derived.then_some(true),
                 ..Default::default()
             })
             .collect(),

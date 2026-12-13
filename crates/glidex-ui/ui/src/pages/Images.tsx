@@ -822,6 +822,11 @@ function Copies({ img, onRemove }: { img: ImageInfo; onRemove?: (node: string) =
               <span className="text-red-600">failed{c.error ? `: ${c.error}` : ""}</span>
             )}
             {c.pinned && <span className="ml-1 text-gray-400">(kept here)</span>}
+            {c.derived && (
+              <span className="ml-1 text-gray-400" data-testid="image-derived-copy" title="Converted from the home's raw copy: not the original bytes">
+                (converted)
+              </span>
+            )}
             {onRemove && c.state !== "releasing" && (
               <button
                 className="ml-2 text-red-600 hover:underline disabled:opacity-40 disabled:no-underline"
