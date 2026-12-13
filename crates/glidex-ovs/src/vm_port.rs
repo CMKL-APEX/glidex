@@ -270,10 +270,21 @@ pub fn attach(
     Ok(binding)
 }
 
-/// Hold `port` down, or bring it up: the OpenFlow port's admin state, and
-/// a mark on the interface saying glidex holds it.
+/// Hold `port` down, or bring it up: the OpenFlow port's admin state, its
+/// `no-receive` and `no-forward` bits, and a mark on the interface saying
+/// glidex holds it.
+///
+/// The admin state alone doesn't hold a tap: it is the tap's link flag,
+/// which Cloud Hypervisor sets up when it opens the tap (glidex#839). The
+/// two bits are OVS's own, and drop whatever the port sends or would be
+/// sent whatever its link. They live in ovs-vswitchd, not its database,
+/// so the controller asks again while the NIC is held (`port_drift`).
 fn hold_down(exec: &dyn Exec, bridge: &str, port: &str, down: bool) -> Result<(), OvsError> {
-    let state = if down { "down" } else { "up" };
+    let states: [&str; 3] = if down {
+        ["down", "no-receive", "no-forward"]
+    } else {
+        ["up", "receive", "forward"]
+    };
     if down {
         vsctl::run(
             exec,
@@ -285,10 +296,12 @@ fn hold_down(exec: &dyn Exec, bridge: &str, port: &str, down: bool) -> Result<()
             ],
         )?;
     }
-    exec.check(&Cmd::new(
-        Program::OvsOfctl,
-        ["mod-port", bridge, port, state],
-    ))?;
+    for state in states {
+        exec.check(&Cmd::new(
+            Program::OvsOfctl,
+            ["mod-port", bridge, port, state],
+        ))?;
+    }
     if !down {
         vsctl::run(
             exec,
@@ -435,8 +448,10 @@ mod tests {
     }
 
     /// A fork's NIC held down (spec/33-agent-sandboxes.md D14): plugged
-    /// in, marked, its OpenFlow port down. Brought up, the port comes up and
-    /// the mark goes. An ordinary NIC is left as it is.
+    /// in, marked, its OpenFlow port down and receiving and forwarding
+    /// nothing, which a tap's link coming up doesn't undo (glidex#839).
+    /// Brought up, all three are undone and the mark goes. An ordinary NIC
+    /// is left as it is.
     #[test]
     fn a_held_down_port_is_plugged_in_and_down_until_brought_up() {
         let ofctl = |calls: &[String]| -> Vec<String> {
@@ -473,7 +488,11 @@ mod tests {
         );
         assert_eq!(
             ofctl(&calls),
-            ["ovs-ofctl mod-port gxbr-nat gx1a2b3c4d-0 down"]
+            [
+                "ovs-ofctl mod-port gxbr-nat gx1a2b3c4d-0 down",
+                "ovs-ofctl mod-port gxbr-nat gx1a2b3c4d-0 no-receive",
+                "ovs-ofctl mod-port gxbr-nat gx1a2b3c4d-0 no-forward",
+            ]
         );
 
         // Brought up.
@@ -492,7 +511,11 @@ mod tests {
         let calls = exec.calls();
         assert_eq!(
             ofctl(&calls),
-            ["ovs-ofctl mod-port gxbr-nat gx1a2b3c4d-0 up"]
+            [
+                "ovs-ofctl mod-port gxbr-nat gx1a2b3c4d-0 up",
+                "ovs-ofctl mod-port gxbr-nat gx1a2b3c4d-0 receive",
+                "ovs-ofctl mod-port gxbr-nat gx1a2b3c4d-0 forward",
+            ]
         );
         assert!(
             calls.contains(&format!(
