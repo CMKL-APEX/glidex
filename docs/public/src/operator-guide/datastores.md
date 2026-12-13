@@ -877,8 +877,25 @@ it *(home)*. It goes only with the image. Setting another home makes the
 copies there; the old home's copies go once no linked disk on that
 datastore uses them.
 
-Nodes don't fill their own copies from the home yet, and firmware and
-kernel images get no home copy yet.
+Once an image's home copy is ready:
+
+- **Nodes fill their copies from it.** A node that needs an image, or
+  is asked to keep a copy, reads it from the home when it reaches the
+  datastore, and checks it against the image's checksum. A node that
+  doesn't reach the home gets it from a node that does.
+- **Node copies nothing needs go.** The copy of the server that
+  downloaded or staged the image, and any other node's copy that no disk
+  or VM there uses and that isn't kept with **Copy to node**, is
+  removed, so the image is stored once. The image stays ready.
+- **Other shared datastores' copies** (for linked disks) are made from
+  it too.
+
+If the home moves after node copies have gone, the new home's copy is
+made from the old one, and the old one goes once the new one is ready.
+With the home cleared, a former home's copy stays while it holds the
+only copy of an image.
+
+Firmware and kernel images get no home copy yet.
 
 ## Who may use a datastore
 

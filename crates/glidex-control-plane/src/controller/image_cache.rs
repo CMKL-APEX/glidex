@@ -2,8 +2,10 @@
 //! image is cluster-wide, its files are a copy on each node that needs one.
 //! `image_caches/<image>/<node>` says where a copy is.
 //!
-//! A node gets its copy from a node that has one, over the node API, and
-//! checks it against the digest in the record before using it. (The plan
+//! A node gets its copy from a shared datastore's copy it reaches, the
+//! images' home first (spec/36-image-service.md §7), else from a node that
+//! has one, over the node API, and checks it against the digest in the
+//! record before using it. (The plan
 //! has each node download from the source; copying from a holder keeps one
 //! pull per image and the same check.)
 
@@ -335,20 +337,45 @@ impl VmManager {
         self.images.image_files(img)
     }
 
-    /// The node-API address of a node (other than this one) with a ready copy.
-    fn holder_of(&self, img: &Image) -> Option<crate::cluster::net::Target> {
+    /// The node-API address of a node (other than this one) with a ready
+    /// copy; else of one reaching a shared datastore's ready copy (the
+    /// home's first), which it serves (spec/36-image-service.md §7).
+    pub(crate) fn holder_of(&self, img: &Image) -> Option<crate::cluster::net::Target> {
         let me = self.local_node_id();
-        self.image_caches(&img.id)
+        let mut nodes: Vec<String> = self
+            .image_caches(&img.id)
             .into_iter()
             .filter(|(n, r)| *n != me && r.phase == CachePhase::Ready)
-            .find_map(|(n, _)| {
-                self.nodes()
-                    .get(&n)
-                    .ok()
-                    .flatten()
-                    .and_then(|r| r.status.advertise)
-                    .map(|a| crate::cluster::net::Target::node(n, a))
-            })
+            .map(|(n, _)| n)
+            .collect();
+        for n in self.others_reaching_a_copy(&img.id) {
+            if !nodes.contains(&n) {
+                nodes.push(n);
+            }
+        }
+        nodes.into_iter().find_map(|n| {
+            self.nodes()
+                .get(&n)
+                .ok()
+                .flatten()
+                .filter(|r| !r.status.phase.is_tombstone())
+                .and_then(|r| r.status.advertise)
+                .map(|a| crate::cluster::net::Target::node(n, a))
+        })
+    }
+
+    /// Whether another node has a ready copy of image `id`.
+    pub(crate) fn held_by_a_node(&self, id: &str) -> bool {
+        let me = self.local_node_id();
+        self.image_caches(id)
+            .iter()
+            .any(|(n, r)| *n != me && r.phase == CachePhase::Ready)
+    }
+
+    /// Whether image `id`'s bytes are kept somewhere other than this node:
+    /// a ready copy on another node, or in a shared datastore.
+    pub(crate) fn held_elsewhere(&self, id: &str) -> bool {
+        self.held_by_a_node(id) || self.in_a_shared_store(id)
     }
 
     /// Make sure this node has `img`'s file if it needs one, and say so.
@@ -427,10 +454,20 @@ impl VmManager {
         {
             return Ok(None);
         }
-        let Some(holder) = self.holder_of(img) else {
-            // Nobody has it yet (the downloader is still writing its row).
-            return Ok(Some(Duration::from_secs(5)));
+        // A shared datastore's copy (the images' home first) when this
+        // node reaches one; else a node with a copy.
+        let home = self.shared_file_here(&img.id);
+        let holder = match home {
+            Some(_) => None,
+            None => match self.holder_of(img) {
+                Some(h) => Some(h),
+                // Nobody has it yet (the downloader is still writing its row).
+                None => return Ok(Some(Duration::from_secs(5))),
+            },
         };
+        let from = holder
+            .as_ref()
+            .map_or_else(|| "a shared datastore".to_string(), |h| h.to_string());
         let Some(cluster) = self.cluster() else {
             return Ok(None);
         };
@@ -452,8 +489,27 @@ impl VmManager {
         let mut fetched = Vec::new();
         for (part, dest) in self.image_files(img) {
             let tmp = dest.with_extension("cache.part");
-            let path = format!("/cluster/v1/images/{}/file?part={part}", img.id);
-            match cluster.client.get_to_file(&holder, &path, &tmp).await {
+            let got = match (&home, &holder) {
+                // Only disk images have shared copies: no other part.
+                (Some(src), _) if part == "main" => {
+                    let (src, to) = (src.clone(), tmp.clone());
+                    tokio::task::spawn_blocking(move || std::fs::copy(&src, &to))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map(|_| 200).map_err(|e| e.to_string()))
+                }
+                (Some(_), _) => Ok(404),
+                (None, Some(h)) => {
+                    let path = format!("/cluster/v1/images/{}/file?part={part}", img.id);
+                    cluster
+                        .client
+                        .get_to_file(h, &path, &tmp)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+                (None, None) => Err("no source".to_string()),
+            };
+            match got {
                 // Optional parts: a firmware without a template, a kernel
                 // without an initramfs.
                 Ok(404)
@@ -465,12 +521,12 @@ impl VmManager {
                 Ok(200) => {}
                 Ok(code) => {
                     let _ = std::fs::remove_file(&tmp);
-                    result = Err(format!("{holder} answered {code}"));
+                    result = Err(format!("{from} answered {code}"));
                     break;
                 }
                 Err(e) => {
                     let _ = std::fs::remove_file(&tmp);
-                    result = Err(e.to_string());
+                    result = Err(e);
                     break;
                 }
             }
@@ -494,7 +550,7 @@ impl VmManager {
                 if !want.is_empty() && digest.as_deref() != Some(want.as_str()) {
                     let _ = std::fs::remove_file(&tmp);
                     result = Err(format!(
-                        "the copy from {holder} does not match the image's digest"
+                        "the copy from {from} does not match the image's digest"
                     ));
                     break;
                 }
@@ -550,8 +606,10 @@ impl VmManager {
 
     /// The leader's part of §9.2.2: a released node whose copy is gone
     /// leaves `release`; with `keep_server_copy: false`, once a pinned node
-    /// has a ready copy, copies that nothing needs nor pins are released.
-    /// Returns whether to look again soon.
+    /// has a ready copy, copies that nothing needs nor pins are released;
+    /// and so they are once the images' home has a ready copy
+    /// (spec/36-image-service.md §7), so that an upload or a download is
+    /// stored once. Returns whether to look again soon.
     pub(crate) async fn tend_image_copies(&self, img: &mut Image) -> Result<bool, VmManagerError> {
         let caches = self.image_caches(&img.id);
         let mut changed = false;
@@ -563,7 +621,8 @@ impl VmManager {
                 .iter()
                 .any(|(n, r)| n == p && r.phase == CachePhase::Ready)
         });
-        if !img.keep_server_copy && pinned_ready {
+        let home_ready = self.ready_home_copy(&img.id).is_some();
+        if (!img.keep_server_copy && pinned_ready) || home_ready {
             for (n, r) in &caches {
                 if r.phase == CachePhase::Ready
                     && !img.pinned.contains(n)

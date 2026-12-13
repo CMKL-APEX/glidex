@@ -27,6 +27,9 @@ use std::time::Duration;
 /// The key part that names a datastore rather than a node.
 pub const DS_PREFIX: &str = "ds:";
 
+/// `make_store_copy`'s answer when another node holds the lock.
+const BUSY: &str = "another node is copying it";
+
 type Next = Result<Option<Duration>, VmManagerError>;
 
 fn persistence(e: impl std::fmt::Display) -> VmManagerError {
@@ -102,6 +105,63 @@ impl VmManager {
             .filter(|d| d.holds_image_files())
     }
 
+    /// The images' home when it holds a ready copy of image `id`.
+    pub(crate) fn ready_home_copy(&self, id: &str) -> Option<Datastore> {
+        let home = self.images_home()?;
+        self.store_copies(id)
+            .iter()
+            .any(|(d, r)| *d == home.id && r.phase == CachePhase::Ready)
+            .then_some(home)
+    }
+
+    /// The shared datastores holding a ready copy of image `id`, the
+    /// images' home first: each is the image's checked bytes.
+    fn ready_store_copies(&self, id: &str) -> Vec<Datastore> {
+        let db = self.store.database();
+        let home = crate::image_settings::read(&db).home;
+        let mut out: Vec<Datastore> = self
+            .store_copies(id)
+            .into_iter()
+            .filter(|(_, r)| r.phase == CachePhase::Ready)
+            .filter_map(|(d, _)| record::find(&db, &d).ok().flatten())
+            .filter(|d| d.holds_image_files())
+            .collect();
+        out.sort_by_key(|d| home.as_deref() != Some(d.id.as_str()));
+        out
+    }
+
+    /// A ready copy of image `id` in a shared datastore this node reaches,
+    /// the home's first: what it fills its own copies from before asking
+    /// another node (spec/36-image-service.md §7).
+    pub(crate) fn shared_file_here(&self, id: &str) -> Option<PathBuf> {
+        self.ready_store_copies(id)
+            .into_iter()
+            .filter(|ds| self.reaches(ds))
+            .map(|ds| self.store_image_path(&ds, id))
+            .find(|p| p.exists())
+    }
+
+    /// The nodes other than this one that reach a ready copy of image `id`
+    /// in a shared datastore: each serves it (`image_file`).
+    pub(crate) fn others_reaching_a_copy(&self, id: &str) -> Vec<String> {
+        let me = self.local_node_id();
+        let db = self.store.database();
+        let mut out: Vec<String> = Vec::new();
+        for ds in self.ready_store_copies(id) {
+            for (n, r) in record::rows(&db, &ds.id).unwrap_or_default() {
+                if r.reachable && n != me && !out.contains(&n) {
+                    out.push(n);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether image `id` has a ready copy in a shared datastore.
+    pub(crate) fn in_a_shared_store(&self, id: &str) -> bool {
+        !self.ready_store_copies(id).is_empty()
+    }
+
     /// Whether this node reaches shared datastore `ds` (its last check).
     fn reaches(&self, ds: &Datastore) -> bool {
         record::rows(&self.store.database(), &ds.id)
@@ -154,10 +214,14 @@ impl VmManager {
                 out.push(ds);
             }
         }
+        // A node holding the file makes the home's copy; once no node
+        // does (they let theirs go, §7), one that reaches another shared
+        // copy (a former home's) makes it from that.
         if let Some(home) = self.images_home()
             && !ready.contains(&home.id)
             && !out.iter().any(|o| o.id == home.id)
-            && self.images.image_path(&img.id).exists()
+            && (self.images.image_path(&img.id).exists()
+                || (!self.held_by_a_node(&img.id) && self.shared_file_here(&img.id).is_some()))
             && self.reaches(&home)
         {
             out.push(home);
@@ -167,7 +231,8 @@ impl VmManager {
 
     /// The home's copy of `img` marked as such (one made for a linked disk
     /// before the home was set), and copies made for a home that no longer
-    /// is one let go once no linked disk there uses them.
+    /// is one let go once no linked disk there uses them and the bytes are
+    /// kept elsewhere: in the new home, or on a node.
     fn tend_home_copies(&self, img: &Image) -> Result<(), VmManagerError> {
         let db = self.store.database();
         let home = self.images_home().map(|d| d.id);
@@ -179,6 +244,9 @@ impl VmManager {
                 continue;
             }
             if is_home || !row.home || self.linked_disks_on(&img.id, &ds_id) {
+                continue;
+            }
+            if self.ready_home_copy(&img.id).is_none() && !self.held_by_a_node(&img.id) {
                 continue;
             }
             let Some(ds) = record::find(&db, &ds_id).ok().flatten() else {
@@ -215,6 +283,8 @@ impl VmManager {
                         }
                     }
                 }
+                // Another node that reaches it is making it.
+                Err(e) if e == BUSY => again = Some(Duration::from_secs(10)),
                 Err(e) => {
                     tracing::warn!(image = %img.name, datastore = %ds.name, "copying the image into the datastore: {}", e);
                     again = Some(Duration::from_secs(10));
@@ -234,7 +304,7 @@ impl VmManager {
         );
         let _held = match glidex_vm_shim::util::try_lock_file(&lock) {
             Ok(Some(f)) => f,
-            Ok(None) => return Err("another node is copying it".into()),
+            Ok(None) => return Err(BUSY.into()),
             Err(e) => return Err(format!("{}: {e}", lock.display())),
         };
         let home = self.images_home().is_some_and(|h| h.id == ds.id);
@@ -314,27 +384,27 @@ impl VmManager {
         .map_err(|e| e.to_string())
     }
 
-    /// `img`'s bytes into `tmp`: from this node's copy, else from a node
-    /// with a ready one.
+    /// `img`'s bytes into `tmp`: from this node's copy, else from a shared
+    /// datastore's (the home's first), else from a node with a ready one.
     async fn fetch_into(&self, img: &Image, tmp: &Path) -> Result<(), String> {
         let local = self.images.image_path(&img.id);
-        if local.exists() {
-            let (from, to) = (local.clone(), tmp.to_path_buf());
-            return tokio::task::spawn_blocking(move || std::fs::copy(&from, &to))
-                .await
-                .map_err(|e| e.to_string())?
-                .map(|_| ())
-                .map_err(|e| format!("{}: {e}", local.display()));
-        }
-        let me = self.local_node_id();
-        let holder = self
-            .image_caches(&img.id)
-            .into_iter()
-            .filter(|(n, r)| *n != me && r.phase == CachePhase::Ready)
-            .find_map(|(n, _)| {
-                let a = self.nodes().get(&n).ok().flatten()?.status.advertise?;
-                Some(crate::cluster::net::Target::node(n, a))
+        let from = if local.exists() {
+            Some(local)
+        } else {
+            self.shared_file_here(&img.id)
+        };
+        if let Some(from) = from {
+            let to = tmp.to_path_buf();
+            return tokio::task::spawn_blocking(move || {
+                std::fs::copy(&from, &to)
+                    .map(|_| ())
+                    .map_err(|e| format!("{}: {e}", from.display()))
             })
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        let holder = self
+            .holder_of(img)
             .ok_or("no node has a ready copy to copy from")?;
         let cluster = self.cluster().ok_or("no node has a copy")?;
         let path = format!("/cluster/v1/images/{}/file?part=main", img.id);

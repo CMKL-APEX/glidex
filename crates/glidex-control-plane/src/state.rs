@@ -2306,15 +2306,11 @@ impl VmManager {
             tracing::warn!("could not report this node: {}", e);
         }
         let persisted = self.store.load_all()?;
-        // A copy on another node is where the file is, not a missing one.
-        let me = self.local_node_id();
+        // A copy on another node, or in the images' home, is where the file
+        // is, not a missing one.
         let clustered = self.cluster().is_some();
-        self.images.initialize(|img| {
-            clustered
-                && self.image_caches(&img.id).iter().any(|(n, r)| {
-                    *n != me && r.phase == crate::controller::image_cache::CachePhase::Ready
-                })
-        });
+        self.images
+            .initialize(|img| clustered && self.held_elsewhere(&img.id));
         {
             let default_project = self.projects.default_project_id();
             let mut vms = self.vms.write().await;
@@ -7639,7 +7635,15 @@ impl crate::cluster::runtime::NodeHandlers for HandlersOf {
         let m = self.0.upgrade()?;
         let img = m.images.get_image(id).ok()?;
         let p = match (part, img.kind) {
-            ("main", _) => m.images.image_file(&img),
+            // Without a copy of its own, a node serves a shared datastore's
+            // it reaches, the images' home first (spec/36-image-service.md §7).
+            ("main", _) => {
+                let own = m.images.image_file(&img);
+                if own.exists() {
+                    return Some(own);
+                }
+                return m.shared_file_here(&img.id);
+            }
             ("vars", crate::images::ImageKind::Firmware) => {
                 m.images.firmware_vars_template(&img.id)
             }
