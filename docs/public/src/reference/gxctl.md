@@ -158,7 +158,7 @@ Private key files are refused before anything is sent. See
 | `image upload <kernel> --kernel [--initrd F] [--cmdline C]` | Upload a kernel image, with its initramfs |
 | `image publish <image> --name N` | Publish a project image as cluster image `N` (an image admin who can read it); the project image stays |
 | `image share <image> [<project>…]` | Share a project image with those projects of its tenant; the list replaces the one before, and no project stops sharing it |
-| `image rm <image>` | Delete an image; refused (`409`) while a disk uses it, or a VM boots or keeps a kernel image |
+| `image rm <image>` | Delete an image: by id, a cluster image's name, a name in the selected project (`-p`), or `<project>/<name>`; refused (`409`) while a disk uses it, or a VM boots or keeps a kernel image |
 | `disk list`, `disks` | List disks |
 | `disk show <disk>` | Details, the datastore (by name; the one it moves to while it moves) and partitions |
 | `disk create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D] [--node N]` | Create a blank disk or one from an image. `--full`: a full copy instead of a linked clone; `--raw`: raw format (on an LVM-thin datastore disks are always raw, linked ones too); `--no-extend`: don't grow the root partition; `--datastore`: where it lives (default: the default datastore); `--node`: on a node-local datastore, bind it to that node now (otherwise it binds to the node of the first VM that uses it) |
