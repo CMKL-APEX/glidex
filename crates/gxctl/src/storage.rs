@@ -646,6 +646,7 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
             Some(name) => match svc
                 .retry_image(RetryImageRequest {
                     id: name.to_string(),
+                    project: client.project(),
                     ..Default::default()
                 })
                 .await
@@ -679,6 +680,7 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
                 .share_image(ShareImageRequest {
                     id: name.to_string(),
                     shared_with: args[2..].iter().map(|p| p.to_string()).collect(),
+                    project: client.project(),
                     ..Default::default()
                 })
                 .await
@@ -708,6 +710,7 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
                 .publish_image(PublishImageRequest {
                     id: image.to_string(),
                     name: name.to_string(),
+                    project: client.project(),
                     ..Default::default()
                 })
                 .await
@@ -728,6 +731,7 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
                 .delete_image(DeleteImageRequest {
                     id: image_key_in_project(&svc, name, client.project()).await,
                     wait_secs: Some(60),
+                    project: client.project(),
                     ..Default::default()
                 })
                 .await

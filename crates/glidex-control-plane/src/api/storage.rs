@@ -185,9 +185,16 @@ pub async fn list_images(
     Ok(Proto(StatusCode::OK, svc::list_images(&c, req).await?))
 }
 
-pub async fn get_image(c: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, ApiErr> {
+/// `?project=`: the project a bare name is looked up in
+/// (spec/36-image-service.md I2); likewise for the image routes below.
+pub async fn get_image(
+    c: Caller,
+    Path(id): Path<String>,
+    Query(q): Query<ProjectQuery>,
+) -> Result<impl IntoResponse, ApiErr> {
     let req = pb::GetImageRequest {
         id,
+        project: q.project,
         ..Default::default()
     };
     Ok(Proto(StatusCode::OK, svc::get_image(&c, req).await?))
@@ -227,10 +234,12 @@ pub async fn delete_image(
     c: Caller,
     Path(id): Path<String>,
     Query(w): Query<WaitQuery>,
+    Query(q): Query<ProjectQuery>,
 ) -> Result<Response, ApiErr> {
     let req = pb::DeleteImageRequest {
         id,
         wait_secs: w.secs(),
+        project: q.project,
         ..Default::default()
     };
     let r = svc::delete_image(&c, req).await?;
@@ -265,18 +274,28 @@ pub async fn publish_image(
     ))
 }
 
-pub async fn image_events(c: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, ApiErr> {
+pub async fn image_events(
+    c: Caller,
+    Path(id): Path<String>,
+    Query(q): Query<ProjectQuery>,
+) -> Result<impl IntoResponse, ApiErr> {
     let req = pb::ListImageEventsRequest {
         id,
+        project: q.project,
         ..Default::default()
     };
     Ok(Proto(StatusCode::OK, svc::image_events(&c, req).await?))
 }
 
 /// `POST /images/{id}/retry` (`pullImage`): download a failed image again.
-pub async fn retry_image(c: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, ApiErr> {
+pub async fn retry_image(
+    c: Caller,
+    Path(id): Path<String>,
+    Query(q): Query<ProjectQuery>,
+) -> Result<impl IntoResponse, ApiErr> {
     let req = pb::RetryImageRequest {
         id,
+        project: q.project,
         ..Default::default()
     };
     Ok(Proto(StatusCode::ACCEPTED, svc::retry_image(&c, req)?))
@@ -301,10 +320,12 @@ pub async fn add_image_copy(
 pub async fn remove_image_copy(
     c: Caller,
     Path((id, node)): Path<(String, String)>,
+    Query(q): Query<ProjectQuery>,
 ) -> Result<impl IntoResponse, ApiErr> {
     let req = pb::RemoveImageCopyRequest {
         id,
         node,
+        project: q.project,
         ..Default::default()
     };
     Ok(Proto(

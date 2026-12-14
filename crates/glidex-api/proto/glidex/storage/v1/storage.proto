@@ -491,6 +491,9 @@ message ListImagesResponse {
 message GetImageRequest {
   // Id or name.
   string id = 1;
+  // The project a bare name is looked up in (spec/36-image-service.md
+  // I2): that project's own image of that name, else a cluster image's.
+  optional string project = 2;
 }
 message GetImageResponse {
   Image image = 1;
@@ -554,6 +557,9 @@ message DeleteImageRequest {
   string id = 1;
   // Wait this long (at most 300 s) for the image to be gone.
   optional uint32 wait_secs = 2 [json_name = "wait_secs"];
+  // The project a bare name is looked up in (spec/36-image-service.md
+  // I2): that project's own image of that name, else a cluster image's.
+  optional string project = 3;
 }
 message DeleteImageResponse {
   // Still there (its deletion under way); absent once gone.
@@ -562,6 +568,9 @@ message DeleteImageResponse {
 
 message RetryImageRequest {
   string id = 1;
+  // The project a bare name is looked up in (spec/36-image-service.md
+  // I2): that project's own image of that name, else a cluster image's.
+  optional string project = 2;
 }
 message RetryImageResponse {
   Image image = 1;
@@ -575,6 +584,9 @@ message AddImageCopyRequest {
   string id = 1;
   // A node id or name.
   string node = 2;
+  // The project a bare name is looked up in (spec/36-image-service.md
+  // I2): that project's own image of that name, else a cluster image's.
+  optional string project = 3;
 }
 message AddImageCopyResponse {
   Image image = 1;
@@ -583,6 +595,9 @@ message AddImageCopyResponse {
 message RemoveImageCopyRequest {
   string id = 1;
   string node = 2;
+  // The project a bare name is looked up in (spec/36-image-service.md
+  // I2): that project's own image of that name, else a cluster image's.
+  optional string project = 3;
 }
 message RemoveImageCopyResponse {
   Image image = 1;
@@ -590,6 +605,9 @@ message RemoveImageCopyResponse {
 
 message ListImageEventsRequest {
   string id = 1;
+  // The project a bare name is looked up in (spec/36-image-service.md
+  // I2): that project's own image of that name, else a cluster image's.
+  optional string project = 2;
 }
 message ListImageEventsResponse {
   repeated glidex.common.v1.Event events = 1;
@@ -1133,6 +1151,9 @@ message ShareImageRequest {
   // Id, or `<project>/<name>`.
   string id = 1;
   repeated string shared_with = 2 [json_name = "shared_with"];
+  // The project a bare name is looked up in (spec/36-image-service.md
+  // I2): that project's own image of that name, else a cluster image's.
+  optional string project = 3;
 }
 message ShareImageResponse {
   Image image = 1;
@@ -1144,6 +1165,9 @@ message PublishImageRequest {
   // The cluster image's name: one no image has, the project image's
   // included (I2).
   string name = 2;
+  // The project a bare name is looked up in (spec/36-image-service.md
+  // I2): that project's own image of that name, else a cluster image's.
+  optional string project = 3;
 }
 message PublishImageResponse {
   Image image = 1;

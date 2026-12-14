@@ -760,8 +760,9 @@ pub async fn get_image(
     call: &Call,
     req: pb::GetImageRequest,
 ) -> ServiceResult<pb::GetImageResponse> {
-    require_image(call, &req.id)?;
-    let i = visible_image(call, &req.id).await?;
+    let id = image_key(call, &req.id, req.project.as_deref());
+    require_image(call, &id)?;
+    let i = visible_image(call, &id).await?;
     Ok(pb::GetImageResponse {
         image: image_pb(&i).into(),
         ..Default::default()
@@ -826,15 +827,16 @@ pub async fn delete_image(
     call: &Call,
     req: pb::DeleteImageRequest,
 ) -> ServiceResult<pb::DeleteImageResponse> {
-    require_image(call, &req.id)?;
+    let id = image_key(call, &req.id, req.project.as_deref());
+    require_image(call, &id)?;
     let m = call.manager();
     // Deleting an image whose pull runs cancels the pull's operation
     // (spec/34-operations.md D29): the request's audit names it.
-    if let Some(op) = m.images.get_image(&req.id).ok().and_then(|i| i.operation) {
+    if let Some(op) = m.images.get_image(&id).ok().and_then(|i| i.operation) {
         call.detail("operation", serde_json::json!(op));
     }
     let Some(still) = m
-        .delete_image(&req.id, &call.actor())
+        .delete_image(&id, &call.actor())
         .await
         .map_err(manager_err)?
     else {
@@ -867,10 +869,11 @@ pub fn retry_image(
     req: pb::RetryImageRequest,
 ) -> ServiceResult<pb::RetryImageResponse> {
     call.require(Ent::Cluster, EntitySet::new())?;
-    call.set_target(format!("image:{}", req.id));
+    let id = image_key(call, &req.id, req.project.as_deref());
+    call.set_target(format!("image:{}", id));
     let (i, op) = call
         .manager()
-        .retry_image(&req.id, &call.actor())
+        .retry_image(&id, &call.actor())
         .map_err(manager_err)?;
     if let Some((op, new)) = &op {
         super::operation::started(call, op, *new);
@@ -887,10 +890,11 @@ pub async fn add_image_copy(
     req: pb::AddImageCopyRequest,
 ) -> ServiceResult<pb::AddImageCopyResponse> {
     call.require(Ent::Cluster, EntitySet::new())?;
-    call.set_target(format!("image:{}", req.id));
+    let id = image_key(call, &req.id, req.project.as_deref());
+    call.set_target(format!("image:{}", id));
     let i = call
         .manager()
-        .add_image_copy(&req.id, &req.node)
+        .add_image_copy(&id, &req.node)
         .await
         .map_err(manager_err)?;
     Ok(pb::AddImageCopyResponse {
@@ -904,10 +908,11 @@ pub async fn remove_image_copy(
     req: pb::RemoveImageCopyRequest,
 ) -> ServiceResult<pb::RemoveImageCopyResponse> {
     call.require(Ent::Cluster, EntitySet::new())?;
-    call.set_target(format!("image:{}", req.id));
+    let id = image_key(call, &req.id, req.project.as_deref());
+    call.set_target(format!("image:{}", id));
     let i = call
         .manager()
-        .remove_image_copy(&req.id, &req.node)
+        .remove_image_copy(&id, &req.node)
         .await
         .map_err(manager_err)?;
     Ok(pb::RemoveImageCopyResponse {
@@ -920,8 +925,9 @@ pub async fn image_events(
     call: &Call,
     req: pb::ListImageEventsRequest,
 ) -> ServiceResult<pb::ListImageEventsResponse> {
-    require_image(call, &req.id)?;
-    let i = visible_image(call, &req.id).await?;
+    let id = image_key(call, &req.id, req.project.as_deref());
+    require_image(call, &id)?;
+    let i = visible_image(call, &id).await?;
     let events = call
         .manager()
         .object_events("image", &i.id)
@@ -1511,7 +1517,7 @@ pub async fn publish_image(
     call: &Call,
     req: pb::PublishImageRequest,
 ) -> ServiceResult<pb::PublishImageResponse> {
-    let id = image_id_of(call, &req.id)?;
+    let id = image_id_of(call, &req.id, req.project.as_deref())?;
     require_image(call, &id)?;
     let i = call
         .manager()
@@ -1524,18 +1530,28 @@ pub async fn publish_image(
     })
 }
 
-/// Image `key`'s id: an id, a cluster image's name, or `<project>/<name>`.
-fn image_id_of(call: &Call, key: &str) -> ServiceResult<String> {
+/// Image `key` as [`image_id_of`] resolves it in `project`, or `key` as
+/// given when it names no image: the call then answers for an unknown key
+/// as it always has.
+fn image_key(call: &Call, key: &str, project: Option<&str>) -> String {
+    image_id_of(call, key, project).unwrap_or_else(|_| key.to_string())
+}
+
+/// Image `key`'s id: an id, a cluster image's name, `<project>/<name>`
+/// (the project by id or name), or, with the request's `project`, a bare
+/// name of that project's own image (spec/36-image-service.md I2).
+fn image_id_of(call: &Call, key: &str, project: Option<&str>) -> ServiceResult<String> {
     call.manager()
         .images
         .get_image(key)
-        .or_else(|e| match key.split_once('/') {
-            Some((p, _)) => call
-                .target_project(Some(p))
-                .ok()
-                .and_then(|p| call.manager().images.get_image_in(key, Some(&p)).ok())
-                .ok_or(e),
-            None => Err(e),
+        .or_else(|e| {
+            let (p, name) = match key.split_once('/') {
+                Some((p, _)) => (Some(p), key),
+                None => (project, key),
+            };
+            p.and_then(|p| call.target_project(Some(p)).ok())
+                .and_then(|p| call.manager().images.get_image_in(name, Some(&p)).ok())
+                .ok_or(e)
         })
         .map(|i| i.id)
         .map_err(|_| {
@@ -1551,7 +1567,7 @@ pub async fn share_image(
     call: &Call,
     req: pb::ShareImageRequest,
 ) -> ServiceResult<pb::ShareImageResponse> {
-    let id = image_id_of(call, &req.id)?;
+    let id = image_id_of(call, &req.id, req.project.as_deref())?;
     require_image(call, &id)?;
     let targets = req
         .shared_with

@@ -136,7 +136,10 @@ project, unless it is shared:
 
 - In a request, a bare name means a cluster image or your project's own
   image. A project image can't take a cluster image's name, so a bare
-  name never means two images.
+  name never means two images. Calls on one image (`GET`, `DELETE`,
+  `PATCH /images/{name}`, its events, retry and copies) take the project
+  as `?project=<project>` (in the body for `PATCH` and `publish`);
+  gxctl sends the one `-p` names.
 - Name an image another project shares with yours as
   `<project>/<name>`, or by its id.
 - A project's editors share its image with other projects of the same
