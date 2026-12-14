@@ -495,20 +495,27 @@ impl CpuPolicy {
     }
 }
 
-/// `2M` / `1G` → KiB; `None` for anything else.
+/// A hugepage size (`64K`, `2M`, `32M`, `512M`, `1G`, `16G`) → KiB: a power
+/// of two of 64 KiB or more. `None` for anything else. Which sizes a host
+/// has depends on its architecture and base page: 2M and 1G on x86_64,
+/// also 64K and 32M on 4K-page aarch64 kernels, 2M, 512M and 16G on
+/// 64K-page ones (spec/22-host-topology.md H39).
 pub fn hugepage_size_kib(size: &str) -> Option<u64> {
-    match size {
-        "2M" => Some(2048),
-        "1G" => Some(1_048_576),
-        _ => None,
-    }
+    let (n, unit) = size.split_at(size.len().checked_sub(1)?);
+    let kib = n.parse::<u64>().ok()?.checked_mul(match unit {
+        "K" => 1,
+        "M" => 1024,
+        "G" => 1_048_576,
+        _ => return None,
+    })?;
+    (kib >= 64 && kib.is_power_of_two()).then_some(kib)
 }
 
-/// KiB → `2M` / `1G` (or `<n>K`).
+/// KiB → `2M`, `512M`, `1G`: the largest unit the size is whole in.
 pub fn hugepage_size_name(kib: u64) -> String {
     match kib {
-        2048 => "2M".into(),
-        1_048_576 => "1G".into(),
+        k if k > 0 && k % 1_048_576 == 0 => format!("{}G", k / 1_048_576),
+        k if k > 0 && k % 1024 == 0 => format!("{}M", k / 1024),
         k => format!("{k}K"),
     }
 }
@@ -1021,4 +1028,28 @@ pub struct DiskSelection {
     pub root_disk_size_gib: Option<u64>,
     pub root_disk: Option<String>,
     pub data_disks: Vec<String>,
+}
+
+#[cfg(test)]
+mod hugepage_size_tests {
+    use super::{hugepage_size_kib, hugepage_size_name};
+
+    #[test]
+    fn sizes_of_every_architecture() {
+        for (name, kib) in [
+            ("64K", 64),
+            ("2M", 2048),
+            ("32M", 32_768),
+            ("512M", 524_288),
+            ("1G", 1_048_576),
+            ("16G", 16_777_216),
+        ] {
+            assert_eq!(hugepage_size_kib(name), Some(kib), "{name}");
+            assert_eq!(hugepage_size_name(kib), name);
+        }
+        for bad in ["", "2", "4K", "3M", "2m", "M", "-2M", "2MB", "1T"] {
+            assert_eq!(hugepage_size_kib(bad), None, "{bad}");
+        }
+        assert_eq!(hugepage_size_name(4), "4K");
+    }
 }

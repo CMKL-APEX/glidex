@@ -3939,6 +3939,25 @@ fn read_sysctl(key: &str) -> Option<String> {
         .map(|v| v.trim().to_string())
 }
 
+/// `2M`, `512M`, `1G`: a page size in KiB, by its largest whole unit.
+fn size_name(kib: u64) -> String {
+    match kib {
+        k if k % 1_048_576 == 0 => format!("{}G", k / 1_048_576),
+        k if k % 1024 == 0 => format!("{}M", k / 1024),
+        k => format!("{k}K"),
+    }
+}
+
+/// The host's default hugepage size in KiB (`vm.nr_hugepages` counts
+/// pages of it); 2 MiB when `/proc/meminfo` doesn't say.
+fn default_hugepage_kib() -> u64 {
+    fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|m| glidex_ovs::tuning::default_hugepage_kib(&m))
+        .filter(|k| *k > 0)
+        .unwrap_or(2048)
+}
+
 /// Persist and apply the kernel settings VM networking needs (see
 /// sysconfig.rs), then initialize OVS-DPDK for the dpdk profile.
 /// Reserve the dpdk profile's hugepages (persisted in the sysctl drop-in);
@@ -3952,8 +3971,9 @@ fn reserve_hugepages() -> Result<()> {
     let reserved = read_sysctl(NR_HUGEPAGES)
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let pages = sysconfig::hugepages_for(mem, reserved);
-    if pages >= sysconfig::MIN_HUGEPAGES {
+    let page_kib = default_hugepage_kib();
+    let pages = sysconfig::hugepages_for(mem, reserved, page_kib);
+    if sysconfig::pool_mib(pages, page_kib) >= sysconfig::MIN_HUGEPAGE_MIB {
         write_sysctls(&[(NR_HUGEPAGES, pages.to_string())])?;
     }
     Ok(())
@@ -4045,6 +4065,7 @@ fn configure_host(
     let mut wanted: Vec<(&str, String)> = vec![(IP_FORWARD, "1".into())];
 
     let dpdk = profile == Profile::Dpdk;
+    let page_kib = default_hugepage_kib();
     if dpdk {
         let mem = fs::read_to_string("/proc/meminfo")
             .ok()
@@ -4053,13 +4074,13 @@ fn configure_host(
         let reserved = read_sysctl(NR_HUGEPAGES)
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        let pages = sysconfig::hugepages_for(mem, reserved);
-        if pages < sysconfig::MIN_HUGEPAGES {
+        let pages = sysconfig::hugepages_for(mem, reserved, page_kib);
+        if sysconfig::pool_mib(pages, page_kib) < sysconfig::MIN_HUGEPAGE_MIB {
             println!(
                 "{} only {} MiB of RAM; OVS-DPDK needs at least {} MiB of hugepages. Skipping DPDK setup (or use --ovs-profile kernel).",
                 "Warning:".yellow(),
                 mem / 1024,
-                sysconfig::MIN_HUGEPAGES * 2
+                sysconfig::MIN_HUGEPAGE_MIB
             );
             return write_sysctls(&wanted);
         }
@@ -4087,21 +4108,23 @@ fn configure_host(
     let got: u64 = read_sysctl(NR_HUGEPAGES)
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    let got_mib = sysconfig::pool_mib(got, page_kib);
     println!(
-        "{} {} hugepages ({} MiB)",
+        "{} {} hugepages of {} ({} MiB)",
         "Reserved:".green(),
         got,
-        got * 2
+        size_name(page_kib),
+        got_mib
     );
-    if got < sysconfig::JUMBO_HUGEPAGES {
+    if got_mib < sysconfig::JUMBO_HUGEPAGE_MIB {
         println!(
-            "{} {} hugepages is too few for jumbo-frame (MTU 9000) vhost-user networks: OVS-DPDK then needs ~3.3 GiB of mempools on top of the guests. Raise vm.nr_hugepages to at least {}.",
+            "{} {} MiB of hugepages is too few for jumbo-frame (MTU 9000) vhost-user networks: OVS-DPDK then needs ~3.3 GiB of mempools on top of the guests. Raise vm.nr_hugepages to at least {} MiB of pages.",
             "Note:".yellow(),
-            got,
-            sysconfig::JUMBO_HUGEPAGES
+            got_mib,
+            sysconfig::JUMBO_HUGEPAGE_MIB
         );
     }
-    if got < sysconfig::MIN_HUGEPAGES {
+    if got_mib < sysconfig::MIN_HUGEPAGE_MIB {
         println!(
             "{} only {} hugepages could be reserved (memory is fragmented). Reboot to apply {}, then re-run the installer.",
             "Warning:".yellow(),
@@ -4133,7 +4156,7 @@ fn configure_host(
         return Ok(());
     }
 
-    let total_mem = sysconfig::socket_mem_mb(got);
+    let total_mem = sysconfig::socket_mem_mb(got_mib, page_kib);
     // Without an explicit mask, spread PMDs and socket memory over the
     // NUMA nodes that have hugepages (glidex_ovs::tuning).
     let plan = glidex_ovs::tuning::plan(&glidex_ovs::tuning::read_topology(exec));

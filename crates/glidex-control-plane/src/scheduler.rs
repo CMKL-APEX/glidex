@@ -49,6 +49,8 @@ pub struct Request {
     /// The VM's architecture (its image's, else its firmware's); empty:
     /// none (spec/14-clustering.md §9.2.1).
     pub arch: String,
+    /// `min_vcpus`/`max_vcpus` let its vCPUs change while it runs.
+    pub elastic_vcpus: bool,
     /// NICs (by index) on cluster networks whose backend is `dpu` or `auto`
     /// (spec/31-dpu.md §12.3).
     pub dpu_nics: Vec<(u8, crate::network::BackendPolicy)>,
@@ -863,6 +865,16 @@ pub fn place_on(
     Ok(fit)
 }
 
+/// Why a VM whose vCPUs change while it runs can't run on a node of
+/// `arch`: on aarch64, Cloud Hypervisor can't add a vCPU to a running VM
+/// (KVM refuses one once the GIC is set up) and its guests don't release
+/// one (spec/30-pylon.md P25).
+pub fn vcpus_fixed_on(arch: &str) -> Option<&'static str> {
+    (arch == "aarch64").then_some(
+        "it is aarch64, where a VM's vCPUs can't be resized: give no min_vcpus or max_vcpus",
+    )
+}
+
 /// The page size `req` gets on `n`, or why it can't go there.
 fn failing(n: &Node, load: &Load, req: &Request, cfg: &SchedulerConfig) -> Result<Fit, String> {
     if let Some(pin) = &req.pin
@@ -924,6 +936,11 @@ fn failing(n: &Node, load: &Load, req: &Request, cfg: &SchedulerConfig) -> Resul
             "it is {}; the VM's image is {}",
             n.status.features.arch, req.arch
         ));
+    }
+    if req.elastic_vcpus
+        && let Some(why) = vcpus_fixed_on(&n.status.features.arch)
+    {
+        return Err(why.into());
     }
     for p in &req.physnets {
         if !n.status.features.physnets.contains_key(p) {
@@ -1439,6 +1456,29 @@ mod tests {
         assert_eq!(refused("old"), None, "a node that reports no arch matches");
         // A VM without an image or firmware has no architecture.
         r.arch = String::new();
+        assert!(
+            evaluate(&r, &nodes, &cfg())
+                .iter()
+                .all(|f| f.refused.is_none())
+        );
+    }
+
+    /// P25: an elastic VM, of no architecture yet, goes only where its
+    /// vCPUs can be resized.
+    #[test]
+    fn an_elastic_vm_stays_off_aarch64_nodes() {
+        let mut x86 = node("x86", 8, 16384);
+        x86.status.features.arch = "x86_64".into();
+        let mut arm = node("arm", 64, 131072);
+        arm.status.features.arch = "aarch64".into();
+        let nodes = vec![(x86, Load::default()), (arm, Load::default())];
+        let mut r = req(2, 1024);
+        r.elastic_vcpus = true;
+        let fits = evaluate(&r, &nodes, &cfg());
+        let refused = |id: &str| fits.iter().find(|f| f.id == id).unwrap().refused.clone();
+        assert!(refused("arm").unwrap().contains("vCPUs can't be resized"));
+        assert_eq!(refused("x86"), None);
+        r.elastic_vcpus = false;
         assert!(
             evaluate(&r, &nodes, &cfg())
                 .iter()

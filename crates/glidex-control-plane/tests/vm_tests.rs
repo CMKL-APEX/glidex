@@ -459,7 +459,7 @@ async fn hugepage_sizes_are_checked_and_recorded_with_the_placement() {
     for (extra, why) in [
         (
             json!({"hugepages": true, "hugepage_size": "3M"}),
-            "use 2M or 1G",
+            "a power of two of 64K or more",
         ),
         (
             json!({"hugepage_size": "2M"}),

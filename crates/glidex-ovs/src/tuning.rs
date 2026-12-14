@@ -192,10 +192,15 @@ pub fn read_topology(exec: &dyn Exec) -> Topology {
     t.isolated = read("/proc/cmdline".into())
         .map(|c| isolated_from_cmdline(&c))
         .unwrap_or_default();
+    // DPDK takes the default hugepage size: 2 MiB on x86_64 and 4K-page
+    // aarch64 kernels, 512 MiB on 64K-page ones.
+    let page_kib = read("/proc/meminfo".into())
+        .and_then(|m| default_hugepage_kib(&m))
+        .unwrap_or(2048);
     for &n in &node_online {
         let total = read(format!(
-            "/sys/devices/system/node/node{}/hugepages/hugepages-2048kB/nr_hugepages",
-            n
+            "/sys/devices/system/node/node{}/hugepages/hugepages-{}kB/nr_hugepages",
+            n, page_kib
         ))
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(0);
@@ -204,6 +209,14 @@ pub fn read_topology(exec: &dyn Exec) -> Topology {
         }
     }
     t
+}
+
+/// `Hugepagesize` from `/proc/meminfo`, in KiB.
+pub fn default_hugepage_kib(meminfo: &str) -> Option<u64> {
+    meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix("Hugepagesize:"))
+        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
 }
 
 /// A physical core: its lowest hyperthread represents it.
@@ -401,6 +414,17 @@ mod tests {
         assert_eq!(t.cpus.len(), 4);
         assert_eq!(t.isolated, BTreeSet::from([3]));
         assert_eq!(t.hugepage_nodes, BTreeSet::from([0]));
+        // A 64K-page aarch64 kernel: 512 MiB default pages.
+        exec.file(
+            "/proc/meminfo",
+            "MemTotal: 1 kB\nHugepagesize:     524288 kB\n",
+        );
+        assert!(read_topology(&exec).hugepage_nodes.is_empty());
+        exec.file(
+            "/sys/devices/system/node/node0/hugepages/hugepages-524288kB/nr_hugepages",
+            "8\n",
+        );
+        assert_eq!(read_topology(&exec).hugepage_nodes, BTreeSet::from([0]));
         assert!(plan(&t).is_some());
         // Nothing readable: no plan.
         assert_eq!(plan(&read_topology(&RecordingExec::new())), None);
