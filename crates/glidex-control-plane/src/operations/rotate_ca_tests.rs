@@ -349,6 +349,12 @@ async fn random_rotations_against_a_model() {
                             .filter(|n| !before.renewed.contains(**n))
                             .map(|n| format!("name-{n}"))
                             .collect();
+                        // The end's count leaves out the nodes left.
+                        assert_eq!(
+                            (e.status.done, e.status.total),
+                            ((live.len() - left.len()) as u64, live.len() as u64),
+                            "{ctx}"
+                        );
                         if left.is_empty() {
                             assert!(e.status.message.starts_with("every node renewed"), "{ctx}");
                         } else {

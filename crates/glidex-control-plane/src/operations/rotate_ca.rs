@@ -171,7 +171,17 @@ pub fn step(op: &Op, r: &Rotation, now: u64) -> Step {
                 if left.len() == 1 { "needs" } else { "need" },
             )
         };
-        return Step::Done(format!("{m}{}", cur.note()));
+        let message = format!("{m}{}", cur.note());
+        // A node left unrenewed stays out of the count at the end too.
+        return if left.is_empty() {
+            Step::Done(message)
+        } else {
+            Step::DoneOf {
+                message,
+                done,
+                total,
+            }
+        };
     }
     let retire = match st.retire_at {
         Some(t) => format!(
@@ -310,17 +320,21 @@ mod tests {
         );
         assert_eq!(
             step(&o, &rotation(state(FP, false, &[]), &["n1", "n2"]), T0),
-            Step::Done(
-                "the old CA is retired; agent2 still holds a certificate from it and needs a rejoin token"
-                    .into()
-            )
+            Step::DoneOf {
+                message: "the old CA is retired; agent2 still holds a certificate from it and needs a rejoin token"
+                    .into(),
+                done: 2,
+                total: 3,
+            }
         );
         assert_eq!(
             step(&o, &rotation(state(FP, false, &[]), &["n1"]), T0),
-            Step::Done(
-                "the old CA is retired; agent1, agent2 still hold a certificate from it and need a rejoin token"
-                    .into()
-            )
+            Step::DoneOf {
+                message: "the old CA is retired; agent1, agent2 still hold a certificate from it and need a rejoin token"
+                    .into(),
+                done: 1,
+                total: 3,
+            }
         );
         assert_eq!(end_phase(State::Done), "retired");
         assert_eq!(end_phase(State::Failed), "failed");
