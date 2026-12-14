@@ -12223,6 +12223,11 @@ async fn operations_resume_on_a_new_leader_and_wait_for_every_server() {
     assert_eq!(operation(&cps[follower], &b), ob);
 }
 
+/// Whether `body` has the series line `line` (a help line can read the same).
+fn has(body: &str, line: &str) -> bool {
+    body.lines().any(|l| l == line)
+}
+
 /// spec/37-metrics.md D3, D6: every server exports its own Raft view; only
 /// the leader exports the membership, each follower's lag, and the
 /// cluster-wide series, whose labels name nodes but never a VM.
@@ -12246,21 +12251,18 @@ async fn every_server_exports_its_raft_view_and_the_leader_the_cluster() {
         let body = glidex_control_plane::metrics::render(&cp.manager).await;
         let leader = i == lead;
         assert!(
-            body.contains(&format!("glidex_raft_leader {}", u8::from(leader))),
+            has(&body, &format!("glidex_raft_leader {}", u8::from(leader))),
             "server {i}: {body}"
         );
-        assert!(
-            body.contains("glidex_raft_has_leader 1"),
-            "server {i}: {body}"
-        );
-        assert!(body.contains("glidex_raft_stalled 0"), "server {i}: {body}");
+        assert!(has(&body, "glidex_raft_has_leader 1"), "server {i}: {body}");
+        assert!(has(&body, "glidex_raft_stalled 0"), "server {i}: {body}");
         let state = if leader { "leader" } else { "follower" };
         assert!(
             body.contains(&format!("glidex_raft_state{{state=\"{state}\"}} 1")),
             "server {i}: {body}"
         );
         assert_eq!(
-            body.contains("glidex_raft_voters 3"),
+            has(&body, "glidex_raft_voters 3"),
             leader,
             "server {i}: {body}"
         );
@@ -12284,7 +12286,7 @@ async fn every_server_exports_its_raft_view_and_the_leader_the_cluster() {
             "server {i}: {body}"
         );
         assert_eq!(
-            body.contains("glidex_vms_pending 0"),
+            has(&body, "glidex_vms_pending 0"),
             leader,
             "server {i}: {body}"
         );
@@ -12295,4 +12297,67 @@ async fn every_server_exports_its_raft_view_and_the_leader_the_cluster() {
         );
         assert!(!body.contains("secret-vm-name"), "server {i}: {body}");
     }
+}
+
+/// `GET /metrics` on `cp`, through its router; it must answer within 5 s.
+async fn scrape(cp: &Cp) -> String {
+    let req = Request::builder()
+        .uri("/metrics")
+        .body(Body::empty())
+        .unwrap();
+    let resp = tokio::time::timeout(Duration::from_secs(5), cp.router.clone().oneshot(req))
+        .await
+        .expect("/metrics answers promptly")
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// spec/37-metrics.md D8, and `glidex_raft_stalled` (spec/14-clustering.md
+/// D30): a server left alone without a quorum still answers `/metrics`
+/// promptly, from its own Raft view and without the cluster-wide series,
+/// and says its log stalled once 10 election timeouts pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_server_without_a_quorum_exports_its_own_view_and_its_stall() {
+    let _one = serial().await;
+    let cps = form(3).await;
+    let leader = leader_index(&cps, &[0, 1, 2]).await;
+    let rest: Vec<usize> = (0..3).filter(|i| *i != leader).collect();
+    let survivor = rest[0];
+    let body = scrape(&cps[survivor]).await;
+    assert!(has(&body, "glidex_raft_has_leader 1"), "{body}");
+    assert!(has(&body, "glidex_raft_stalled 0"), "{body}");
+    assert!(has(&body, "glidex_raft_stalled_seconds 0"), "{body}");
+    cluster(&cps[leader]).stop().await;
+    cluster(&cps[rest[1]]).stop().await;
+    // Each scrape answers within `scrape`'s limit; the cache (D10) holds a
+    // body for 5 s, and the stall shows after 10 election timeouts of
+    // 1.2 s, so 40 s is a margin.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+    let body = loop {
+        let body = scrape(&cps[survivor]).await;
+        if has(&body, "glidex_raft_stalled 1") {
+            break body;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the survivor doesn't say its log stalled: {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    assert!(has(&body, "glidex_raft_leader 0"), "{body}");
+    assert!(has(&body, "glidex_raft_has_leader 0"), "{body}");
+    assert!(!has(&body, "glidex_raft_stalled_seconds 0"), "{body}");
+    assert!(
+        !has(&body, "glidex_raft_state{state=\"leader\"} 1"),
+        "{body}"
+    );
+    // Nobody leads, so nobody exports the cluster-wide series (D3, D8).
+    assert!(!body.contains("glidex_raft_voters"), "{body}");
+    assert!(!body.contains("glidex_node_ready"), "{body}");
+    assert!(!body.contains("glidex_vms_pending"), "{body}");
+    // The quorum is gone: a read through the barrier is refused.
+    let (s, v) = call(&cps[survivor], "GET", "/projects", None, &[]).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
 }
