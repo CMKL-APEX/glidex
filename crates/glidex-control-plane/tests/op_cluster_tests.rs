@@ -614,10 +614,12 @@ async fn a_migrations_cancel_carries_across_a_change_of_leader() {
         phase(target.manager.clone(), after.clone()).await == Some(MigrationPhase::Cancelling)
     })
     .await;
-    assert_eq!(
-        operation(&cps[new_leader], &op_after).status.cursor,
-        b"stop-asked"
-    );
+    // The runner records that it asked after asking (`runner::acted`), so
+    // the target can see Cancelling before the cursor moves (#872).
+    wait_for("the new leader's runner to have asked", || async {
+        operation(&cps[new_leader], &op_after).status.cursor == b"stop-asked"
+    })
+    .await;
     let m = cps[new_leader]
         .manager
         .get_vm(after)
