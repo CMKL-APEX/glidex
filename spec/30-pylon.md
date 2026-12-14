@@ -446,7 +446,9 @@ P25 is built: `vcpus_fixed_on` in the scheduler and
 `check_vcpus_resizable` at create and update, tested by
 `an_elastic_vm_stays_off_aarch64_nodes` and `aarch64_vms_are_not_elastic`.
 The Cloud Hypervisor check behind it ran on an aarch64 host (P25's
-reason); glidex's refusal has not run on a host yet.
+reason). glidex's refusal on the aarch64 host (2026-12-14, build
+`55e67930`): **passed**, `gxctl create --min-vcpus 1 --max-vcpus 4` with an
+arm64 image was refused with the P25 message.
 
 ## 12. Host checks
 
