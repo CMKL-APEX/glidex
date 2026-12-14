@@ -428,6 +428,11 @@ changed.
 
 - Kernel boot has no UEFI firmware, so no Secure Boot and no UEFI
   variables.
+- On aarch64, a guest whose kernel reads the time only through UEFI
+  starts with the wrong clock under kernel boot, and keeps it until it
+  syncs over NTP. Ubuntu's arm64 cloud kernels are like this: they have
+  no driver for the PL031 real-time clock. Use firmware boot when such a
+  guest needs the right time from its first second.
 - Kernel extraction runs only on a host of the image's architecture
   (x86_64 or aarch64), and on aarch64 only with Cloud Hypervisor; in a
   cluster, on any ready node of it. Where there is none, add kernel

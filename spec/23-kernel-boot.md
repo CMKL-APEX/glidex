@@ -146,6 +146,16 @@ the pinned version; QEMU from the host's packages):
   Ubuntu 26.04 in 2.2 s under QEMU, reading every partition including
   the ESP. A first build lacked `nls_ascii` and the ESP failed to mount
   ("IO charset ascii not found").
+- **F-K10.** On aarch64 a kernel-boot guest of the Ubuntu 24.04 cloud
+  image (build `20261017`, kernel `6.8.0-147-generic`, its own initrd)
+  starts with a stale clock: on 2026-12-14 it said 12 Oct 2026, its
+  image's last known time. Ubuntu's arm64 kernel reads the time only
+  through UEFI (`rtc-efi`, built in); `rtc-pl031` is neither built in
+  nor among the image's modules, and no RTC registers. The same image
+  under firmware boot sets its clock from `rtc-efi`. Glidex can't set
+  the guest's time from outside, so this stays a guest matter: firmware
+  boot, NTP, or a kernel with a PL031 driver. Checked on the aarch64
+  host with Cloud Hypervisor v55.0.
 
 ## 4. Kernel images
 
