@@ -137,6 +137,25 @@ fn core_scheduling_off(sched_ext: &Path, argv: &mut [String]) {
     }
 }
 
+/// No `nested=on` on an aarch64 host whose KVM offers a guest no EL2
+/// (spec/32-live-migration.md decision 23): Cloud Hypervisor refuses to
+/// create such a VM. Without the boot step's file, nothing says it does,
+/// so it is off too. x86_64 keeps it on (decision 10).
+fn nested_needs_el2(
+    arch: &str,
+    kvm: Option<&glidex_hv_client::cpuid::KvmCpuidFile>,
+    argv: &mut [String],
+) {
+    if arch != "aarch64" || kvm.and_then(|f| f.arm_el2) == Some(true) {
+        return;
+    }
+    if let Some(i) = argv.iter().position(|a| a == "--cpus")
+        && let Some(cpus) = argv.get_mut(i + 1)
+    {
+        *cpus = cpus.replace(",nested=on", "");
+    }
+}
+
 /// Where a VM's VFIO devices go (spec/27-gpu-vms.md G3, G21): segment 0
 /// holds the virtio devices and, unless the VM is `aligned` over several
 /// host nodes, the VFIO devices that share no switch; `aligned` gives guest
@@ -573,6 +592,8 @@ impl HypervisorDriver for CloudHypervisorDriver {
         argv.extend(args(config, api_socket));
         argv.extend(event_monitor_args(api_socket));
         core_scheduling_off(Path::new("/sys/kernel/sched_ext"), &mut argv);
+        let kvm = glidex_hv_client::cpuid::KvmCpuidFile::read(&crate::node::kvm_cpuid_path()).ok();
+        nested_needs_el2(std::env::consts::ARCH, kvm.as_ref(), &mut argv);
         Ok(LaunchArgs {
             argv,
             fallback: None,
@@ -707,6 +728,31 @@ mod tests {
         let mut none = vec!["--memory".to_string(), "size=1M".to_string()];
         core_scheduling_off(dir.path(), &mut none);
         assert_eq!(none, ["--memory", "size=1M"]);
+    }
+
+    #[test]
+    fn nested_on_aarch64_only_with_el2() {
+        use glidex_hv_client::cpuid::KvmCpuidFile;
+        let cpus = |arch: &str, el2: Option<bool>, file: bool| {
+            let mut a = args(&config(serde_json::json!({})), "/s");
+            let f = KvmCpuidFile {
+                arm_el2: el2,
+                ..Default::default()
+            };
+            nested_needs_el2(arch, file.then_some(&f), &mut a);
+            values(&a, "--cpus")
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cpus("x86_64", None, true), ["boot=2,max=2,nested=on"]);
+        assert_eq!(cpus("x86_64", None, false), ["boot=2,max=2,nested=on"]);
+        assert_eq!(
+            cpus("aarch64", Some(true), true),
+            ["boot=2,max=2,nested=on"]
+        );
+        assert_eq!(cpus("aarch64", Some(false), true), ["boot=2,max=2"]);
+        assert_eq!(cpus("aarch64", None, false), ["boot=2,max=2"]);
     }
 
     #[test]

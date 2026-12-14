@@ -35,6 +35,23 @@ jobs:
     - name: Run tests, replaying write sets
       run: GLIDEX_CHECK_WRITE_SETS=1 cargo test --verbose
 
+  # The same on aarch64, which glidex supports with Cloud Hypervisor (#750):
+  # an x86_64 assumption in code or in a test shows up here. A job of its
+  # own, so `build` keeps its name for branch protection.
+  build-aarch64:
+
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 60
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install cloud-init seed and disk tools
+      run: sudo apt-get update && sudo apt-get install -y dosfstools mtools qemu-utils gdisk cloud-guest-utils
+    - name: Build
+      run: cargo build --verbose
+    - name: Run tests, replaying write sets
+      run: GLIDEX_CHECK_WRITE_SETS=1 cargo test --verbose
+
   # Formatting: rustfmt's defaults (rustfmt.toml), checked, not applied.
   fmt:
 
