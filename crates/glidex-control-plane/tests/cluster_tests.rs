@@ -3091,7 +3091,7 @@ async fn nodes_fill_their_copies_from_the_images_home() {
     let img = json!({
         "id": id, "name": "filled", "kind": "disk", "source": { "kind": "url", "url": "http://example.invalid/x", "expected_sha256": sha },
         "status": { "state": "ready" }, "format": "qcow2", "virtual_size_bytes": 1048576, "file_size_bytes": data.len(), "sha256": sha,
-        "arch": "x86_64", "created_at": 1,
+        "arch": std::env::consts::ARCH, "created_at": 1,
     });
     let on_server = server.manager.images().image_path(id);
     std::fs::create_dir_all(on_server.parent().unwrap()).unwrap();

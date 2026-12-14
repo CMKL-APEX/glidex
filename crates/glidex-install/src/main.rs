@@ -4613,11 +4613,9 @@ fn install_services(
     enable_unit("glidex-stord.service")?;
     enable_unit("glidex-kvm-cpuid.service")?;
     // Again now, not only at boot: a new shim may read more, and the control
-    // plane (re)started below reports the file (spec/32 decision 11). The
-    // shim reads CPUID on x86_64 only; elsewhere the unit's condition skips it.
-    if std::env::consts::ARCH == "x86_64" {
-        sudo(&argv(&["systemctl", "restart", "glidex-kvm-cpuid.service"]))?;
-    }
+    // plane (re)started below reports the file (spec/32 decision 11). On
+    // aarch64 it says whether KVM offers EL2 (decision 23).
+    sudo(&argv(&["systemctl", "restart", "glidex-kvm-cpuid.service"]))?;
     enable_unit("glidex-control-plane.service")?;
     enable_unit("glidex-ui.service")?;
     if metad {

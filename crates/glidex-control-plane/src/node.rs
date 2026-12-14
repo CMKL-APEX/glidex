@@ -422,6 +422,13 @@ pub struct NodeStatus {
     pub awaiting_confirmation: bool,
 }
 
+/// Where the boot step's file is: `GLIDEX_KVM_CPUID_FILE` in tests.
+pub fn kvm_cpuid_path() -> std::path::PathBuf {
+    std::env::var("GLIDEX_KVM_CPUID_FILE")
+        .unwrap_or_else(|_| glidex_hv_client::cpuid::KVM_CPUID_FILE.into())
+        .into()
+}
+
 /// A node's CPU (spec/32-live-migration.md §9): the host's, for people,
 /// and the CPUID registers Cloud Hypervisor compares, from KVM.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -434,9 +441,7 @@ pub struct NodeCpu {
 impl NodeCpu {
     /// What the boot step wrote (decision 11); `None` when it hasn't.
     pub fn read() -> Option<NodeCpu> {
-        let path = std::env::var("GLIDEX_KVM_CPUID_FILE")
-            .unwrap_or_else(|_| glidex_hv_client::cpuid::KVM_CPUID_FILE.into());
-        NodeCpu::read_from(std::path::Path::new(&path))
+        NodeCpu::read_from(&kvm_cpuid_path())
     }
 
     pub fn read_from(path: &std::path::Path) -> Option<NodeCpu> {
@@ -998,6 +1003,7 @@ mod cpu_tests {
                 ecx: 0x40069c,
                 edx: edx7,
             }],
+            arm_el2: None,
         }
     }
 

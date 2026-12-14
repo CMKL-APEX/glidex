@@ -244,13 +244,22 @@ fn a_nested_two_node_cluster_binds_vm_ports_and_carries_traffic_over_geneve() {
         code, 200,
         "the outer glidex API at {api_path} is not usable by this user"
     );
-    let nested = [
-        "/sys/module/kvm_intel/parameters/nested",
-        "/sys/module/kvm_amd/parameters/nested",
-    ]
-    .iter()
-    .filter_map(|p| std::fs::read_to_string(p).ok())
-    .any(|v| matches!(v.trim(), "1" | "Y"));
+    // On aarch64, what the outer glidex's boot step found: whether KVM
+    // offers a guest EL2 (spec/32-live-migration.md decision 23).
+    let nested = if std::env::consts::ARCH == "aarch64" {
+        std::fs::read("/run/glidex/kvm-cpuid.json")
+            .ok()
+            .and_then(|f| serde_json::from_slice::<serde_json::Value>(&f).ok())
+            .is_some_and(|f| f["arm_el2"] == true)
+    } else {
+        [
+            "/sys/module/kvm_intel/parameters/nested",
+            "/sys/module/kvm_amd/parameters/nested",
+        ]
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .any(|v| matches!(v.trim(), "1" | "Y"))
+    };
     assert!(
         nested,
         "nested KVM is off on this host: the inner glidex couldn't run its guests"

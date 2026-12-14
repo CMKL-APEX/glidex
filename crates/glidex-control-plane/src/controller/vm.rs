@@ -1642,7 +1642,10 @@ impl VmManager {
         });
         st.never_started = false;
         // What the guest may now use, until its next boot (spec/32 §9).
-        st.boot_cpuid = crate::node::NodeCpu::read().map(|c| c.kvm_cpuid);
+        // An aarch64 node's file has no CPUID (decision 23): no record.
+        st.boot_cpuid = crate::node::NodeCpu::read()
+            .map(|c| c.kvm_cpuid)
+            .filter(|c| !c.is_empty());
         let ev = Event::new(
             "controller",
             EventKind::Normal,

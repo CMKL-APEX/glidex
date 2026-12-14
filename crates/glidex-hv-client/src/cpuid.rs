@@ -12,6 +12,10 @@
 //! Hypervisor would and names the register before any memory is sent.
 //! Glidex runs every VM with nested virtualization (spec/32 decision 10),
 //! so the list includes the SVM leaf Cloud Hypervisor checks only then.
+//!
+//! On aarch64 there is no CPUID: the file has no entries, and says instead
+//! whether KVM offers a guest EL2 (`KVM_CAP_ARM_EL2`), without which Cloud
+//! Hypervisor refuses `nested=on` (spec/32 decision 23).
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -50,6 +54,10 @@ pub struct HostCpu {
 pub struct KvmCpuidFile {
     pub cpu: HostCpu,
     pub entries: Vec<CpuidEntry>,
+    /// aarch64 only: whether KVM offers a guest EL2, which nested
+    /// virtualization needs (spec/32 decision 23).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm_el2: Option<bool>,
 }
 
 impl KvmCpuidFile {
@@ -296,14 +304,76 @@ pub fn read_host(kvm: &Path) -> std::io::Result<KvmCpuidFile> {
     Ok(KvmCpuidFile {
         cpu: host_cpu(),
         entries: kvm_supported_cpuid(kvm)?,
+        arm_el2: None,
     })
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+/// aarch64: no CPUID, but whether KVM offers a guest EL2.
+#[cfg(target_arch = "aarch64")]
+pub fn read_host(kvm: &Path) -> std::io::Result<KvmCpuidFile> {
+    use std::os::fd::AsRawFd;
+    /// `KVM_CHECK_EXTENSION`: `_IO(KVMIO, 0x03)`.
+    const KVM_CHECK_EXTENSION: libc::c_ulong = 0xAE03;
+    /// `KVM_CAP_ARM_EL2`, as Cloud Hypervisor v55.0 checks it.
+    const KVM_CAP_ARM_EL2: libc::c_ulong = 240;
+    let dev = std::fs::File::open(kvm)?;
+    // SAFETY: KVM_CHECK_EXTENSION takes the capability by value and
+    // writes nothing.
+    let r = unsafe { libc::ioctl(dev.as_raw_fd(), KVM_CHECK_EXTENSION, KVM_CAP_ARM_EL2) };
+    if r < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(KvmCpuidFile {
+        cpu: arm_host_cpu(&std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default()),
+        entries: Vec::new(),
+        arm_el2: Some(r > 0),
+    })
+}
+
+/// An Arm host from `/proc/cpuinfo`'s first CPU: its implementer as the
+/// vendor, its part as the model, its variant and revision as the stepping.
+#[cfg(any(target_arch = "aarch64", test))]
+fn arm_host_cpu(cpuinfo: &str) -> HostCpu {
+    let field = |name: &str| {
+        cpuinfo.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            (k.trim() == name).then(|| v.trim().to_string())
+        })
+    };
+    // Hex with `0x` (implementer, variant, part), else decimal.
+    let num = |name: &str| {
+        field(name)
+            .and_then(|v| match v.strip_prefix("0x") {
+                Some(h) => u32::from_str_radix(h, 16).ok(),
+                None => v.parse().ok(),
+            })
+            .unwrap_or(0)
+    };
+    let vendor = match num("CPU implementer") {
+        0x41 => "ARM".to_string(),
+        0x4e => "NVIDIA".to_string(),
+        0x51 => "Qualcomm".to_string(),
+        0xc0 => "Ampere".to_string(),
+        n => format!("implementer 0x{n:02x}"),
+    };
+    HostCpu {
+        vendor,
+        family: num("CPU architecture"),
+        model: num("CPU part"),
+        stepping: (num("CPU variant") << 4) | num("CPU revision"),
+        model_name: field("model name").unwrap_or_default(),
+        microcode: None,
+        kernel: std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default(),
+    }
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub fn read_host(_kvm: &Path) -> std::io::Result<KvmCpuidFile> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "CPUID is x86-only",
+        "glidex reads KVM's CPUID on x86_64 and EL2 on aarch64 only",
     ))
 }
 
@@ -547,8 +617,35 @@ mod tests {
                 kernel: "6.17.0-42-generic".into(),
             },
             entries: vec![entry(0x7, 0, [1, 2, 3, 4])],
+            arm_el2: None,
         };
         f.write(&path).unwrap();
         assert_eq!(KvmCpuidFile::read(&path).unwrap(), f);
+        // An x86 file says nothing of EL2, and one written before
+        // `arm_el2` existed still reads.
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("arm_el2"), "{raw}");
+        let arm = KvmCpuidFile {
+            entries: Vec::new(),
+            arm_el2: Some(false),
+            ..f
+        };
+        arm.write(&path).unwrap();
+        assert_eq!(KvmCpuidFile::read(&path).unwrap(), arm);
+    }
+
+    #[test]
+    fn an_arm_host_from_cpuinfo() {
+        let cpuinfo = "processor\t: 0\nBogoMIPS\t: 2000.00\n\
+            CPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x1\n\
+            CPU part\t: 0xd87\nCPU revision\t: 12\n\nprocessor\t: 1\n\
+            CPU implementer\t: 0x4e\n";
+        let c = arm_host_cpu(cpuinfo);
+        assert_eq!(c.vendor, "ARM");
+        assert_eq!(c.family, 8);
+        assert_eq!(c.model, 0xd87);
+        assert_eq!(c.stepping, 0x1c);
+        assert_eq!(c.microcode, None);
+        assert_eq!(arm_host_cpu("").vendor, "implementer 0x00");
     }
 }

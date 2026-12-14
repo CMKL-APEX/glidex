@@ -301,6 +301,11 @@ lsmod | grep kvm
   needs a kernel entered at EL2: `dmesg | grep -i kvm` says why it didn't
   start. In a VM, nested virtualization must be on in the outer
   hypervisor.
+- **A guest on an aarch64 host has no `/dev/kvm`.** Glidex gives guests
+  nested virtualization there only when the host's KVM offers EL2:
+  `cat /run/glidex/kvm-cpuid.json` shows `"arm_el2": true`. That needs
+  a CPU with FEAT_NV2 and the host booted with `kvm-arm.mode=nested`;
+  after the reboot, restart the VM.
 - **`/dev/kvm` exists but VMs fail with permission denied.** The
   `glidex` user must be in the `kvm` group:
   `id glidex`. The installer adds it when the group exists; re-run it,
