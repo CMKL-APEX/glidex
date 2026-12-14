@@ -3365,6 +3365,83 @@ async fn project_images_stay_in_their_project_until_shared() {
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
+/// A bare name with `?project=` (spec/36-image-service.md I2, #859): that
+/// project's own image, else a cluster image's; another project's image
+/// only through a project the caller can see.
+#[tokio::test]
+async fn a_project_image_is_found_by_its_name_in_its_project() {
+    let h = harness();
+    let (pa, pb) = (h.project("pa"), h.project("pb"));
+    let (alice, bob) = (h.user("alice"), h.user("bob"));
+    h.link(
+        "role.editor",
+        Ent::User(alice.clone()),
+        Ent::Project(pa.clone()),
+    );
+    h.link(
+        "role.editor",
+        Ent::User(bob.clone()),
+        Ent::Project(pb.clone()),
+    );
+    let (a, b) = (As::Bearer(h.token(&alice)), As::Bearer(h.token(&bob)));
+    let m = &h.app.manager;
+    m.__put_image_for_tests(&image_record("img-base", "base", None));
+    m.__put_image_for_tests(&image_record("img-pa", "mine", Some(&pa)));
+
+    // Without a project a bare name is a cluster image's only.
+    let (s, _, _) = h.call("GET", "/images/mine", None, &a).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // In pa (by id or by name) it is pa's; a cluster image's name still
+    // works there.
+    for p in [pa.as_str(), "pa"] {
+        let (s, v, _) = h
+            .call("GET", &format!("/images/mine?project={p}"), None, &a)
+            .await;
+        assert_eq!(s, StatusCode::OK, "{p}: {v}");
+        assert_eq!(v["image"]["id"], "img-pa", "{v}");
+    }
+    let (s, v, _) = h.call("GET", "/images/base?project=pa", None, &a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["image"]["id"], "img-base", "{v}");
+    // bob finds nothing of pa's, naming pa or his own project.
+    for p in ["pa", pb.as_str()] {
+        let (s, v, _) = h
+            .call("GET", &format!("/images/mine?project={p}"), None, &b)
+            .await;
+        assert!(
+            s == StatusCode::NOT_FOUND || s == StatusCode::FORBIDDEN,
+            "{p}: {s} {v}"
+        );
+        let (s, v, _) = h
+            .call("DELETE", &format!("/images/mine?project={p}"), None, &b)
+            .await;
+        assert!(
+            s == StatusCode::NOT_FOUND || s == StatusCode::FORBIDDEN,
+            "{p}: {s} {v}"
+        );
+    }
+    // Sharing and deleting by name in pa.
+    let (s, v, _) = h
+        .call(
+            "PATCH",
+            "/images/mine",
+            Some(json!({"shared_with": [], "project": "pa"})),
+            &a,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v, _) = h
+        .call("DELETE", "/images/mine?project=pa&wait=5", None, &a)
+        .await;
+    assert!(s.is_success(), "{s} {v}");
+    if s == StatusCode::NO_CONTENT {
+        let (s, _, _) = h.call("GET", "/images/img-pa", None, &a).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    } else {
+        assert_eq!(v["image"]["id"], "img-pa", "{v}");
+    }
+}
+
 /// Uploads (spec/36-image-service.md §4, §5, IM1 task 3) on a host without
 /// a cluster: a project's editor starts one, sends its ranges in any order,
 /// reads what came, and finishes it into a checked project image; missing
