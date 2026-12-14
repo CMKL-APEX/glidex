@@ -549,8 +549,8 @@ export type Vm = Message<"glidex.vm.v1.Vm"> & {
   warnings: string[];
 
   /**
-   * Guest RAM in hugepages, and their size (`2M`, `1G`; absent: the
-   * node's default size).
+   * Guest RAM in hugepages, and their size (`2M`, `1G`, `512M` on a
+   * 64K-page aarch64 host; absent: the node's default size).
    *
    * @generated from field: optional bool hugepages = 28;
    */
@@ -854,8 +854,8 @@ export type VmJson = {
   warnings?: string[];
 
   /**
-   * Guest RAM in hugepages, and their size (`2M`, `1G`; absent: the
-   * node's default size).
+   * Guest RAM in hugepages, and their size (`2M`, `1G`, `512M` on a
+   * 64K-page aarch64 host; absent: the node's default size).
    *
    * @generated from field: optional bool hugepages = 28;
    */
@@ -1582,7 +1582,8 @@ export type CreateVmRequest = Message<"glidex.vm.v1.CreateVmRequest"> & {
   hugepages?: boolean | undefined;
 
   /**
-   * `2M` or `1G`, with `hugepages`; absent: the node's default size.
+   * A size the host offers, such as `2M`, `1G` or `512M` (a power of two
+   * of 64K or more), with `hugepages`; absent: the node's default size.
    *
    * @generated from field: optional string hugepage_size = 26 [json_name = "hugepage_size"];
    */
@@ -1816,7 +1817,8 @@ export type CreateVmRequestJson = {
   hugepages?: boolean;
 
   /**
-   * `2M` or `1G`, with `hugepages`; absent: the node's default size.
+   * A size the host offers, such as `2M`, `1G` or `512M` (a power of two
+   * of 64K or more), with `hugepages`; absent: the node's default size.
    *
    * @generated from field: optional string hugepage_size = 26 [json_name = "hugepage_size"];
    */

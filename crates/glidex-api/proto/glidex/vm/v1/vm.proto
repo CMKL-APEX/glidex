@@ -428,8 +428,8 @@ message Vm {
   optional string root_disk = 25 [json_name = "root_disk"];
   repeated string data_disks = 26 [json_name = "data_disks"];
   repeated string warnings = 27;
-  // Guest RAM in hugepages, and their size (`2M`, `1G`; absent: the
-  // node's default size).
+  // Guest RAM in hugepages, and their size (`2M`, `1G`, `512M` on a
+  // 64K-page aarch64 host; absent: the node's default size).
   optional bool hugepages = 28;
   optional string hugepage_size = 29 [json_name = "hugepage_size"];
   // The page size in KiB the scheduler counted guest RAM in: 4 for
@@ -596,7 +596,8 @@ message CreateVmRequest {
   repeated string vfio_devices = 17 [json_name = "vfio_devices"];
   repeated NetworkAttachment networks = 18;
   optional bool hugepages = 19;
-  // `2M` or `1G`, with `hugepages`; absent: the node's default size.
+  // A size the host offers, such as `2M`, `1G` or `512M` (a power of two
+  // of 64K or more), with `hugepages`; absent: the node's default size.
   optional string hugepage_size = 26 [json_name = "hugepage_size"];
   NumaPolicy numa_policy = 27 [json_name = "numa_policy"];
   CpuPolicy cpu_policy = 28 [json_name = "cpu_policy"];
