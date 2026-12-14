@@ -80,8 +80,10 @@ Each changed the implementation; the sections below already reflect them.
    already-initialized OVS (restart, with confirmation).
    **Jumbo frames:** at MTU 9000 OVS allocates a second fixed 262144-mbuf
    mempool (~2.5 GB) beside the MTU 1500 one, so the installer reserves
-   6144 hugepages (capped at a third of RAM), `dpdk-socket-mem` up to 4096,
-   and warns below 3072 pages. With the old 4 GiB pool a second guest's
+   12 GiB of hugepages (6144 2 MiB pages; capped at a third of RAM),
+   `dpdk-socket-mem` up to 4096, and warns below 6 GiB. It counts in the
+   host's default hugepage size, so a 64K-page aarch64 kernel gets 24
+   512 MiB pages (spec/22-host-topology.md H39). With the old 4 GiB pool a second guest's
    vhost-user memory mapping failed (`SET_MEM_TABLE`, ENOMEM).
 11. **Throughput tuning (`glidex_ovs::tuning`).** vhost-user VM-to-VM
     speed is decided by five things, all now automatic:

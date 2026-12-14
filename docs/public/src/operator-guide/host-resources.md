@@ -193,8 +193,10 @@ minutes of a change). How they are counted:
   `dpdk-socket-mem`. Hugepages aren't ordinary memory: a node's
   allocatable memory leaves the pool out.
 - **A VM with `hugepages`** takes its whole memory in pages of its
-  `hugepage_size` (`2M` or `1G`; default: the host's default size,
-  usually 2M). They are never overcommitted, and a placed VM holds them
+  `hugepage_size` (`2M` or `1G` on x86_64; on aarch64 the kernel's sizes,
+  `64K`, `2M`, `32M`, `1G` with 4K pages and `2M`, `512M`, `16G` with
+  64K pages; default: the host's default size, usually 2M, 512M on a
+  64K-page kernel). They are never overcommitted, and a placed VM holds them
   whether it runs or not. Refusals: `not enough 2M hugepages (2048 of
   2048 MiB taken)`, `no 1G hugepages`, `1536 MiB is not a whole number
   of 1G pages`.

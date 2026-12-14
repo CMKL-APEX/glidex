@@ -15,18 +15,20 @@ pub const IP_FORWARD: &str = "net.ipv4.ip_forward";
 pub const NR_HUGEPAGES: &str = "vm.nr_hugepages";
 const PREVIOUS: &str = "# glidex-previous: ";
 
-/// 2 MiB hugepages: 4 GiB for OVS-DPDK's mempools plus 8 GiB for
+/// Hugepage memory (MiB): 4 GiB for OVS-DPDK's mempools plus 8 GiB for
 /// hugepage-backed vhost-user guests. At MTU 9000 OVS allocates a second,
 /// fixed 262144-mbuf mempool of about 2.5 GiB next to the ~0.8 GiB one for
 /// MTU 1500; a 4 GiB pool ran out as soon as a second guest started.
-pub const DEFAULT_HUGEPAGES: u64 = 6144;
+/// Counted in MiB, not pages: the default hugepage size is 2 MiB on x86_64
+/// and 4K-page aarch64 kernels, 512 MiB on 64K-page ones.
+pub const DEFAULT_HUGEPAGE_MIB: u64 = 12288;
 /// Below this the pool can't hold OVS's jumbo-frame mempools (about
 /// 3.3 GiB at MTU 9000) and a few guests; the installer warns.
-pub const JUMBO_HUGEPAGES: u64 = 3072;
+pub const JUMBO_HUGEPAGE_MIB: u64 = 6144;
 /// DPDK socket memory ceiling (MiB), enough to pre-allocate both mempools.
 pub const MAX_SOCKET_MEM_MB: u64 = 4096;
 /// Below this OVS-DPDK's default mempool doesn't fit.
-pub const MIN_HUGEPAGES: u64 = 1024;
+pub const MIN_HUGEPAGE_MIB: u64 = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Setting {
@@ -102,18 +104,26 @@ pub fn merge(
     settings
 }
 
-/// Hugepages to reserve given total RAM: the default, capped at a third
-/// of RAM, never lowering what's already reserved.
-pub fn hugepages_for(mem_total_kb: u64, already_reserved: u64) -> u64 {
-    let third = mem_total_kb / 3 / 2048;
-    DEFAULT_HUGEPAGES.min(third).max(already_reserved)
+/// Hugepages of `page_kib` to reserve given total RAM: the default pool,
+/// capped at a third of RAM, never lowering what's already reserved.
+pub fn hugepages_for(mem_total_kb: u64, already_reserved: u64, page_kib: u64) -> u64 {
+    let want = (DEFAULT_HUGEPAGE_MIB * 1024).div_ceil(page_kib);
+    let third = mem_total_kb / 3 / page_kib;
+    want.min(third).max(already_reserved)
 }
 
-/// DPDK socket memory (MiB) for a hugepage pool: half the pool, up to
-/// [`MAX_SOCKET_MEM_MB`]; the rest stays free for guests.
-pub fn socket_mem_mb(hugepages: u64) -> u64 {
-    // pages × 2 MiB ÷ 2 = `hugepages` MiB.
-    hugepages.min(MAX_SOCKET_MEM_MB)
+/// MiB held by `pages` hugepages of `page_kib`.
+pub fn pool_mib(pages: u64, page_kib: u64) -> u64 {
+    pages * page_kib / 1024
+}
+
+/// DPDK socket memory (MiB) for a hugepage pool of `pool_mib`: half the
+/// pool, up to [`MAX_SOCKET_MEM_MB`], in whole pages; the rest stays free
+/// for guests.
+pub fn socket_mem_mb(pool_mib: u64, page_kib: u64) -> u64 {
+    let page_mib = (page_kib / 1024).max(1);
+    let mb = (pool_mib / 2).min(MAX_SOCKET_MEM_MB);
+    (mb / page_mib * page_mib).max(page_mib)
 }
 
 /// Uninstall: which settings to restore now, and which to keep in the
@@ -217,28 +227,34 @@ mod tests {
     #[test]
     fn hugepage_sizing() {
         assert_eq!(
-            hugepages_for(64 * 1024 * 1024, 0),
+            hugepages_for(64 * 1024 * 1024, 0, 2048),
             6144,
             "64 GiB host: 12 GiB of hugepages"
         );
         assert_eq!(
-            hugepages_for(31_293 * 1024, 0),
+            hugepages_for(31_293 * 1024, 0, 2048),
             5215,
             "31 GiB host: capped at a third"
         );
         assert_eq!(
-            hugepages_for(4 * 1024 * 1024, 0),
+            hugepages_for(4 * 1024 * 1024, 0, 2048),
             682,
             "4 GiB host: capped at a third"
         );
         assert_eq!(
-            hugepages_for(64 * 1024 * 1024, 8192),
+            hugepages_for(64 * 1024 * 1024, 8192, 2048),
             8192,
             "never lower an existing reservation"
         );
-        assert_eq!(socket_mem_mb(6144), 4096);
-        assert_eq!(socket_mem_mb(5215), 4096);
-        assert_eq!(socket_mem_mb(1024), 1024);
+        // A 64K-page aarch64 kernel: 512 MiB pages, the same 12 GiB.
+        assert_eq!(hugepages_for(64 * 1024 * 1024, 0, 524_288), 24);
+        assert_eq!(pool_mib(24, 524_288), 12288);
+        assert_eq!(pool_mib(6144, 2048), 12288);
+        assert_eq!(socket_mem_mb(12288, 2048), 4096);
+        assert_eq!(socket_mem_mb(10430, 2048), 4096);
+        assert_eq!(socket_mem_mb(2048, 2048), 1024);
+        assert_eq!(socket_mem_mb(12288, 524_288), 4096);
+        assert_eq!(socket_mem_mb(2560, 524_288), 1024, "whole 512 MiB pages");
         assert_eq!(
             mem_total_kb("MemTotal:       42082304 kB\nMemFree: 1 kB\n"),
             Some(42_082_304)

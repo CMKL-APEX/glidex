@@ -90,6 +90,7 @@ This document makes two changes:
 | P22 | **Pylon off stops `pylond`** | On a host with `pylond` installed, a run with Pylon off (`--no-pylon`, or saved so in `install.conf`) stops and disables `glidex-pylond` and says so; the binaries and the unit file stay. A run with Pylon on (`--with-pylon`, saved, or `--pylon-from`) enables it and starts it again. A host with nothing saved (installed before P11) keeps today's behaviour: enabled and running. The node keeps listing the `pylon` hypervisor while the binary is there; P23 keeps new Pylon VMs off it. | Until #689 the installer enabled and restarted `pylond` whenever the binary was there, so an operator who disabled it by hand (on the 6.17 node, #687) got it back with every upgrade. `--remove-pylon` deletes the binaries, more than "off for now". |
 | P23 | **Pylon VMs are placed only where `pylond` runs** | In a cluster the scheduler refuses a node for a Pylon VM when the node reports `pylond: false` (its socket is missing), with the reason "pylond is not running". VMs already running there keep running. A single host doesn't filter, as for the other hypervisors: a Pylon VM started there without `pylond` runs unmanaged (P16). | A Pylon VM without `pylond` runs, but unmanaged (`PylonManaged` `False`, `NoPylond`), which is not what was asked for. With P22 an operator turns `pylond` off on a node, and new Pylon VMs should go elsewhere. |
 | P24 | **`pylond` runs in a slice of its own** | `glidex-pylond.service` sets `Slice=pylon.slice`, so `pylond` runs in a top-level `pylon.slice` (systemd creates it), not `system.slice`. The installer restarts `pylond` when the unit changes, which moves it. With PH1 passing with the installed unit on the 6.17 node, P21's warning is dropped. | On a 6.17 kernel the starvation needs the engine's root-level entity to be `system.slice`, whose weight on the engine CPU follows the whole slice's load and changes at every tick. In a slice of its own, that entity carries only `pylond`'s load. On the 6.17 node, with `pylond` run by hand (pylon#137), a nice-0 probe on the engine CPU got 0.16 s in 15 s under `system.slice`, and 7.17 s and 7.10 s (a fair half, as on 6.8 and 7.0) under `pylon.slice`, with no kernel worker stuck. |
+| P25 | **aarch64 VMs are not elastic** | An aarch64 VM can't have `min_vcpus` < `max_vcpus`. Create refuses them with an aarch64 image, kernel or firmware; on a standalone aarch64 host, and an update of a VM placed on an aarch64 node, refuse them too; the scheduler refuses an aarch64 node for an elastic VM. A change of `vcpu_count` applies at the next start, as for any fixed-size VM. | Checked on an aarch64 host with Cloud Hypervisor v55.0 (2026-12-14): growing a running VM from 1 to 4 vCPUs fails (`Failed to create Vcpu`, EBUSY: arm64 KVM adds no vCPU once the GIC is set up); shrinking from 4 to 2 is accepted by Cloud Hypervisor, but the guest's ACPI handler fails (`\_SB.PRES.CPLK` not found) and the guest keeps its CPUs. Pylon is x86_64 only. |
 
 ### 2.1 Questions settled for P7
 
@@ -440,6 +441,14 @@ P23 is built: the scheduler's filter, tested by
 P24 is built: `Slice=pylon.slice` in `glidex-pylond.service`, tested by
 `pylond_unit_is_sandboxed_with_glidex_group`. PH1 with the installed unit
 passed on the 6.17 node (2026-11-28, §12).
+
+P25 is built: `vcpus_fixed_on` in the scheduler and
+`check_vcpus_resizable` at create and update, tested by
+`an_elastic_vm_stays_off_aarch64_nodes` and `aarch64_vms_are_not_elastic`.
+The Cloud Hypervisor check behind it ran on an aarch64 host (P25's
+reason). glidex's refusal on the aarch64 host (2026-12-14, build
+`55e67930`): **passed**, `gxctl create --min-vcpus 1 --max-vcpus 4` with an
+arm64 image was refused with the P25 message.
 
 ## 12. Host checks
 

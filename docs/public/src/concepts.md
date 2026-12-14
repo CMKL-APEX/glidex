@@ -246,7 +246,7 @@ hugepages and PCIe tree. See
   policy instead splits the VM over exactly its devices' NUMA nodes, one
   guest NUMA node each.
 - **Dedicated CPUs** give each vCPU a host CPU no other VM uses.
-- **Hugepages** back guest memory with large pages (2M or 1G), counted
+- **Hugepages** back guest memory with large pages (2M or 1G; on aarch64, the kernel's sizes), counted
   per node; a VM's `page_kib` says what it got.
 - A **device pool** is a named set of like devices (GPUs, NICs) a VM
   asks for by count. A **tenant pool** is a tenant's share of one,

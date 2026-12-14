@@ -178,7 +178,7 @@ fixed list take their full names, as in the table below
 | Initial power | `power` | `POWER_STATE_STOPPED` (default), `POWER_STATE_RUNNING` or `POWER_STATE_PAUSED`. |
 | Node | `node` | Clusters: pin the VM to a node (name or id). Fixed, except by [placing the VM again](#placement-on-a-cluster). |
 | Hugepages | `hugepages` | Back guest memory with hugepages. Changeable; applies at the next start. |
-| Hugepage size | `hugepage_size` | `2M` or `1G`, with `hugepages`; the memory must be a whole number of pages. Default: the host's default size (usually 2M). Changeable; applies at the next start. |
+| Hugepage size | `hugepage_size` | `2M` or `1G` (other sizes on aarch64: see [Hugepages](#hugepages)), with `hugepages`; the memory must be a whole number of pages. Default: the host's default size (usually 2M). Changeable; applies at the next start. |
 | NUMA policy | `numa_policy` | `NUMA_POLICY_NONE` (default), `NUMA_POLICY_PREFERRED` or `NUMA_POLICY_STRICT`: keep the VM's memory, CPUs and PCI devices on one host NUMA node; `NUMA_POLICY_ALIGNED`: across exactly its devices' NUMA nodes. See [NUMA and dedicated CPUs](#numa-and-dedicated-cpus). Changeable; applies at the next start. |
 | GPUs | `gpus` | `{"count": 4, "pool": "a100"}`: that many GPUs, NUMA-aligned, the VM sized from the pool unless you size it. See [GPUs](#gpus). Fixed: change `devices` and the sizing instead. |
 | Device pools | `devices` | `[{"pool": "a100", "count": 1, "same_switch": false}]`: devices the scheduler picks from a pool your project may use; shown as `pool_devices`. See [Devices from a pool](#devices-from-a-pool). Changeable; applies at the next start. |
@@ -743,9 +743,11 @@ gxctl> watch vms
 ## Hugepages
 
 `hugepages: true` backs the guest's memory with hugepages, which can
-make memory-heavy guests faster. `hugepage_size` picks `2M` or `1G`
-(default: the host's default size, usually 2M); the memory must be a
-whole number of pages. Set them over the API (`POST /vms` or
+make memory-heavy guests faster. `hugepage_size` picks the page size:
+`2M` or `1G` on x86_64; also `64K` and `32M` on an aarch64 host with 4K
+pages; `2M`, `512M` and `16G` on one with 64K pages (default: the host's
+default size, usually 2M, 512M on 64K pages). The memory must be a whole
+number of pages. Set them over the API (`POST /vms` or
 `PATCH /vms/{id}` with `update_mask` `hugepages,hugepage_size`):
 
 ```json
@@ -915,6 +917,12 @@ How the range is used depends on the hypervisor:
   vCPUs online and room for `max_vcpus`. Change `vcpu_count` within the
   range and Glidex adds or removes vCPUs while the VM runs (CPU
   hotplug); nothing changes the count on its own.
+- **aarch64.** A VM on an aarch64 host can't be elastic: Cloud
+  Hypervisor can't add a vCPU to a running aarch64 VM, and its guests
+  don't release one. Glidex refuses `min_vcpus` and `max_vcpus` for an
+  aarch64 image, and a cluster doesn't place an elastic VM on an
+  aarch64 node. Change `vcpu_count` instead; it applies at the next
+  start.
 
 ### Make a VM elastic
 

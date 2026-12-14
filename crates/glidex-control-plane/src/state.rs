@@ -1350,6 +1350,7 @@ impl VmManager {
                 .vm_arch(c, disks)
                 .map(|a| a.as_str().to_string())
                 .unwrap_or_default(),
+            elastic_vcpus: c.is_elastic(),
             dpu_nics: c
                 .networks
                 .iter()
@@ -2516,24 +2517,58 @@ impl VmManager {
         Ok(())
     }
 
-    /// `hugepage_size` is `2M` or `1G`, goes with `hugepages`, and divides
-    /// the VM's memory.
+    /// `hugepage_size` is a hugepage size (`2M`, `1G`, `512M`…), goes with
+    /// `hugepages`, and divides the VM's memory. Whether a node has pages of
+    /// it is the scheduler's (or the start check's) to say.
     fn check_hugepages(config: &VmConfig) -> Result<(), VmManagerError> {
         let Some(size) = &config.hugepage_size else {
             return Ok(());
         };
-        let kib = crate::models::hugepage_size_kib(size)
-            .ok_or_else(|| invalid(format!("hugepage_size {size}: use 2M or 1G")))?;
+        let kib = crate::models::hugepage_size_kib(size).ok_or_else(|| {
+            invalid(format!(
+                "hugepage_size {size}: give a power of two of 64K or more, such as 2M or 1G"
+            ))
+        })?;
         if !config.hugepages {
             return Err(invalid("hugepage_size needs hugepages"));
         }
-        if !(config.mem_size_mib as u64).is_multiple_of(kib / 1024) {
+        if !(config.mem_size_mib as u64).is_multiple_of((kib / 1024).max(1)) {
             return Err(invalid(format!(
                 "mem_size_mib must be a multiple of {} MiB for {size} hugepages",
                 kib / 1024
             )));
         }
         Ok(())
+    }
+
+    /// An elastic VM (`min_vcpus` < `max_vcpus`) can't be of, or run on,
+    /// `arch` aarch64 (spec/30-pylon.md P25).
+    fn check_vcpus_resizable(config: &VmConfig, arch: &str) -> Result<(), VmManagerError> {
+        if !config.is_elastic() {
+            return Ok(());
+        }
+        match crate::scheduler::vcpus_fixed_on(arch) {
+            Some(_) => Err(invalid(
+                "min_vcpus and max_vcpus need vCPU resize, which aarch64 VMs don't have: give neither",
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Self::check_vcpus_resizable`] for node `node`'s architecture.
+    fn check_vcpus_resizable_on(
+        &self,
+        config: &VmConfig,
+        node: &str,
+    ) -> Result<(), VmManagerError> {
+        let arch = self
+            .nodes
+            .get(node)
+            .ok()
+            .flatten()
+            .map(|n| n.status.features.arch)
+            .unwrap_or_default();
+        Self::check_vcpus_resizable(config, &arch)
     }
 
     /// Check CPU sizing, elasticity bounds (spec/30-pylon.md §3.2) and weights.
@@ -2980,6 +3015,15 @@ impl VmManager {
             config.vcpu_count = config.effective_max_vcpus();
         }
         Self::check_elasticity(&config)?;
+        let vm_arch = root_arch
+            .or(kernel.as_ref().map(|k| k.arch))
+            .or(firmware.as_ref().map(|f| f.arch));
+        if let Some(a) = vm_arch {
+            Self::check_vcpus_resizable(&config, a.as_str())?;
+        }
+        if self.cluster().is_none() {
+            self.check_vcpus_resizable_on(&config, &self.local_node_id())?;
+        }
         if config.mem_size_mib == 0 {
             return Err(invalid("mem_size_mib must be greater than 0"));
         }
@@ -3894,6 +3938,15 @@ impl VmManager {
                 config.vcpu_count = config.effective_max_vcpus();
             }
             Self::check_elasticity(config)?;
+            let node = vm
+                .status
+                .placement
+                .as_ref()
+                .map(|p| p.node.clone())
+                .or_else(|| self.cluster().is_none().then(|| self.local_node_id()));
+            if let Some(node) = node {
+                self.check_vcpus_resizable_on(config, &node)?;
+            }
             if let Some(m) = c.mem_size_mib {
                 if m == 0 {
                     return Err(invalid("mem_size_mib must be greater than 0"));
@@ -8181,6 +8234,22 @@ mod tests {
         }));
         let err = VmManager::check_elasticity(&ch).unwrap_err();
         assert!(err.to_string().contains("scale-to-zero"), "{err}");
+    }
+
+    /// P25: aarch64 VMs have fixed vCPUs.
+    #[test]
+    fn aarch64_vms_are_not_elastic() {
+        let elastic = test_config(serde_json::json!({
+            "vcpu_count": 2, "min_vcpus": 1, "max_vcpus": 4,
+            "mem_size_mib": 1024, "rootfs_path": "/r", "kernel_args": ""
+        }));
+        let fixed = test_config(serde_json::json!({
+            "vcpu_count": 2, "mem_size_mib": 1024, "rootfs_path": "/r", "kernel_args": ""
+        }));
+        assert!(VmManager::check_vcpus_resizable(&elastic, "aarch64").is_err());
+        assert!(VmManager::check_vcpus_resizable(&elastic, "x86_64").is_ok());
+        assert!(VmManager::check_vcpus_resizable(&elastic, "").is_ok());
+        assert!(VmManager::check_vcpus_resizable(&fixed, "aarch64").is_ok());
     }
 
     #[test]

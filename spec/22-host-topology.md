@@ -80,6 +80,7 @@ and pools for GPUs, DPUs and NICs.
 | H36 | Passthrough VMs get hugepages without asking | A VM with VFIO devices (pool devices, `gpus`, or `vfio` paths) that doesn't set `hugepages` gets them when its NUMA node has them, as a vhost-user VM does (H19): the scheduler decides and the placement records the size. It takes **1 GiB** pages when the node has enough free and the memory is a whole number of GiB, else 2 MiB pages under the vhost-user rule (RAM plus a quarter, at least 256 MiB, to spare), else ordinary memory. `hugepages: false` set on the VM keeps ordinary memory. No node is refused or preferred for lacking them. | Cloud Hypervisor and QEMU pin all of a passthrough VM's memory before it runs. With 4 KiB pages that is 8.4 million pages per 32 GiB, and on a host whose NUMA node is short of free memory the kernel reclaims page cache while pinning: a 32 GiB VM with an A100 and a ConnectX-6 took more than 60 s to answer on an HGX host (2026-11-24, D22 of 12-reconciliation.md) and about 38 s on its twin. 1 GiB pages make that 32 pages, reserved before memory fragments, and also cut IOTLB misses for device DMA. Falling back keeps every VM that starts today starting. |
 | H37 | 1 GiB pages are reserved at boot, per NUMA node, by the installer | `glidex-install --vm-hugepages 1G=<node>:<count>[,<node>:<count>…]` writes the kernel command line `hugepagesz=1G hugepages=<node>:<count>,…` (the per-node form, Linux 5.16 and later) to a GRUB drop-in (`/etc/default/grub.d/glidex-hugepages.cfg`) and runs `update-grub`. It takes effect at the next reboot; the installer says so and doesn't reboot. `--vm-hugepages none` removes the drop-in. The installer doesn't size the reservation: the operator, or the deployment's host tooling, chooses the counts (typically the memory of the GPU VMs each GPU's NUMA node should hold). Glidex still never changes `nr_hugepages` at run time (§8a.6). | 1 GiB pages need physically contiguous, aligned gigabytes; on a host that has run for weeks, run-time allocation fails or only partly succeeds (the same fragmentation that made pinning slow). The kernel's per-node boot format reserves them before anything else uses memory. A per-node count, rather than host-wide, puts the pages where the GPUs are. Sizing is policy, so it belongs with whoever plans the cluster's hosts. |
 | H38 | A reservation short of its count is a warning | The node reads the drop-in's counts with its topology (H14) and compares them with `nr_hugepages` per NUMA node. Fewer pages than asked gives the warning `hugepages_short` (`NUMA node 5: 1G 20 of 32`), which also covers "not rebooted yet". Not a readiness condition: the node runs VMs on ordinary memory meanwhile (H36). | The operator sees why passthrough VMs still start slowly, without a reboot being forced. |
+| H39 | Hugepage sizes by architecture | `hugepage_size` is any power of two of 64 KiB or more, written `64K`, `2M`, `32M`, `512M`, `1G`, `16G`; the node's pools (§8a.2) say which it has. x86_64 has 2M and 1G. An aarch64 kernel with 4K pages has 64K, 2M, 32M and 1G; one with 64K pages has 2M, 512M and 16G, and its default is 512M. The installer's OVS-DPDK pool (09-networking.md §6) is 12 GiB in the default size, so 24 pages of 512 MiB on a 64K-page kernel, and `glidex_ovs::tuning` looks for that size per NUMA node. Settled 2026-12-14 (#750). |
 
 ## 3. Model
 
@@ -813,8 +814,8 @@ so a hugepage is counted once.
 
 ### 8a.3 VM
 
-- `hugepages: bool` stays. `hugepage_size: "2M" | "1G"` is added
-  (optional). Without it, the smallest size the node has allocatable
+- `hugepages: bool` stays. `hugepage_size` is added (optional): `2M`
+  or `1G` on x86_64, the kernel's sizes on aarch64 (H39). Without it, the smallest size the node has allocatable
   pages of is used, so 2 MiB on most hosts.
 - `mem_size_mib` must be a multiple of the page size (`400`, `memory
   must be a multiple of 1 GiB for 1G hugepages`).
@@ -1544,3 +1545,10 @@ Where HT2 differs from the design above, and why:
   (pci-passthrough.md, *Host kernel*). The single-A100 host's NVIDIA OFED, 2607.0.100,
   builds on 6.17 but not on 7.0 (`xsk_buff_get_metadata`). The launch
   deadline (12-reconciliation.md D22) covers the slow mapping.
+
+- **Hugepage sizes on aarch64** (H39, 2026-12-14): `hugepage_size_kib`
+  takes any power of two of 64 KiB or more, and the installer sizes its
+  OVS-DPDK pool in MiB of the default page size. Tested by
+  `sizes_of_every_architecture`, `hugepage_sizing` (a 64K-page host gets
+  24 pages of 512 MiB) and `reads_topology_through_exec` (a NUMA node with
+  512 MiB pages). A 64K-page aarch64 host: not run yet.
