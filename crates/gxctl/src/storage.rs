@@ -275,6 +275,46 @@ pub(crate) async fn list_images(client: &ApiClient) -> Result<Vec<Image>, String
         .map_err(rpc_err)
 }
 
+/// `key` as the server's image calls take it: for a project image named
+/// `<name>` in the selected project (`-p`), or `<project>/<name>`, its id.
+/// `DeleteImageRequest` has no project, and the server reads a bare name as
+/// a cluster image's and `<project>/<name>` only with the project's id
+/// (#859). Anything else, or a lookup that fails, is left to the server.
+async fn image_key_in_project(
+    svc: &ImageServiceClient<RpcTransport>,
+    key: &str,
+    project: Option<String>,
+) -> String {
+    let (project, name) = match key.split_once('/') {
+        Some((p, n)) => (p.to_string(), n),
+        None => match project {
+            Some(p) => (p, key),
+            None => return key.to_string(),
+        },
+    };
+    let images = svc
+        .list_images(ListImagesRequest {
+            project: Some(project),
+            ..Default::default()
+        })
+        .await
+        .map(|r| r.into_owned().images)
+        .unwrap_or_default();
+    project_image_id(&images, name).unwrap_or_else(|| key.to_string())
+}
+
+/// The id of the one project image called `name` among a project's
+/// `images`, if there is exactly one.
+fn project_image_id(images: &[Image], name: &str) -> Option<String> {
+    let mut found = images
+        .iter()
+        .filter(|i| i.name == name && i.project.as_deref().is_some_and(|p| !p.is_empty()));
+    match (found.next(), found.next()) {
+        (Some(i), None) => Some(i.id.clone()),
+        _ => None,
+    }
+}
+
 /// `cloudhypervisor` / `qemu` / `pylon`, as gxctl names hypervisors.
 pub(crate) fn hypervisor_name(h: &EnumValue<Hypervisor>) -> &'static str {
     match h.as_known() {
@@ -686,7 +726,7 @@ pub async fn image(client: &ApiClient, args: &[&str]) {
         "rm" | "delete" => match args.get(1) {
             Some(name) => match svc
                 .delete_image(DeleteImageRequest {
-                    id: name.to_string(),
+                    id: image_key_in_project(&svc, name, client.project()).await,
                     wait_secs: Some(60),
                     ..Default::default()
                 })
@@ -2146,6 +2186,30 @@ async fn upload(client: &ApiClient, args: &[&str], u: &str) {
 #[cfg(test)]
 mod upload_tests {
     use super::*;
+
+    #[test]
+    fn a_project_image_is_found_by_its_name() {
+        let image = |id: &str, name: &str, project: Option<&str>| Image {
+            id: id.into(),
+            name: name.into(),
+            project: project.map(String::from),
+            ..Default::default()
+        };
+        let images = [
+            image("img-base", "base", None),
+            image("img-mine", "mine", Some("pa")),
+        ];
+        assert_eq!(
+            project_image_id(&images, "mine").as_deref(),
+            Some("img-mine")
+        );
+        // A cluster image is the server's to find by name.
+        assert_eq!(project_image_id(&images, "base"), None);
+        assert_eq!(project_image_id(&images, "other"), None);
+        // Two of that name (one shared into the project): the server decides.
+        let two = [images[1].clone(), image("img-theirs", "mine", Some("pb"))];
+        assert_eq!(project_image_id(&two, "mine"), None);
+    }
 
     #[test]
     fn an_upload_goes_into_the_global_project_unless_given_its_own() {
