@@ -23,7 +23,7 @@ buffa = { version = "=0.9.2", features = ["json"] }
 buffa-types = { version = "=0.9.2", features = ["json"] }
 clap = { version = "4", features = ["derive", "env"] }
 colored = "3"
-connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "client", "client-tls"] }
+connectrpc = { version = "=0.10.0", default-features = false, features = ["json", "gzip", "client", "client-tls"] }
 dirs = "7"
 futures-util = "0.3"
 http-body-util = "0.1"
