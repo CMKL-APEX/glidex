@@ -49,6 +49,14 @@ pub enum Step {
     },
     /// It is done.
     Done(String),
+    /// It is done short of its total: `done` of `total` units reached (a
+    /// CA rotation whose old CA retired with nodes not renewed). The end
+    /// keeps that count instead of counting every unit.
+    DoneOf {
+        message: String,
+        done: u64,
+        total: u64,
+    },
     /// This try failed and is tried again after a backoff (D4).
     Retry(String),
     /// It failed for good.
@@ -185,7 +193,7 @@ pub fn advance(ops: &Operations, id: &str, now: u64) -> Result<Next, super::Erro
             (OnCancel::Follow, _) => {}
             (OnCancel::Undo, _) => {
                 let m = format!("cancelled; {}", undo(&op));
-                return finish(ops, id, State::Cancelled, m, now);
+                return finish(ops, id, State::Cancelled, m, None, now);
             }
         }
     }
@@ -197,7 +205,7 @@ pub fn advance(ops: &Operations, id: &str, now: u64) -> Result<Next, super::Erro
                 op.status.attempts, op.status.last_error
             ));
         }
-        return finish(ops, id, State::Failed, m, now);
+        return finish(ops, id, State::Failed, m, None, now);
     }
     if op.status.next_try_ms > now {
         return Ok(Next::After(wait(&op, op.status.next_try_ms, now)));
@@ -249,9 +257,14 @@ pub fn advance(ops: &Operations, id: &str, now: u64) -> Result<Next, super::Erro
                 None => Next::Now,
             })
         }
-        Step::Done(m) => finish(ops, id, State::Done, m, now),
-        Step::Fail(e) => finish(ops, id, State::Failed, e, now),
-        Step::Cancelled(m) => finish(ops, id, State::Cancelled, m, now),
+        Step::Done(m) => finish(ops, id, State::Done, m, None, now),
+        Step::DoneOf {
+            message,
+            done,
+            total,
+        } => finish(ops, id, State::Done, message, Some((done, total)), now),
+        Step::Fail(e) => finish(ops, id, State::Failed, e, None, now),
+        Step::Cancelled(m) => finish(ops, id, State::Cancelled, m, None, now),
         Step::Act(a) => Ok(Next::Act(a)),
     }
 }
@@ -351,11 +364,17 @@ fn finish(
     id: &str,
     state: State,
     message: String,
+    count: Option<(u64, u64)>,
     now: u64,
 ) -> Result<Next, super::Error> {
     let mut ended = false;
     let o = ops.update(id, |o| {
         ended = o.finish(state, message, now);
+        // `Op::finish` counts every unit of a `done` end; a step that
+        // ended short of its total says how far it got.
+        if let (true, Some((done, total))) = (ended, count) {
+            (o.status.done, o.status.total) = (done, total);
+        }
         // The phase it ended in, for a kind whose last phase its step
         // can't see (a migration's record is cleared by its commit).
         if ended {

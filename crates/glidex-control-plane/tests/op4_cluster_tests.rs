@@ -1083,9 +1083,8 @@ async fn a_rotation_is_replaced_when_a_server_leaves_mid_rotation() {
         o.status.message,
         "the old CA is retired; agent1 still holds a certificate from it and needs a rejoin token (started again with a newer CA: a server left)"
     );
-    // An end `done` counts every unit (glidex-ops' `Op::finish`): the
-    // message, not the count, names the node that didn't renew.
-    assert_eq!((o.status.done, o.status.total), (4, 4), "{o:?}");
+    // The count at the end leaves out the node that didn't renew.
+    assert_eq!((o.status.done, o.status.total), (3, 4), "{o:?}");
     assert_eq!(o.meta.created_by, by, "still the person's");
     let ends = op_ends(&cps[lead], &op);
     assert_eq!(ends[0]["principal"], json!({ "system": "ca" }));
