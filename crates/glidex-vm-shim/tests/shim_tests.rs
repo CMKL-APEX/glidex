@@ -1,7 +1,8 @@
 //! The shim binary against a real, idle Cloud Hypervisor (a VMM with no VM:
 //! its API answers, nothing boots). Skipped when `cloud-hypervisor` is not
-//! installed. Booting real guests is covered by the control plane's
-//! ignored end-to-end tests.
+//! installed or `/dev/kvm` can't be opened (an idle VMM still opens it).
+//! Booting real guests is covered by the control plane's ignored
+//! end-to-end tests.
 
 use glidex_vm_shim::client::ShimClient;
 use glidex_vm_shim::launch::{HypervisorKind, LAUNCH_VERSION, LaunchFile};
@@ -18,6 +19,24 @@ fn cloud_hypervisor() -> Option<PathBuf> {
     .iter()
     .map(PathBuf::from)
     .find(|p| p.exists())
+    .filter(|_| kvm_usable())
+}
+
+/// Whether this user may open `/dev/kvm`, as Cloud Hypervisor does at
+/// start: a host with the hypervisor installed but the user outside the
+/// `kvm` group would otherwise fail every test here.
+fn kvm_usable() -> bool {
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")
+    {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("skipped: can't open /dev/kvm: {e}");
+            false
+        }
+    }
 }
 
 fn launch_file(dir: &Path, argv: Vec<String>) -> LaunchFile {
