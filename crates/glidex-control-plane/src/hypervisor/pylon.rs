@@ -37,6 +37,24 @@ pub fn pylon_vm_id(api_socket: &str) -> u64 {
         .unwrap_or(1)
 }
 
+/// Whether a Pylon VMM can be checkpointed, from its VM's configuration
+/// (D25). Pylon keeps `--pylon` in the configuration from the release that
+/// lets it pause a VM whose vCPUs are parked in the VMM and snapshot it
+/// (pylon spec 12, S1-S3). Before that, a pause with a vCPU parked in the
+/// VMM stops the VM, so it isn't tried.
+pub(crate) fn checkpointable_config(config: &serde_json::Value) -> Result<(), HypervisorError> {
+    if config
+        .get("pylon")
+        .is_some_and(serde_json::Value::is_object)
+    {
+        Ok(())
+    } else {
+        Err(HypervisorError::Unsupported(
+            "this VM's Pylon predates snapshots (pylon spec 12); restart it on a newer Pylon to checkpoint it".into(),
+        ))
+    }
+}
+
 /// Default pylond socket path on the host.
 pub const DEFAULT_PYLOND_SOCKET: &str = "/run/pylon/pylond.sock";
 
@@ -174,6 +192,10 @@ impl HypervisorDriver for PylonDriver {
 
     fn resume(&self, api_socket: &str) -> Result<(), HypervisorError> {
         Ok(ChClient::new(api_socket).resume()?)
+    }
+
+    fn checkpointable(&self, api_socket: &str) -> Result<(), HypervisorError> {
+        checkpointable_config(&ChClient::new(api_socket).vm_config()?)
     }
 
     fn snapshot(
@@ -403,6 +425,17 @@ mod tests {
             stream.write_all(response.as_bytes()).unwrap();
             String::from_utf8_lossy(&buf[..n]).into_owned()
         })
+    }
+
+    /// D25: only a VMM that keeps `--pylon` in its configuration is paused.
+    #[test]
+    fn a_pylon_vmm_before_snapshots_is_not_checkpointed() {
+        let new = serde_json::json!({ "cpus": {}, "pylon": { "vm_id": 7, "park": "vmm" } });
+        assert!(checkpointable_config(&new).is_ok());
+        let old = serde_json::json!({ "cpus": {} });
+        let e = checkpointable_config(&old).unwrap_err().to_string();
+        assert!(e.contains("restart it on a newer Pylon"), "{e}");
+        assert!(checkpointable_config(&serde_json::Value::Null).is_err());
     }
 
     #[test]
