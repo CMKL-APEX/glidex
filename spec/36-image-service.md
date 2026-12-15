@@ -1,6 +1,6 @@
 # Image service
 
-Status: **draft**; IM0, IM1 and IM2 built, IM2's `hyperstor` home checked on a host (§15). Settled by the owner: I15 on 2026-12-14, after that check; I14 on 2026-12-13, before it; I5
+Status: **draft**; IM0, IM1 and IM2 built, IM2's `hyperstor` home checked on a host (§15). Settled by the owner: I16 and I17 on 2026-12-16, for IM3 (I16 narrowing I7: no `StageFile`, hsfs later as a `shared-dir` home); I15 on 2026-12-14, after that check; I14 on 2026-12-13, before it; I5
 on 2026-12-07, by going ahead with IM0; I1–I4, I8, I9 and I11 on
 2026-12-12, the last with the changes recorded in them; I6, I7, I10 and
 I12 (§12's former question 4) on 2026-12-12, as proposed; I13 on
@@ -90,6 +90,8 @@ This document makes images a service:
 | I13 | A cache copy converted from a raw home (*settled 2026-12-12*) | When a raw home copy is written, glidex records the sha256 of its raw content (`raw_sha256`). A node filling its qcow2 cache from a raw home checks what it read against that before converting. Its qcow2 is not the original's bytes, so its copy is marked **derived** and is never a source for another node: they fill from the home or from a copy of the original bytes. | The image's sha256 is of the checked qcow2 and can't verify a converted file; a derived copy serving others would need a second way to check it. |
 | I14 | One copy of the original bytes with a raw home (*settled 2026-12-13*) | With a raw home copy (hyperstor, I12), releasing node copies once the home copy is Ready (IM2 task 3) keeps one node's copy of the image's original bytes: the last one that isn't derived is never released. A former raw home's volume then goes once a node holds the original bytes, so clearing or moving the home leaves the images as they were before it, on one node. | A raw home copy can't be checked against the image's sha256 nor serve as the original (I13): without a kept copy, setting a hyperstor home would leave every disk image only as a converted volume, for good, and a later `shared-dir` home could never be filled. Found before the host check, which would have changed the test cluster's catalog images so. |
 | I15 | A raw home volume's deleted clones are purged when it goes (*settled 2026-12-14*) | Deleting a linked disk on a `hyperstor` datastore puts its clone in hyperstor's trash, where it can be restored, and it still depends on the image volume's `golden` snapshot. While the volume is needed, those clones stay in the trash. When the volume is to go (its datastore no longer the home, or the image deleted), glidex purges from the trash the clones of the linked disks made from it whose disks are gone, then deletes the volume. The image records the linked disks made from it on a block datastore (`linked_disks`), as a checkpoint records its forks' disks (spec/33 D24). | Found by the hyperstor home's host check: with the home cleared, the test image's volume stayed until hyperstor's trash (24 h there) let the clone go, and was purged by hand. Waiting would leave a volume as large as the image for the trash's whole retention after every clear or delete; purging only when the volume goes keeps a deleted disk restorable for as long as nothing else is lost. |
+| I16 | Firmware and kernels on a block home (*settled 2026-12-16*) | Firmware and kernel images get home copies on a `shared-dir` home only: their files as they are (`images/<id>.fd` and `<id>.vars.fd`, `images/<id>.kernel` and `<id>.initrd`), each checked against its own digest, never converted. With a block (`hyperstor`) home they get none: their node copies stay as before, and the home rule never releases them. hyperstor's filesystem (hsfs), once its host checks pass, serves as a `shared-dir` home mounted on every node, so glidex needs no `StageFile` for them. This narrows I7. | hyperstor has no file storage glidex uses yet (hsfs is still a design, its host checks not run); a raw volume per file would be code that hsfs makes unnecessary. A `shared-dir` home already reaches every node, and an hsfs mount is one. |
+| I17 | Idle node copies (*settled 2026-12-16*) | A node's copy of any image (disk, firmware or kernel) that nothing on the node has needed for `images.cache_idle_days` (default 7) is let go, unless the node is pinned, and only while the bytes are kept elsewhere: a Ready `shared-dir` home copy, or another node's Ready copy that isn't derived. A raw home copy doesn't count (I13, I14). The node notes when nothing on it needs the copy any more (the rule of IM2 task 3, `needs_image_here`), without writing the store; once that has lasted `cache_idle_days`, it marks its row idle (one write). The leader releases idle copies as it releases others, keeping the last; a node that needs the copy again before it is released clears the mark. | Without it a node's cache only grows: a firmware or kernel fetched for one VM stays after the VM leaves. One leader deciding keeps the last copy even when every node's copy is idle; one write per idle copy, not per launch, keeps the store's write lane free. |
 
 ## 3. Data model
 
@@ -116,7 +118,7 @@ the upload starts and when it ends (I11); the ranges received are in
 
 `ImageStatus` gains `Uploading`; the check runs while the finish call
 waits, so there is no `Checking` state. The cluster settings gain `images.home` (a datastore id)
-and `images.cache_idle_days` (I7).
+and `images.cache_idle_days` (I7, I17).
 
 ## 4. API
 
@@ -240,16 +242,21 @@ and `images.cache_idle_days` (I7).
 
 ## 8. Firmware and kernels on nodes
 
-- At launch, a VM booting a firmware or kernel image needs its file on
+- At launch, a VM booting a firmware or kernel image needs its files on
   the node (24-storage.md §6 "Firmware and kernel images"). If the node
   has no copy, the launch waits on `DisksReady=False` with reason
-  `ImageNotCached` while the node fetches it: from the home copy
-  (§7), else as today.
-- From a block home, the node calls `StageFile` and checks the sha256
-  of what it wrote before using it.
-- Copies on a node no VM has used for `images.cache_idle_days` are
-  removed by the image-cache controller; one a VM on the node names is
-  never removed.
+  `ImageNotCached`, and the image is queued at once for the node to
+  fetch it; once the copy is Ready, the VM is queued again.
+- With a `shared-dir` home, a firmware or kernel image has a home copy
+  there (I16): every file of it, each checked against its digest
+  (`sha256`; `vars_sha256` for a firmware's variable-store template;
+  `initrd.sha256` for a kernel's initramfs). A node fills its cache
+  from the home copy first, else from a peer as before.
+- With a block home they have no home copy, and their node copies are
+  never released by the home rule (I16).
+- A node's copy, of any image, nothing on the node has needed for
+  `images.cache_idle_days` is let go while the bytes are kept elsewhere
+  (I17); one a VM or disk on the node names is never let go.
 
 ## 9. Cedar, quotas, metering
 
@@ -309,8 +316,8 @@ and `images.cache_idle_days` (I7).
 - Cluster tests: an upload whose ranges go to two servers; finish on a
   third; a VM from the uploaded image on a node with no copy, filled
   from the home copy.
-- On a host with hyperstor: a home on hyperstor; a kernel image staged
-  with `StageFile` and booted on a node that never had it.
+- On a host with hyperstor: a home on hyperstor (IM2, checked
+  2026-12-13). Firmware and kernels from hsfs wait for hsfs (I16).
 - Security tests: a project member can't read another project's image
   unless shared; a user can't upload firmware.
 - UI e2e: upload from the Images page, share, boot a VM from it.
@@ -340,9 +347,9 @@ and `images.cache_idle_days` (I7).
 - **11-security.md:** `Image in [Cluster, Project]`, `createImage`,
   `shareImage`, `base.read-shared` on cluster images only, the
   `image_gib` quota.
-- **24-storage.md:** home copies (§7), `ImportVolume` and `StageFile`
-  in the driver trait, `holds_image_files` no longer needed for
-  firmware and kernels.
+- **24-storage.md:** home copies (§7); a datastore's copy of a firmware
+  or kernel image as its files (I16); idle node copies (I17).
+  `StageFile` isn't needed for firmware and kernels (I16).
 - **23-kernel-boot.md:** kernel uploads.
 - **13-metering.md:** `image.stored` with a project.
 - **06-rest-api.md, 18-grpc.md, 01-cli.md, 07-web-ui.md:** §4.
@@ -354,7 +361,7 @@ and `images.cache_idle_days` (I7).
 | **IM0** confined check | `glidex-image-check` and I5, for today's downloads (built) | | §11's check tests; every catalog image still pulls and boots (on a host: pass, 2026-12-07) |
 | **IM1** project images and upload | I1–I4, I8, I9, I11; §4 API, gxctl and UI, in the tasks below | IM0 | §11 unit, cluster, security and UI tests |
 | **IM2** home copies | I6, I12, I13, §7, with `shared-dir` and hyperstor homes | IM1 | A VM from an uploaded image on a node without a copy, filled from the home copy |
-| **IM3** firmware and kernels from shared storage | I7, §8, `StageFile` for hyperstor | IM2 | A kernel image booted on a node that never had it, from a hyperstor home |
+| **IM3** firmware and kernels from shared storage | I7, I16, I17, §8 | IM2 | A kernel image booted on a node that never had it, from a `shared-dir` home; an idle node copy let go while the home keeps the image |
 | **IM4** image sources | 35-extensions.md X4 | IM1, 35-extensions.md X1 | 35-extensions.md X4 |
 | — | Metering by project (I10) | IM1 | The project's usage shows its images' stored size |
 
@@ -443,6 +450,39 @@ IM2's tasks, one PR each:
    server keeps a copy of the original bytes (I14); the home then
    cleared, the image stays `Ready` and its volume is gone; the image
    then deleted.
+
+IM3's tasks, one PR each:
+
+1. **The launch's fetch**: a VM waiting for a firmware or kernel file
+   waits with reason `ImageNotCached` (not `DiskNotReady`); placing a VM
+   on a node queues its boot images for that node at once (today the
+   next resync, up to 30 s, finds them); a node's fill that ends Ready
+   queues the VMs on it that boot the image, as it queues its disks.
+2. **Firmware and kernel home copies on a `shared-dir` home** (I16): a
+   datastore's copy of an image has a path for each of its files
+   (`images/<id>.qcow2`, `.fd`, `.vars.fd`, `.kernel`, `.initrd`, as
+   the node's own files are named); `tend_home_copies`, `make_store_copy`
+   and `fetch_into` copy every file and check each against its digest;
+   a node fills every file from the home copy (`shared_file_here` per
+   file), and serves the `vars` and `initrd` files from a shared copy it
+   reaches as it serves the main file. With a block home, firmware and
+   kernels keep their node copies, and the leader never releases them
+   for the home.
+3. **Idle copies** (I17): `images.cache_idle_days` in the images'
+   settings (`GET`/`PUT /cluster/settings/images`, default 7, at least
+   1), gxctl `cluster images --cache-idle-days N`, and the *Images'
+   home* card; the node's note of when a copy stopped being needed (in
+   memory: a restart starts the count again), its row's `idle` mark
+   written once the setting's days have passed and cleared when it is
+   needed again; the leader's release of idle copies, never the last
+   copy of the bytes, nor a pinned node's.
+4. **A test in a cluster** (IM3's acceptance): with a `shared-dir` home,
+   a kernel image (with an initramfs) uploaded on one server, its
+   staging copy let go once the home copy is Ready; a VM booting it is
+   placed on a node that never had it, waits with `ImageNotCached`, and
+   starts once that node's copy, filled from the home copy, is Ready.
+   Then, with the idle days shortened for the test, the VM deleted, the
+   node's copy is marked idle and let go, and the image stays Ready.
 
 ## 15. Status
 
