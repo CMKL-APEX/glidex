@@ -3604,10 +3604,10 @@ async fn a_migration_check_says_why_not_and_moves_nothing() {
     let has = |want: &str| reasons.iter().any(|r| r.contains(want));
     assert!(has("not running"), "{reasons:?}");
     // Both nodes run here, on the host's architecture.
-    if std::env::consts::ARCH == "x86_64" {
-        assert!(has("recorded no CPUID"), "{reasons:?}");
+    if std::env::consts::ARCH == "aarch64" {
+        assert!(has("recorded no ID registers"), "{reasons:?}");
     } else {
-        assert!(has("live migration is x86_64 only"), "{reasons:?}");
+        assert!(has("recorded no CPUID"), "{reasons:?}");
     }
     assert!(
         has("disk mig is on datastore nfs-mig; only hyperstor disks migrate"),

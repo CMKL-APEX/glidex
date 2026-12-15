@@ -315,8 +315,15 @@ that isn't 0 when it fails or is cancelled. The guest pauses for about the downt
 (300 ms by default) at the switch, and keeps its addresses, disks and
 console log; a `gxctl connect` session ends at the switch, so connect
 again. Live migration is new: try it on a VM you can lose before you
-rely on it. It is x86_64 only: the fit check compares x86 CPUID, so the
-check refuses a VM on an aarch64 node.
+rely on it. A VM moves only between nodes of its architecture. On
+x86_64 the target's KVM must offer the CPUID the VM booted with; on
+aarch64 it must accept the ID registers the VM's vCPU booted with, by
+KVM's own rule: the same CPU part and revision (MIDR, REVIDR, AIDR), at
+least each feature the VM has, SVE on both or neither with the VM's
+vector lengths among the target's, and a PMU and nested virtualization
+where the VM has them. The check names the
+first register or field that doesn't fit. A VM started before its node
+recorded these is refused until it restarts.
 
 A guest may keep writing to its hyperstor disks while it moves: the
 guest resumes on the target a moment before its disks are handed over

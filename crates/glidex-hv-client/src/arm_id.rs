@@ -7,6 +7,11 @@
 //! throwaway VM and vCPU with the features Cloud Hypervisor v55.0 gives
 //! its vCPUs (§0 #12), and reads the registers KVM keeps per VM, their
 //! writable masks and the SVE vector lengths into [`ArmCpu`].
+//!
+//! [`fits`] says whether a VM that booted with one node's record can run
+//! where KVM gave another (decision 25): KVM's own rule for writing a
+//! vCPU's ID registers, which is what Cloud Hypervisor does on a
+//! migration's target, after the memory is sent.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +29,6 @@ pub(crate) enum FtrKind {
 
 /// One field of an ID register, as the kernel describes it.
 #[derive(Debug, Clone, Copy)]
-#[expect(dead_code, reason = "the fit check reads them (spec/32 LM7 task 2)")]
 pub(crate) struct Ftr {
     pub shift: u8,
     pub width: u8,
@@ -39,7 +43,6 @@ pub(crate) struct Ftr {
 pub(crate) struct IdReg {
     pub name: &'static str,
     pub enc: Enc,
-    #[expect(dead_code, reason = "the fit check reads them (spec/32 LM7 task 2)")]
     pub fields: Option<&'static [Ftr]>,
 }
 
@@ -152,6 +155,218 @@ impl ArmCpu {
         let id = generic_name(IMPLEMENTATION[0].1);
         self.regs.iter().find(|r| r.id == id).map(|r| r.value)
     }
+}
+
+/// Why a VM's vCPU doesn't fit a node (decision 25).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ArmMisfit {
+    #[error("the VM's vCPU has {0}, which the node's KVM doesn't give")]
+    Feature(&'static str),
+    #[error("the VM's vCPU has SVE vector lengths {vm:?}, the node's {node:?}")]
+    SveLengths { vm: Vec<u32>, node: Vec<u32> },
+    #[error("the node's KVM has no {0}")]
+    Missing(String),
+    #[error("{name}: the VM has {vm:#x}, the node {node:#x} (another CPU part or revision)")]
+    Implementation { name: String, vm: u64, node: u64 },
+    #[error("{name} bits {hi}:{lo}: the VM has {vm}, the node offers {node}")]
+    Field {
+        name: String,
+        hi: u8,
+        lo: u8,
+        vm: i64,
+        node: i64,
+    },
+    #[error("{name}: KVM takes no value with {why}")]
+    Invalid { name: String, why: &'static str },
+    #[error(
+        "{name}: the VM has {vm:#018x}, the node {node:#018x}, differing in bits KVM doesn't let a VMM change ({bits:#x})"
+    )]
+    Fixed {
+        name: String,
+        vm: u64,
+        node: u64,
+        bits: u64,
+    },
+}
+
+/// Whether a VM whose vCPU got `vm` can run where KVM gives `node`, by
+/// KVM's rule for writing ID registers (spec/32 §0 #13, decision 25):
+/// the features the vCPU was made with, its SVE vector lengths, then
+/// each register. KVM on the node stays the last word.
+pub fn fits(vm: &ArmCpu, node: &ArmCpu) -> Result<(), ArmMisfit> {
+    // Cloud Hypervisor makes the target's vCPU with the VM's own nested
+    // setting, and with PMU and SVE where that host has them; it restores
+    // PMU registers only a vCPU with a PMU has, and a vCPU with SVE
+    // refuses the plain FP registers a VM without it brings.
+    if vm.el2 && !node.el2 {
+        return Err(ArmMisfit::Feature("EL2 (nested virtualization)"));
+    }
+    if vm.pmu && !node.pmu {
+        return Err(ArmMisfit::Feature("a PMU"));
+    }
+    if vm.sve != node.sve || !vm.sve_vqs.iter().all(|q| node.sve_vqs.contains(q)) {
+        if vm.sve && !node.sve {
+            return Err(ArmMisfit::Feature("SVE"));
+        }
+        return Err(ArmMisfit::SveLengths {
+            vm: vm.sve_vqs.clone(),
+            node: node.sve_vqs.clone(),
+        });
+    }
+    for r in &vm.regs {
+        let enc = parse_generic_name(&r.id);
+        let name = match (r.name.as_str(), enc.and_then(name_of)) {
+            ("", Some(n)) => n.to_string(),
+            ("", None) => r.id.clone(),
+            (n, _) => n.to_string(),
+        };
+        let Some(t) = node.regs.iter().find(|t| t.id == r.id) else {
+            return Err(ArmMisfit::Missing(name));
+        };
+        if IMPLEMENTATION.iter().any(|(_, e)| Some(*e) == enc) {
+            if r.value != t.value {
+                return Err(ArmMisfit::Implementation {
+                    name,
+                    vm: r.value,
+                    node: t.value,
+                });
+            }
+            continue;
+        }
+        let fields = enc
+            .and_then(|e| ftr::REGS.iter().find(|x| x.enc == e))
+            .and_then(|x| x.fields)
+            .unwrap_or(&[]);
+        if let Some(why) = enc.and_then(|e| refused_outright(e, r.value, vm.el2)) {
+            return Err(ArmMisfit::Invalid { name, why });
+        }
+        check_features(enc, fields, r.value, t.value, t.writable).map_err(|e| e.named(name))?;
+    }
+    Ok(())
+}
+
+/// A misfit before it has the register's name.
+enum Unnamed {
+    Field { hi: u8, lo: u8, vm: i64, node: i64 },
+    Fixed { bits: u64, vm: u64, node: u64 },
+}
+
+impl Unnamed {
+    fn named(self, name: String) -> ArmMisfit {
+        match self {
+            Unnamed::Field { hi, lo, vm, node } => ArmMisfit::Field {
+                name,
+                hi,
+                lo,
+                vm,
+                node,
+            },
+            Unnamed::Fixed { bits, vm, node } => ArmMisfit::Fixed {
+                name,
+                vm,
+                node,
+                bits,
+            },
+        }
+    }
+}
+
+/// A field's value, sign-extended where the field is signed
+/// (`arm64_ftr_value`).
+fn field_value(f: &Ftr, reg: u64) -> i64 {
+    let v = (reg >> f.shift) & field_bits(f);
+    if f.signed && f.width < 64 && v >> (f.width - 1) & 1 == 1 {
+        v as i64 - (1i64 << f.width)
+    } else {
+        v as i64
+    }
+}
+
+fn field_bits(f: &Ftr) -> u64 {
+    if f.width >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << f.width) - 1
+    }
+}
+
+/// `kvm_arm64_ftr_safe_value`, then `arm64_ftr_safe_value` (Linux v7.0):
+/// KVM counts three fields as lower-safe that the host's table doesn't.
+fn safe_value(enc: Option<Enc>, f: &Ftr, new: i64, cur: i64) -> i64 {
+    const ID_AA64DFR0_EL1: Enc = (3, 0, 0, 5, 0);
+    const ID_DFR0_EL1: Enc = (3, 0, 0, 1, 2);
+    let kind = match (enc, f.shift) {
+        // PMUVer and DebugVer; PerfMon.
+        (Some(ID_AA64DFR0_EL1), 8 | 0) | (Some(ID_DFR0_EL1), 24) => FtrKind::LowerSafe,
+        _ => f.kind,
+    };
+    match kind {
+        FtrKind::Exact => f.safe,
+        FtrKind::LowerSafe => new.min(cur),
+        FtrKind::HigherOrZeroSafe if new == 0 || cur == 0 => 0,
+        FtrKind::HigherOrZeroSafe | FtrKind::HigherSafe => new.max(cur),
+    }
+}
+
+/// The values Linux v7.0's per-register setters refuse whatever the node
+/// offers (`set_id_aa64pfr0_el1`, `set_id_aa64dfr0_el1`, `set_ctr_el0`).
+/// KVM never gives a vCPU these, so a real VM's record doesn't have them;
+/// they are here so the port refuses what the kernel does. Not ported:
+/// `set_id_dfr0_el1`'s, as a host without 32-bit EL0 ignores writes to
+/// AArch32 registers before they run, and what the setters accept and
+/// then ignore (MPAM, MTE_frac, NV, DoubleLock): the fit is stricter
+/// there.
+fn refused_outright(enc: Enc, val: u64, el2: bool) -> Option<&'static str> {
+    let field = |shift: u32| val >> shift & 0xf;
+    match enc {
+        // ID_AA64PFR0_EL1: EL0, EL1, and EL2 with nested virtualization.
+        (3, 0, 0, 4, 0) if field(0) == 0 || field(4) == 0 => Some("AArch64 off at EL0 or EL1"),
+        (3, 0, 0, 4, 0) if el2 && field(8) == 0 => Some("AArch64 off at EL2"),
+        // ID_AA64DFR0_EL1 DebugVer below Armv8 debug.
+        (3, 0, 0, 5, 0) if field(0) < 6 => Some("DebugVer below 6"),
+        // CTR_EL0 L1Ip: the two reserved policies.
+        (3, 3, 0, 0, 1) if val >> 14 & 3 < 2 => Some("a reserved L1Ip"),
+        _ => None,
+    }
+}
+
+/// `arm64_check_features` (Linux v7.0) for one register: each field
+/// wholly inside `writable` must be safe against `limit`, the node's value
+/// for it; every other bit must equal the limit's.
+fn check_features(
+    enc: Option<Enc>,
+    fields: &[Ftr],
+    val: u64,
+    limit: u64,
+    writable: u64,
+) -> Result<(), Unnamed> {
+    let mut mask = 0u64;
+    for f in fields {
+        let fmask = field_bits(f) << f.shift;
+        if fmask & writable != fmask {
+            continue;
+        }
+        mask |= fmask;
+        let (v, l) = (field_value(f, val), field_value(f, limit));
+        let safe = if v == l { v } else { safe_value(enc, f, v, l) };
+        if safe != v {
+            return Err(Unnamed::Field {
+                hi: f.shift + f.width - 1,
+                lo: f.shift,
+                vm: v,
+                node: l,
+            });
+        }
+    }
+    let bits = (val ^ limit) & !mask;
+    if bits != 0 {
+        return Err(Unnamed::Fixed {
+            bits,
+            vm: val,
+            node: limit,
+        });
+    }
+    Ok(())
 }
 
 mod hex64 {
@@ -289,10 +504,20 @@ mod kvm {
         }
     }
 
-    /// Ask KVM what a VM's vCPU gets here, with Cloud Hypervisor v55.0's
-    /// features (spec/32 §0 #12). Needs read and write access to
-    /// `/dev/kvm`.
-    pub(crate) fn read_kvm(kvm: &Path) -> io::Result<ArmCpu> {
+    /// A throwaway VM with one vCPU made as Cloud Hypervisor v55.0 makes
+    /// its vCPUs (spec/32 §0 #12), finalized, before it ever runs.
+    pub(super) struct Scratch {
+        _dev: std::fs::File,
+        pub vm: OwnedFd,
+        pub vcpu: OwnedFd,
+        pub el2: bool,
+        pub pmu: bool,
+        pub sve: bool,
+        pub masks_known: bool,
+        pub sve_vqs: Vec<u32>,
+    }
+
+    pub(super) fn scratch(kvm: &Path) -> io::Result<Scratch> {
         let dev = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -339,6 +564,32 @@ mod kvm {
         } else {
             Vec::new()
         };
+        Ok(Scratch {
+            _dev: dev,
+            vm,
+            vcpu,
+            el2,
+            pmu,
+            sve,
+            masks_known,
+            sve_vqs,
+        })
+    }
+
+    /// Ask KVM what a VM's vCPU gets here, with Cloud Hypervisor v55.0's
+    /// features (spec/32 §0 #12). Needs read and write access to
+    /// `/dev/kvm`.
+    pub(crate) fn read_kvm(kvm: &Path) -> io::Result<ArmCpu> {
+        let Scratch {
+            vm,
+            vcpu,
+            el2,
+            pmu,
+            sve,
+            masks_known,
+            sve_vqs,
+            ..
+        } = scratch(kvm)?;
 
         let mut masks = vec![0u64; MASKS];
         if masks_known {
@@ -374,6 +625,100 @@ mod kvm {
             sve_vqs,
             regs,
         })
+    }
+
+    /// The port of `arm64_check_features` against the kernel it ports:
+    /// each writable field of each register one below and one above this
+    /// host's value, and one fixed bit flipped, written to a fresh vCPU.
+    /// `cargo test -p glidex-hv-client --lib -- --ignored
+    /// check_features_agrees_with_kvm --nocapture` on an aarch64 host,
+    /// with read and write access to `/dev/kvm`.
+    #[cfg(test)]
+    mod against_kvm {
+        use super::*;
+
+        /// `_IOW(KVMIO, 0xac, struct kvm_one_reg)`.
+        const KVM_SET_ONE_REG: libc::c_ulong = 0x4010_AEAC;
+
+        fn kvm_takes(id: u64, value: u64) -> bool {
+            let s = scratch(Path::new("/dev/kvm")).unwrap();
+            let reg = [id, &value as *const u64 as u64];
+            // SAFETY: struct kvm_one_reg { u64 id; u64 addr; }; KVM reads
+            // the 8 bytes at `addr`.
+            unsafe { libc::ioctl(s.vcpu.as_raw_fd(), KVM_SET_ONE_REG, reg.as_ptr()) == 0 }
+        }
+
+        fn kvm_id(enc: Enc) -> u64 {
+            let (op0, op1, crn, crm, op2) = enc;
+            0x6030_0000_0013_0000
+                | (op0 as u64) << 14
+                | (op1 as u64) << 11
+                | (crn as u64) << 7
+                | (crm as u64) << 3
+                | op2 as u64
+        }
+
+        #[test]
+        #[ignore]
+        fn check_features_agrees_with_kvm() {
+            let here = read_kvm(Path::new("/dev/kvm")).unwrap();
+            let (mut tried, mut stricter, mut wrong) = (0, 0, Vec::new());
+            for r in &here.regs {
+                let enc = parse_generic_name(&r.id).unwrap();
+                if IMPLEMENTATION.iter().any(|(_, e)| *e == enc) {
+                    continue;
+                }
+                let fields = ftr::REGS
+                    .iter()
+                    .find(|x| x.enc == enc)
+                    .and_then(|x| x.fields)
+                    .unwrap_or(&[]);
+                let mut values = Vec::new();
+                for f in fields {
+                    let bits = field_bits(f);
+                    let cur = r.value >> f.shift & bits;
+                    for v in [cur.wrapping_sub(1), cur + 1] {
+                        if v <= bits {
+                            values.push(r.value & !(bits << f.shift) | v << f.shift);
+                        }
+                    }
+                }
+                // A bit outside every writable field.
+                if let Some(b) = (0..64).find(|b| r.writable >> b & 1 == 0) {
+                    values.push(r.value ^ 1 << b);
+                }
+                for v in values {
+                    tried += 1;
+                    let ours = refused_outright(enc, v, here.el2).is_none()
+                        && check_features(Some(enc), fields, v, r.value, r.writable).is_ok();
+                    let kvm = kvm_takes(kvm_id(enc), v);
+                    let line = format!("{} {v:#018x} (from {:#018x})", r.name, r.value);
+                    if ours && !kvm {
+                        wrong.push(format!("{line}: KVM refuses what the fit takes"));
+                    } else if !ours && kvm {
+                        // Stricter than KVM, only where it's known to be:
+                        // AArch32 registers (CRm 1 to 3), whose writes a
+                        // host without 32-bit EL0 ignores, and the fields
+                        // KVM takes and ignores.
+                        let (_, _, _, crm, _) = enc;
+                        let ignored: u64 = match r.name.as_str() {
+                            "ID_AA64PFR0_EL1" => 0xf << 40,
+                            "ID_AA64PFR1_EL1" => 0xf << 16 | 0xf << 40,
+                            "ID_AA64MMFR2_EL1" => 0xf << 24,
+                            "ID_AA64DFR0_EL1" => 0xf << 36,
+                            _ => 0,
+                        };
+                        if (1..=3).contains(&crm) || (v ^ r.value) & !ignored == 0 {
+                            stricter += 1;
+                        } else {
+                            wrong.push(format!("{line}: the fit refuses what KVM takes"));
+                        }
+                    }
+                }
+            }
+            println!("{tried} values tried, {stricter} refused where KVM takes and ignores them");
+            assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        }
     }
 }
 
@@ -451,6 +796,177 @@ mod tests {
         let pfr0 = a.regs.iter().find(|r| r.name == "ID_AA64PFR0_EL1").unwrap();
         assert_ne!(pfr0.writable, 0);
         assert_eq!(a.sve, !a.sve_vqs.is_empty());
+    }
+
+    /// The aarch64 host's record (2026-12-15), cut to what the tests need.
+    fn spark() -> ArmCpu {
+        let reg = |enc, value, writable| ArmIdReg::new(enc, value, writable);
+        ArmCpu {
+            el2: false,
+            pmu: true,
+            sve: true,
+            sve_vqs: vec![1],
+            regs: vec![
+                reg((3, 0, 0, 0, 0), 0x410f_d871, 0xffff_ffff),
+                reg(
+                    (3, 0, 0, 4, 0),
+                    0x1101_0011_2111_1111,
+                    0xffff_00f0_ff00_ffff,
+                ),
+                reg(
+                    (3, 0, 0, 5, 0),
+                    0x0000_00f0_1030_5609,
+                    0x0000_00f0_00f0_0f0f,
+                ),
+                reg(
+                    (3, 0, 0, 6, 0),
+                    0x0221_1111_1021_2120,
+                    0xffff_ffff_f0ff_fff0,
+                ),
+            ],
+        }
+    }
+
+    fn with(mut a: ArmCpu, name: &str, f: impl Fn(&mut u64)) -> ArmCpu {
+        f(&mut a.regs.iter_mut().find(|r| r.name == name).unwrap().value);
+        a
+    }
+
+    #[test]
+    fn the_same_cpu_fits() {
+        assert_eq!(fits(&spark(), &spark()), Ok(()));
+    }
+
+    #[test]
+    fn a_node_offering_more_of_a_lower_safe_field_fits_and_less_doesnt() {
+        // ID_AA64ISAR0_EL1 bits 7:4, AES: the VM has 2.
+        let aes = |v: u64| move |r: &mut u64| *r = *r & !0xf0 | v << 4;
+        let more = with(spark(), "ID_AA64ISAR0_EL1", aes(3));
+        assert_eq!(fits(&spark(), &more), Ok(()));
+        let less = with(spark(), "ID_AA64ISAR0_EL1", aes(1));
+        let e = fits(&spark(), &less).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "ID_AA64ISAR0_EL1 bits 7:4: the VM has 2, the node offers 1"
+        );
+    }
+
+    #[test]
+    fn bits_kvm_wont_change_must_be_equal() {
+        // ID_AA64PFR0_EL1 bits 47:40 (AMU, MPAM) aren't writable.
+        let other = with(spark(), "ID_AA64PFR0_EL1", |r| *r |= 1 << 40);
+        let e = fits(&spark(), &other).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                ArmMisfit::Fixed {
+                    bits: 0x100_0000_0000,
+                    ..
+                }
+            ),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn another_cpu_part_or_revision_doesnt_fit() {
+        let other = with(spark(), "MIDR_EL1", |r| *r = 0x410f_d850);
+        let e = fits(&spark(), &other).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "MIDR_EL1: the VM has 0x410fd871, the node 0x410fd850 (another CPU part or revision)"
+        );
+    }
+
+    #[test]
+    fn a_register_the_node_lacks_doesnt_fit() {
+        let mut fewer = spark();
+        fewer.regs.retain(|r| r.name != "ID_AA64ISAR0_EL1");
+        assert_eq!(
+            fits(&spark(), &fewer),
+            Err(ArmMisfit::Missing("ID_AA64ISAR0_EL1".into()))
+        );
+        // One the VM lacks, recorded on an older kernel, isn't compared.
+        assert_eq!(fits(&fewer, &spark()), Ok(()));
+    }
+
+    #[test]
+    fn the_vcpus_features() {
+        let mut no_pmu = spark();
+        no_pmu.pmu = false;
+        assert_eq!(fits(&spark(), &no_pmu), Err(ArmMisfit::Feature("a PMU")));
+        assert_eq!(fits(&no_pmu, &spark()), Ok(()));
+        let mut el2 = spark();
+        el2.el2 = true;
+        assert!(fits(&el2, &spark()).is_err());
+        assert_eq!(fits(&spark(), &el2), Ok(()));
+        let mut no_sve = spark();
+        no_sve.sve = false;
+        no_sve.sve_vqs.clear();
+        assert_eq!(fits(&spark(), &no_sve), Err(ArmMisfit::Feature("SVE")));
+        assert!(fits(&no_sve, &spark()).is_err());
+        let mut longer = spark();
+        longer.sve_vqs = vec![1, 2];
+        assert_eq!(fits(&spark(), &longer), Ok(()));
+        assert!(matches!(
+            fits(&longer, &spark()),
+            Err(ArmMisfit::SveLengths { .. })
+        ));
+    }
+
+    #[test]
+    fn kvms_overrides_make_pmuver_lower_safe() {
+        // ID_AA64DFR0_EL1 bits 11:8, PMUVer, is FTR_EXACT in the host's
+        // table, lower-safe in KVM's: a VM with an older PMU fits.
+        let older = with(spark(), "ID_AA64DFR0_EL1", |r| *r = *r & !0xf00 | 0x100);
+        assert_eq!(fits(&older, &spark()), Ok(()));
+        assert!(fits(&spark(), &older).is_err());
+    }
+
+    #[test]
+    fn values_kvm_refuses_outright() {
+        // AArch64 off at EL1 (ID_AA64PFR0_EL1 bits 7:4).
+        let off = with(spark(), "ID_AA64PFR0_EL1", |r| *r &= !0xf0);
+        assert_eq!(
+            fits(&off, &spark()).unwrap_err().to_string(),
+            "ID_AA64PFR0_EL1: KVM takes no value with AArch64 off at EL0 or EL1"
+        );
+        let old_debug = with(spark(), "ID_AA64DFR0_EL1", |r| *r = *r & !0xf | 5);
+        assert!(matches!(
+            fits(&old_debug, &spark()),
+            Err(ArmMisfit::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn each_kind_of_field() {
+        let f = |kind, signed| Ftr {
+            shift: 4,
+            width: 4,
+            signed,
+            kind,
+            safe: 0xf,
+        };
+        let check = |ftr: Ftr, vm: u64, node: u64| {
+            check_features(None, &[ftr], vm << 4, node << 4, 0xf0).is_ok()
+        };
+        use FtrKind::*;
+        assert!(check(f(LowerSafe, false), 1, 2));
+        assert!(!check(f(LowerSafe, false), 2, 1));
+        assert!(check(f(HigherSafe, false), 2, 1));
+        assert!(!check(f(HigherSafe, false), 1, 2));
+        assert!(check(f(HigherOrZeroSafe, false), 2, 1));
+        assert!(check(f(HigherOrZeroSafe, false), 0, 1));
+        assert!(!check(f(HigherOrZeroSafe, false), 1, 0));
+        // Exact: equal, or the field's safe value.
+        assert!(check(f(Exact, false), 3, 3));
+        assert!(check(f(Exact, false), 0xf, 3));
+        assert!(!check(f(Exact, false), 2, 3));
+        // Signed: 0xf is -1, "not implemented", below every other value.
+        assert!(check(f(LowerSafe, true), 0xf, 1));
+        assert!(!check(f(LowerSafe, true), 1, 0xf));
+        // A field not wholly writable must be equal.
+        assert!(!check_features(None, &[f(LowerSafe, false)], 1 << 4, 2 << 4, 0x70).is_ok());
     }
 
     #[test]
