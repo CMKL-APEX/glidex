@@ -7,6 +7,7 @@
 //! never hold one open for long, and a restarted control plane reconnects
 //! by simply calling again.
 
+pub mod arm_id;
 pub mod ch;
 pub mod cpuid;
 pub mod events;
