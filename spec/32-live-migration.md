@@ -37,6 +37,8 @@ datastore**, hyperstor first.
 | 9 | Also in the spike: the guest rebooted during the copy (a test command line with `panic=-1` and no root). The source's Cloud Hypervisor stopped with a fatal error, `VmReboot(VmMigrating)`, and the target aborted. **The VM was lost.** | **Verify** on v54.1. Until it is fixed upstream, glidex records it: the migration fails, and the VM is `Failed`, not running anywhere (§11). |
 | 10 | Cloud Hypervisor v54.0 turns nested virtualization off by default; v53 had it on (`cpus.nested: true` in a v53 VM's config, which also has `cpus.profile: "Host"`). v54.0 also removes disk image autodetection, which glidex never relied on (it passes `image_type` for every file disk), and deprecates `iommu=on`, which glidex doesn't use. | The v54.1 pin passes `nested=on` so no VM loses nested virtualization with the upgrade (decision 10). |
 | 11 | **Cloud Hypervisor v55.0** (2026-11-19), read for the move from v54.1: it compares four more CPUID registers on a migration's target, all AMD leaves, and KVM's values are what reach the guest for each (no `required_common_cpuid_updates` patch). 0x8000_0008 EBX and 0x8000_0021 ECX are subsets (the EBX one ignoring the obsolete `EFER_LMSLE_UNSUPPORTED`, bit 20). 0x8000_000a EDX, SVM, is a subset only for a VM with nested virtualization, which every glidex VM has (decision 10). 0x8000_0021 EAX has its own rule: bits 4, 6, 16, 25 and 26 equal; bits 1 and 9 (defeatures) on the target only if the VM had them; bit 14 ignored; the rest a subset. Its release notes say these "may reject migrations that appeared to work before". It also needs host kernel 6.8 or later (was 5.13); fixes live migration hanging on an unresponsive peer; lets `receive-migration` change the serial and console outputs; takes replacement descriptors as `external_fds`; ships CPU profiles from a file (`--cpus profile=path:`), still experimental; and deprecates legacy VFIO, ACPI memory hotplug and `--no-shutdown`, none of which glidex passes but legacy VFIO for passthrough. It removes `--platform serial_number` and `uuid`, `--memory file` and vhost-user `virtio_id`, which glidex doesn't pass. `vm.counters` gains a `device_type` string, which glidex's parser ignores. | Pin v55.0 (decision 12). The fit check takes v55's list. The test cluster's hosts are AMD EPYC on kernels 6.8 and 6.17, so whether their KVMs differ in leaf 0x8000_0021 is checked from the nodes' reports after the rollout. |
+| 12 | **Cloud Hypervisor v55.0 on aarch64** (read 2026-12-15): the receiving end's CPU check (`vm_check_cpuid_compatibility`) is built for x86_64 only. On aarch64 a vCPU's state is its core registers and every system register in `KVM_GET_REG_LIST` (`state()` in its `hypervisor` crate), which includes the ID registers; the target sets them back one by one with `KVM_SET_ONE_REG` and fails on the first refused (`set_state()`), after the memory is sent. Its vCPUs start with PSCI 0.2, PMUv3 when KVM has `KVM_CAP_ARM_PMU_V3`, SVE when the host and KVM have it (finalized after init) and EL2 when nested (decision 23). It never asks for `KVM_CAP_ARM_WRITABLE_IMP_ID_REGS`. | On aarch64, glidex's check before a move is the only early one: a target that can't take the VM's ID registers fails at the very end. Decisions 24–26. |
+| 13 | **What KVM takes as a vCPU's ID registers** (Linux v7.0, `arch/arm64/kvm/sys_regs.c`, read 2026-12-15). Each register's limit is what a new vCPU of that VM reads (its `reset`). A write to a feature ID register (`set_id_reg`, `arm64_check_features`) passes when each field fully inside the register's writable mask is safe against the limit by the field's type in `arch/arm64/kernel/cpufeature.c` (`FTR_LOWER_SAFE`: not above it; `FTR_HIGHER_SAFE`: not below; `FTR_HIGHER_OR_ZERO_SAFE`: not below, or zero; `FTR_EXACT`: equal, or the field's safe value; signed fields compared as signed; equal to the limit is always safe), and every other bit equals the limit. KVM overrides three types (`kvm_arm64_ftr_safe_value`: ID_AA64DFR0 PMUVer and DebugVer, ID_DFR0 PerfMon, all lower-safe). MIDR_EL1, REVIDR_EL1 and AIDR_EL1 must equal the host's unless the VMM asked for `KVM_CAP_ARM_WRITABLE_IMP_ID_REGS`. `KVM_ARM_GET_REG_WRITABLE_MASKS` gives the masks of the feature ID range (op0 3, op1 0, 1 or 3, CRn 0, CRm 0–7). The SVE vector lengths (`KVM_REG_ARM64_SVE_VLS`) must be ones the host supports. | The fit check of decision 25 is that rule, run before the move. |
 
 ## 1. Goals and non-goals
 
@@ -54,11 +56,9 @@ Not in v1:
   Cloud Hypervisor v54 can move some VFIO devices, but not GPUs.
 - **Other VMs:** QEMU VMs; Pylon VMs (30-pylon.md); VMs with disks on
   node-local datastores, since disks don't move in v1.
-- **aarch64 nodes:** the fit check (§9) compares x86 CPUID, which an
-  aarch64 node doesn't have (its `glidex-kvm-cpuid.service` records
-  only whether KVM offers EL2, decision 23). The check refuses a VM on
-  an aarch64 node, naming its architecture. Comparing Arm ID registers
-  needs its own design.
+- **Between architectures:** a VM moves only between nodes of its
+  own architecture. aarch64 nodes compare Arm ID registers (LM7,
+  decisions 24–26), not CPUID.
 - **Shared-directory datastores:** the shim holds the volume's lock file
   for the VM's whole life (S16), so a second holder needs its own design.
 - **Automatic moves:** draining a node by migration, and evacuation;
@@ -91,6 +91,9 @@ Not in v1:
 | 21 | **A migration's target must hold a standby volume's requests: `standby_hold` in its `hyperstor-vhost`'s `hello`.** Each node reports it per hyperstor datastore, beside `live_migration`, and the check of §5 refuses a target without it ("no standby_hold; upgrade hyperstor there"). The source needs only `live_migration`. | The guest resumes on the target before glidex promotes its disks there (§4, step 4). A `hyperstor-vhost` from before hyperstor#438 fails the writes in between, and LM6's M4 lost data on one; both it and a later one answer protocol 4 with `live_migration`. hyperstor#444 adds the feature (2026-11-26). A node whose `hyperstor-vhost` predates #444 is refused as a target even if it has #438: the flag is the only way to tell. |
 | 22 | **A node lets go of a receiving shim no migration brings there.** Every 10 s each node looks at the VMs placed elsewhere with no migration naming it; one with a receiving instance here (a receiving `launch.json`, this boot) that is still receiving or whose receive ended is released as a target releases: the shim and its unit stopped, a disk standing by detached, the taps and the files removed. One whose guest runs here is only logged. A deleted VM's shim stays an orphan, reported and not stopped (spec/12-reconciliation.md D17). | A target misses its release when the record ends without it, as when its control plane was down then (M6, M3's shim on node-c). Nothing else stopped such a shim until the next receive there. A guest running on a node it isn't placed on may be the only copy; stopping it is for an operator. Decided 2026-11-27: deleted VMs stay under D17. |
 | 23 | **Nested virtualization on aarch64 only where KVM offers EL2.** On aarch64, Cloud Hypervisor v55.0 refuses to create a VM with `nested=on` unless KVM has `KVM_CAP_ARM_EL2`, which needs a CPU with FEAT_NV2 and the host booted with `kvm-arm.mode=nested`. So every VM failed to start on an aarch64 host without it (#750). `glidex-kvm-cpuid.service` runs on aarch64 too: there it writes no CPUID entries, only `arm_el2`, what `KVM_CHECK_EXTENSION` answers. At launch, a node passes `nested=on` on aarch64 only when its file says `arm_el2: true`; without the file, nested is off. x86_64 is unchanged (decision 10). A VM on an aarch64 node records no boot CPUID. | Settled 2026-12-12 by the person steering, over turning nested off on aarch64 everywhere or reading the kernel command line. Where KVM offers EL2, guests keep nested virtualization as on x86_64. The cost: Cloud Hypervisor refuses to snapshot a nested aarch64 VM, so such a VM can't be checkpointed or forked (33-agent-sandboxes.md) until a per-VM switch exists. The command line alone can't tell whether the CPU has FEAT_NV2. |
+| 24 | **An aarch64 node records the ID registers a VM's vCPU gets there.** `glidex-kvm-cpuid.service` creates a throwaway VM and vCPU with the features Cloud Hypervisor v55.0 gives (§0 #12: PSCI 0.2, PMUv3, SVE, and EL2 where KVM offers it, as glidex then runs every VM nested, decision 23), finalizes SVE, and reads with `KVM_GET_ONE_REG`: every register of the feature ID range KVM lists for the vCPU, CTR_EL0, MIDR_EL1, REVIDR_EL1 and AIDR_EL1 (not MPIDR_EL1, which is per vCPU), with KVM's writable masks (`KVM_ARM_GET_REG_WRITABLE_MASKS`) and the SVE vector lengths. They go in `/run/glidex/kvm-cpuid.json` (`arm`), the node's status (`cpu.arm`), and each VM's record at launch (`status.boot_arm`), as CPUID does on x86_64. | KVM's limit for a register is exactly what a new vCPU reads (§0 #13), so reading one is the record a fit needs, with no table of what each CPU offers. The features must be Cloud Hypervisor's: PMU, SVE and EL2 change what the registers say. |
+| 25 | **An aarch64 target fits by KVM's own rule.** For each register in the VM's record: MIDR_EL1, REVIDR_EL1 and AIDR_EL1 equal the target's; every other register passes `arm64_check_features` of Linux v7.0 against the target's value and writable mask (§0 #13: field by field, by the field's type, signed where the kernel's table says, KVM's three overrides included; other bits equal); one the target doesn't record refuses; the VM's SVE vector lengths are among the target's. The field types are generated from Linux v7.0's `cpufeature.c` and `tools/sysreg` (`scripts/dev/gen-arm-ftr.py`), and regenerated when a newer kernel changes them. The refusal names the register and the field (`ID_AA64ISAR0_EL1 field at bit 4: the VM has 2, the node offers 1`). | It refuses what KVM on the target would refuse when Cloud Hypervisor sets the registers, before any memory is sent (§0 #12). Same CPUs fit; a target with more of a lower-safe feature fits; one with less, or another CPU part or revision (the implementation registers), doesn't. KVM on the target stays the last word. |
+| 26 | **Live migration on aarch64.** The check (§5) no longer refuses a VM on an aarch64 node; it needs the VM's `boot_arm` ("restart it once" otherwise) and a target of the same architecture, and decision 25's fit. Everything else in §4–§8 is the same on both architectures. | The x86_64-only refusal was there because nothing compared Arm CPUs (#750). Settled 2026-12-15 by the person steering: capture, check and enable, the fit by KVM's field rules. |
 
 ## 3. LM0: the cold move
 
@@ -416,6 +419,7 @@ glidex's side (LM3):
 - **A target fits** when, register by register, it passes Cloud Hypervisor's comparison against the VM's boot CPUID: most are a bitwise subset, the highest subleaves are compared as numbers, KVM's signature must be equal, and AMD's leaf 0x8000_0021 EAX has its own rule (§0 #11). A register the VM's record lacks, recorded at a launch before glidex knew v55's list, isn't compared: Cloud Hypervisor's own check, which sees the VM's CPUID, decides it. Its release must also receive from the source's (decision 10). This compares what each KVM offers, not the CPUID Cloud Hypervisor then gives the guest; Cloud Hypervisor adjusts both the same way from the same configuration, and its own check on the target stays the last word. The exception is the bits Cloud Hypervisor sets in every guest whatever KVM offers: leaf `0x1` ECX HYPERVISOR and TSC_DEADLINE_TIMER, and EDX MTRR. Those count as set on both sides. Kernel 6.8's KVM doesn't list the two ECX bits and 6.17's does, so comparing them would refuse a 6.17-booted VM a 6.8 target that takes it (#585).
 - The scheduler's choice for `migrate` without a node, and the check, keep to targets that fit. `gxctl node <id>` and the host page show the CPU and kernel, and the check names the first register that doesn't fit, and the bits the target lacks.
 - KVM's CPUID is read as root at boot into `/run/glidex/kvm-cpuid.json` (decision 11). A kernel upgrade, which changes what KVM offers, needs a reboot, which writes the file again.
+- **On aarch64** (LM7): each node reports its vCPU's ID registers, their writable masks and its SVE vector lengths (decision 24); each VM records its node's at each launch (`status.boot_arm`); a target fits by decision 25. `gxctl node <id>` shows the MIDR's part and revision with the CPU.
 - When CPU profiles are released and lose "experimental", a later milestone can let a cluster pick a profile, so every host offers the same CPUID (§13 O1).
 
 ## 10. API, clients and permissions
@@ -484,6 +488,7 @@ glidex's side (LM3):
 | **LM4** The migration | `status.migration`, the leader's steps, receive mode in the shim, the relay, OVN two-chassis binding, the commit, cancel and recovery; the API, RPC and gxctl | Cluster tests: the record's steps and who may write them, cancel, each time limit, a leader change mid-way; each end with a stand-in Cloud Hypervisor run by the real shim, the test playing the other end. |
 | **LM5** UI, metering, docs | The tasks below | UI e2e of the dialog and the progress. Unit tests of the source's last reading and the 5-minute rows kept by node. |
 | **LM6** Host checks | The checks M1–M10 below, on the test cluster | Results in this spec's status, with the date, the build and pass/fail; the full logs in glidex-apex. |
+| **LM7** aarch64 | Decisions 24–26, the tasks below | Unit tests of the capture's parsing and of the fit, field by field, against the kernel's rule. Host check M11 on two aarch64 hosts. |
 
 LM4's tasks, one PR each:
 1. **The checks**: `MigrateVm` with `check` (§5), the Cedar action `migrateVm`, `gxctl migrate --check`. Without `check` the API answers `501` until task 6.
@@ -556,12 +561,22 @@ there is one.
 | M9 | **A guest rebooting during the copy** (`reboot` in M3's guest as the copy starts). | The guest ends running on one node, or the VM ends stopped with the reason in its events (§11); never running nowhere with the record left behind. |
 | M10 | **Metering across the move** (after LM5 task 2). M1's guest, its usage for the hour of the switch. | The hour's VM rows from both nodes sum to the hour, with no gap at the switch beyond a sampling period's rounding and no overlap; the 5-minute rates show both nodes' parts. |
 
+### LM7's tasks, one PR each
+
+1. **The record** (decision 24): the aarch64 capture in `glidex-hv-client`'s `cpuid`, `arm` in the boot file, `cpu.arm` in node status (REST, RPC `NodeCpu.arm`), `gxctl node` showing the CPU part.
+2. **The fit and the move** (decisions 25, 26): the generated field table and its script, the fit, `status.boot_arm` at launch, the check's use of both, and the x86_64-only refusal lifted. Docs.
+3. **M11 on two aarch64 hosts** (below).
+
+| # | Check | Pass |
+|---|---|---|
+| M11 | **aarch64.** On two aarch64 hosts with the same CPU: each node's `cpu.arm` is filled; M1 and M2 across them. `migrate --check` of a VM to a node whose record is edited to offer less refuses it, naming the register. | Each move ends `Migrated` with the guest carrying on, as in M1. The check's reason names the register and field. |
+
 **Not in LM6:** QEMU and Pylon VMs, PCI devices and DPU NICs, dedicated
 CPUs and NUMA policies (none migrate in v1, §1 and decision 17), and a
 leader change mid-way (LM4's cluster tests cover it).
 
 Dependencies: LM0 needs nothing. LM1 → LM2 → LM4. LM3 needs hyperstor's
-issues. LM4 needs LM2 and LM3. LM5 and LM6 need LM4.
+issues. LM4 needs LM2 and LM3. LM5 and LM6 need LM4. LM7 needs LM2 and LM4; M11 needs hyperstor running on aarch64 (O7).
 
 ## 13. Open questions
 
@@ -583,6 +598,12 @@ issues. LM4 needs LM2 and LM3. LM5 and LM6 need LM4.
   (decision 10).
 - **O6 Who reads KVM's CPUID (LM2).** Settled 2026-11-19: a root step
   at boot (decision 11).
+
+- **O7 Shared storage on aarch64 for M11.** A glidex move needs the
+  VM's disks on hyperstor (§1), and hyperstor isn't built or tested on
+  aarch64. Settled 2026-12-15: build hyperstor for aarch64 and run M11
+  in full on both hosts; what hyperstor needs for that is hyperstor's
+  work.
 
 ## 14. Status
 
