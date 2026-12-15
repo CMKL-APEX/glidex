@@ -24,7 +24,7 @@ const EDK2_FIRMWARE_VERSION: &str = "ch-811ce5ea35";
 /// `PYLON_ASSETS` (the release's SHA256SUMS, and GitHub's digest for the
 /// guest agent, which SHA256SUMS doesn't list). Bump together. Installed
 /// only with `--with-pylon` (spec/30-pylon.md P10, P11, P19).
-const PYLON_VERSION: &str = "v0.0.10";
+const PYLON_VERSION: &str = "v0.0.12";
 /// Where the guest agent goes: the control plane puts it in Pylon VMs'
 /// seed disks (spec/30-pylon.md P19).
 const PYLON_GUEST_AGENT: &str = "/usr/local/share/glidex/pylon-guest-agent";
@@ -35,19 +35,19 @@ const PYLON_ASSETS: [(&str, &str, &str, &str); 3] = [
         "pylon-x86_64",
         "/usr/local/bin/pylon",
         "0755",
-        "ec3a207d864487a4c24f11a9c1b704fe56b5b7d2afc901bbe4b2391c40906da4",
+        "0f61756b783c9bdbd26928618583ba1f2fc623f5ed920d23849feb2b49fce850",
     ),
     (
         "pylond-x86_64",
         "/usr/local/bin/pylond",
         "0755",
-        "b18470dcddd877c6ad72a0aa6d2de5fea4752decd24b5b8f86115f5c1e3dfb62",
+        "c5bd8cba2bafb2b26271916439b359ca736796f2a7157d0f6746697f5683ff73",
     ),
     (
         "pylon-guest-agent-static",
         PYLON_GUEST_AGENT,
         "0644",
-        "8cfe64dbcae5a4223d778ade5bdc23a0f468c8ec1addc05007a35f18e3bfbf04",
+        "6d2787d40999abcb4d0e83bc2952cd497bfed22083aa27a41cba7f5089cf6c40",
     ),
 ];
 /// rustup-init from `static.rust-lang.org/rustup/archive/<version>/<target>/`,

@@ -276,7 +276,10 @@ restarts `glidex-pylond`.
   report, so a Pylon VM started with any v0.0.9 release candidate's
   `pylon` needs no restart. v0.0.10 shares the same page as v0.0.9, so
   VMs started with v0.0.9's `pylon` keep registering with v0.0.10's
-  `pylond` and need no restart.
+  `pylond` and need no restart. v0.0.12 shares the same page too, so VMs
+  started with v0.0.10's `pylon` keep registering with v0.0.12's
+  `pylond`; restart them to get v0.0.12's VMM, which can snapshot a
+  Pylon VM.
 
 - **What it needs.** The release is built on Ubuntu 24.04: it needs
   glibc 2.38 or later, and `pylond` needs `libelf`, `zlib` and `zstd`
