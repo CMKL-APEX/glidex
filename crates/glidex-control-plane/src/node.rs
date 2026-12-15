@@ -463,22 +463,34 @@ impl NodeCpu {
     }
 }
 
-/// Whether a VM that booted with `boot_cpuid` can run on `node`
-/// (spec/32-live-migration.md §9): the reason when it can't. Without a
-/// record on either side the answer is no: a guest may use any CPUID its
-/// KVM offered, and nothing says what that was.
+/// Whether a VM that booted with `boot_cpuid`, or on aarch64 `boot_arm`,
+/// can run on `node` (spec/32-live-migration.md §9, decision 25): the
+/// reason when it can't. Without a record on either side the answer is
+/// no: a guest may use any feature its KVM offered, and nothing says what
+/// that was.
 pub fn cpu_fits(
     boot_cpuid: Option<&[glidex_hv_client::cpuid::CpuidValue]>,
+    boot_arm: Option<&glidex_hv_client::arm_id::ArmCpu>,
     node: &Node,
 ) -> Result<(), String> {
+    let unreported = || {
+        format!(
+            "{} hasn't reported what its KVM offers (glidex-kvm-cpuid.service)",
+            node.spec.name
+        )
+    };
+    if let Some(vm) = boot_arm {
+        let Some(arm) = node.status.cpu.as_ref().and_then(|c| c.arm.as_ref()) else {
+            return Err(unreported());
+        };
+        return glidex_hv_client::arm_id::fits(vm, arm)
+            .map_err(|m| format!("{}: {m}", node.spec.name));
+    }
     let Some(vm) = boot_cpuid else {
         return Err("the VM has no CPUID record from its boot; restart it once".into());
     };
     let Some(cpu) = &node.status.cpu else {
-        return Err(format!(
-            "{} hasn't reported what its KVM offers (glidex-kvm-cpuid.service)",
-            node.spec.name
-        ));
+        return Err(unreported());
     };
     glidex_hv_client::cpuid::fits(vm, &cpu.kvm_cpuid)
         .map_err(|m| format!("{}: {m}", node.spec.name))
@@ -1099,16 +1111,56 @@ mod cpu_tests {
         let on_newer = node_with(Some(newer.clone()));
         let on_older = node_with(Some(older.clone()));
         // Booted where the older kernel's KVM offers bit 26: not here.
-        let e = cpu_fits(Some(&older.kvm_cpuid), &on_newer).unwrap_err();
+        let e = cpu_fits(Some(&older.kvm_cpuid), None, &on_newer).unwrap_err();
         assert!(e.starts_with("node-b: CPUID leaf 0x7 subleaf 0 edx"), "{e}");
-        assert_eq!(cpu_fits(Some(&newer.kvm_cpuid), &on_older), Ok(()));
+        assert_eq!(cpu_fits(Some(&newer.kvm_cpuid), None, &on_older), Ok(()));
         assert!(
-            cpu_fits(None, &on_older)
+            cpu_fits(None, None, &on_older)
                 .unwrap_err()
                 .contains("no CPUID record")
         );
         assert!(
-            cpu_fits(Some(&newer.kvm_cpuid), &node_with(None))
+            cpu_fits(Some(&newer.kvm_cpuid), None, &node_with(None))
+                .unwrap_err()
+                .contains("glidex-kvm-cpuid.service")
+        );
+    }
+
+    #[test]
+    fn an_aarch64_vm_fits_by_its_id_registers() {
+        use glidex_hv_client::arm_id::ArmCpu;
+        let arm = |midr: &str| -> ArmCpu {
+            ArmCpu {
+                pmu: true,
+                regs: serde_json::from_value(serde_json::json!([
+                    {"id": "S3_0_C0_C0_0", "value": midr, "writable": "0x00000000ffffffff"},
+                ]))
+                .unwrap(),
+                ..Default::default()
+            }
+        };
+        let on = |a: ArmCpu| {
+            node_with(Some(NodeCpu {
+                host: Default::default(),
+                kvm_cpuid: Vec::new(),
+                arm: Some(a),
+            }))
+        };
+        let vm = arm("0x00000000410fd871");
+        assert_eq!(cpu_fits(None, Some(&vm), &on(vm.clone())), Ok(()));
+        let e = cpu_fits(None, Some(&vm), &on(arm("0x00000000410fd850"))).unwrap_err();
+        assert!(
+            e.starts_with("node-b: MIDR_EL1: the VM has 0x410fd871"),
+            "{e}"
+        );
+        // A node that recorded no ID registers can't take it.
+        let x86 = node_with(Some(NodeCpu {
+            host: Default::default(),
+            kvm_cpuid: Vec::new(),
+            arm: None,
+        }));
+        assert!(
+            cpu_fits(None, Some(&vm), &x86)
                 .unwrap_err()
                 .contains("glidex-kvm-cpuid.service")
         );

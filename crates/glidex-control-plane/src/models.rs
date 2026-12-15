@@ -596,6 +596,11 @@ pub struct VmStatus {
     /// replaces it. `None` when the node had no record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot_cpuid: Option<Vec<glidex_hv_client::cpuid::CpuidValue>>,
+    /// On aarch64, in place of `boot_cpuid`: the ID registers its node's
+    /// KVM gave its vCPU when it last booted (decisions 24, 25). Kept and
+    /// replaced as `boot_cpuid` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_arm: Option<glidex_hv_client::arm_id::ArmCpu>,
     /// A live migration under way (spec/32-live-migration.md §4): until
     /// its commit the VM is the source's, and this says how far it got.
     #[serde(default, skip_serializing_if = "Option::is_none")]

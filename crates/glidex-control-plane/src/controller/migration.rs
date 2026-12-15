@@ -74,15 +74,17 @@ impl VmManager {
         } else if vm.spec.power != PowerState::Running || vm.status.phase != VmPhase::Running {
             no(format!("it is {}, not running", vm.state()));
         }
-        // The fit check compares x86 CPUID (decision 11). An aarch64 node
-        // records none, and restarting the VM wouldn't change that.
+        // The fit check compares x86 CPUID (decision 11), or on aarch64
+        // the vCPU's ID registers (decision 25); the scheduler keeps the
+        // targets to the VM's architecture.
         let source_arch = source
             .as_deref()
             .and_then(|n| self.nodes().get(n).ok().flatten())
-            .map(|n| n.status.features.arch)
-            .filter(|a| !a.is_empty() && a != "x86_64");
-        if let Some(arch) = source_arch {
-            no(format!("its node is {arch}; live migration is x86_64 only"));
+            .map(|n| n.status.features.arch);
+        if source_arch.as_deref() == Some("aarch64") {
+            if vm.status.boot_arm.is_none() {
+                no("its node recorded no ID registers when it booted; restart it once".into());
+            }
         } else if vm.status.boot_cpuid.is_none() {
             no("its node recorded no CPUID when it booted; restart it once".into());
         }
@@ -188,7 +190,11 @@ impl VmManager {
                 }
                 match self.nodes().get(&fit.id).ok().flatten() {
                     Some(n) => {
-                        if let Err(r) = crate::node::cpu_fits(vm.status.boot_cpuid.as_deref(), &n) {
+                        if let Err(r) = crate::node::cpu_fits(
+                            vm.status.boot_cpuid.as_deref(),
+                            vm.status.boot_arm.as_ref(),
+                            &n,
+                        ) {
                             reasons.push(r);
                         }
                         if !c.networks.is_empty()
