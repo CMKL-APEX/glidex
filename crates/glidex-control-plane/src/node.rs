@@ -430,12 +430,15 @@ pub fn kvm_cpuid_path() -> std::path::PathBuf {
 }
 
 /// A node's CPU (spec/32-live-migration.md §9): the host's, for people,
-/// and the CPUID registers Cloud Hypervisor compares, from KVM.
+/// and the CPUID registers Cloud Hypervisor compares, from KVM; on
+/// aarch64, the ID registers a VM's vCPU gets instead (decision 24).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeCpu {
     #[serde(flatten)]
     pub host: glidex_hv_client::cpuid::HostCpu,
     pub kvm_cpuid: Vec<glidex_hv_client::cpuid::CpuidValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm: Option<glidex_hv_client::arm_id::ArmCpu>,
 }
 
 impl NodeCpu {
@@ -449,6 +452,7 @@ impl NodeCpu {
             Ok(f) => Some(NodeCpu {
                 kvm_cpuid: glidex_hv_client::cpuid::checked_values(&f.entries),
                 host: f.cpu,
+                arm: f.arm,
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
@@ -1004,6 +1008,7 @@ mod cpu_tests {
                 edx: edx7,
             }],
             arm_el2: None,
+            arm: None,
         }
     }
 
@@ -1044,6 +1049,42 @@ mod cpu_tests {
         assert!(j["kvm_cpuid"].is_array());
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(NodeCpu::read_from(&path), None);
+    }
+
+    #[test]
+    fn an_aarch64_nodes_id_registers_reach_its_status_and_the_api() {
+        use glidex_hv_client::arm_id::{ArmCpu, ArmIdReg};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kvm-cpuid.json");
+        let regs: Vec<ArmIdReg> = serde_json::from_value(serde_json::json!([
+            {"id": "S3_0_C0_C0_0", "name": "MIDR_EL1", "value": "0x00000000410fd871", "writable": "0x00000000ffffffff"},
+            {"id": "S3_0_C0_C4_0", "name": "ID_AA64PFR0_EL1", "value": "0x1101001121111111", "writable": "0xffff00f0ff00ffff"},
+        ]))
+        .unwrap();
+        KvmCpuidFile {
+            arm_el2: Some(false),
+            arm: Some(ArmCpu {
+                pmu: true,
+                sve: true,
+                sve_vqs: vec![1],
+                regs,
+                ..Default::default()
+            }),
+            ..file(0)
+        }
+        .write(&path)
+        .unwrap();
+        let cpu = NodeCpu::read_from(&path).unwrap();
+        let arm = cpu.arm.clone().unwrap();
+        assert_eq!(arm.midr(), Some(0x410f_d871));
+        assert_eq!(arm.sve_vqs, [1]);
+        // As the API answers it: values stay hex strings, whole.
+        let n = crate::service::node::node_pb(&node_with(Some(cpu))).unwrap();
+        let a = n.status.cpu.arm.as_option().unwrap();
+        assert!(a.pmu && a.sve && !a.el2);
+        assert_eq!(a.regs[1].name.as_deref(), Some("ID_AA64PFR0_EL1"));
+        assert_eq!(a.regs[1].value, "0x1101001121111111");
+        assert_eq!(a.regs[1].writable, "0xffff00f0ff00ffff");
     }
 
     #[test]

@@ -1080,6 +1080,36 @@ message NodeCpu {
   // The running kernel's release: what KVM offers follows it.
   string kernel = 7;
   repeated CpuidValue kvm_cpuid = 8 [json_name = "kvm_cpuid"];
+  // aarch64: the ID registers a VM's vCPU gets here, in place of CPUID
+  // (spec/32-live-migration.md decision 24).
+  optional ArmCpu arm = 9;
+}
+
+// What an aarch64 node's KVM gives a VM's vCPU, made with Cloud
+// Hypervisor's features.
+message ArmCpu {
+  // With EL2, where KVM offers it (nested virtualization).
+  bool el2 = 1;
+  // With PMUv3.
+  bool pmu = 2;
+  // With SVE.
+  bool sve = 3;
+  // The SVE vector lengths, in 128-bit quadwords.
+  repeated uint32 sve_vqs = 4 [json_name = "sve_vqs"];
+  // The ID registers KVM keeps per VM, in encoding order.
+  repeated ArmIdReg regs = 5;
+}
+
+// One ID register as a new vCPU reads it.
+message ArmIdReg {
+  // Arm's generic name, `S3_0_C0_C4_0`.
+  string id = 1;
+  // The kernel's name, `ID_AA64PFR0_EL1`, where it has one.
+  optional string name = 2;
+  // The value, as hex (`0x…`).
+  string value = 3;
+  // The bits KVM lets a VMM change, as hex; zero where it can't say.
+  string writable = 4;
 }
 
 // One CPUID register: `leaf`, `subleaf`, `reg` (`eax` … `edx`).

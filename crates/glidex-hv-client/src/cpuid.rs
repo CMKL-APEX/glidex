@@ -13,9 +13,10 @@
 //! Glidex runs every VM with nested virtualization (spec/32 decision 10),
 //! so the list includes the SVM leaf Cloud Hypervisor checks only then.
 //!
-//! On aarch64 there is no CPUID: the file has no entries, and says instead
+//! On aarch64 there is no CPUID: the file has no entries. It says instead
 //! whether KVM offers a guest EL2 (`KVM_CAP_ARM_EL2`), without which Cloud
-//! Hypervisor refuses `nested=on` (spec/32 decision 23).
+//! Hypervisor refuses `nested=on` (spec/32 decision 23), and holds the ID
+//! registers a VM's vCPU gets ([`crate::arm_id`], decision 24).
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -58,6 +59,9 @@ pub struct KvmCpuidFile {
     /// virtualization needs (spec/32 decision 23).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arm_el2: Option<bool>,
+    /// aarch64 only: the ID registers a VM's vCPU gets (decision 24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm: Option<crate::arm_id::ArmCpu>,
 }
 
 impl KvmCpuidFile {
@@ -305,28 +309,20 @@ pub fn read_host(kvm: &Path) -> std::io::Result<KvmCpuidFile> {
         cpu: host_cpu(),
         entries: kvm_supported_cpuid(kvm)?,
         arm_el2: None,
+        arm: None,
     })
 }
 
-/// aarch64: no CPUID, but whether KVM offers a guest EL2.
+/// aarch64: no CPUID, but whether KVM offers a guest EL2 and the ID
+/// registers a VM's vCPU gets (decision 24).
 #[cfg(target_arch = "aarch64")]
 pub fn read_host(kvm: &Path) -> std::io::Result<KvmCpuidFile> {
-    use std::os::fd::AsRawFd;
-    /// `KVM_CHECK_EXTENSION`: `_IO(KVMIO, 0x03)`.
-    const KVM_CHECK_EXTENSION: libc::c_ulong = 0xAE03;
-    /// `KVM_CAP_ARM_EL2`, as Cloud Hypervisor v55.0 checks it.
-    const KVM_CAP_ARM_EL2: libc::c_ulong = 240;
-    let dev = std::fs::File::open(kvm)?;
-    // SAFETY: KVM_CHECK_EXTENSION takes the capability by value and
-    // writes nothing.
-    let r = unsafe { libc::ioctl(dev.as_raw_fd(), KVM_CHECK_EXTENSION, KVM_CAP_ARM_EL2) };
-    if r < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+    let arm = crate::arm_id::read_kvm(kvm)?;
     Ok(KvmCpuidFile {
         cpu: arm_host_cpu(&std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default()),
         entries: Vec::new(),
-        arm_el2: Some(r > 0),
+        arm_el2: Some(arm.el2),
+        arm: Some(arm),
     })
 }
 
@@ -373,7 +369,7 @@ fn arm_host_cpu(cpuinfo: &str) -> HostCpu {
 pub fn read_host(_kvm: &Path) -> std::io::Result<KvmCpuidFile> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "glidex reads KVM's CPUID on x86_64 and EL2 on aarch64 only",
+        "glidex reads KVM's CPUID on x86_64 and ID registers on aarch64 only",
     ))
 }
 
@@ -618,6 +614,7 @@ mod tests {
             },
             entries: vec![entry(0x7, 0, [1, 2, 3, 4])],
             arm_el2: None,
+            arm: None,
         };
         f.write(&path).unwrap();
         assert_eq!(KvmCpuidFile::read(&path).unwrap(), f);
@@ -625,9 +622,17 @@ mod tests {
         // `arm_el2` existed still reads.
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("arm_el2"), "{raw}");
+        assert!(!raw.contains("\"arm\""), "{raw}");
         let arm = KvmCpuidFile {
             entries: Vec::new(),
             arm_el2: Some(false),
+            arm: Some(crate::arm_id::ArmCpu {
+                pmu: true,
+                sve: true,
+                sve_vqs: vec![1, 2, 4],
+                regs: vec![crate::arm_id::ArmIdReg::new((3, 0, 0, 4, 0), 0x11, 0xf0)],
+                ..Default::default()
+            }),
             ..f
         };
         arm.write(&path).unwrap();
