@@ -189,6 +189,14 @@ pub trait HypervisorDriver: Send + Sync {
     fn observe(&self, api_socket: &str) -> Result<Observed, HypervisorError>;
     fn pause(&self, api_socket: &str) -> Result<(), HypervisorError>;
     fn resume(&self, api_socket: &str) -> Result<(), HypervisorError>;
+    /// Whether the running VM's own VMM can be paused and snapshotted,
+    /// asked before a checkpoint pauses it (spec/33-agent-sandboxes.md
+    /// D25). A VMM started before its hypervisor was upgraded keeps the
+    /// old one's limits.
+    fn checkpointable(&self, api_socket: &str) -> Result<(), HypervisorError> {
+        let _ = api_socket;
+        Ok(())
+    }
     /// Write the paused VM's snapshot into the empty directory `dir`
     /// (spec/33-agent-sandboxes.md §5.1), waiting up to `wait`.
     fn snapshot(

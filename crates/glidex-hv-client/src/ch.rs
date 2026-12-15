@@ -158,6 +158,17 @@ impl ChClient {
         self.expect_success("GET", "/vmm.ping", None).map(|_| ())
     }
 
+    /// The VM's configuration as its VMM holds it (`GET /vm.info`'s
+    /// `config`).
+    pub fn vm_config(&self) -> Result<serde_json::Value, HvError> {
+        let body = self.expect_success("GET", "/vm.info", None)?;
+        let mut v: serde_json::Value = serde_json::from_str(body.as_deref().unwrap_or("{}"))
+            .map_err(|e| HvError::Api(format!("vm.info: {}", e)))?;
+        Ok(v.get_mut("config")
+            .map(serde_json::Value::take)
+            .unwrap_or_default())
+    }
+
     /// The guest's state and its device ids (`GET /vm.info`).
     pub fn observe(&self) -> Result<Observed, HvError> {
         let (status, body) = self.send_request("GET", "/vm.info", None)?;

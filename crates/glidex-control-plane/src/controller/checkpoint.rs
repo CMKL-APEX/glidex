@@ -157,6 +157,7 @@ impl VmManager {
         let wait = Duration::from_secs(60.max(u64::from(vm.config().mem_size_mib) / 256));
         let name = format!("glidex checkpoint {}", c.id);
         let taken = tokio::task::spawn_blocking(move || {
+            driver.checkpointable(&api).map_err(|e| e.to_string())?;
             if let Some(parent) = dir.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("{}: {e}", parent.display()))?;

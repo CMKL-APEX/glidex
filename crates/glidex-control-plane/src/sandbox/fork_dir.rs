@@ -173,11 +173,10 @@ pub fn rewrite(config: &mut Value, state: &mut Value, m: &ForkMapping) -> Result
             nic_ids.push(id);
         }
     }
-    // A Pylon VM names itself to pylond (D16).
-    if let Some(p) = config.get_mut("pylon").filter(|p| p.is_object())
-        && p.get("vm_id").and_then(Value::as_str) == Some(m.parent_vm.as_str())
-    {
-        p["vm_id"] = Value::from(m.fork_vm.clone());
+    // A Pylon VM names itself to pylond (D16) by the number its VM id
+    // gives at boot; kept, pylond would refuse the fork next to its parent.
+    if let Some(p) = config.get_mut("pylon").filter(|p| p.is_object()) {
+        p["vm_id"] = Value::from(crate::hypervisor::pylon::pylon_vm_id_from_uuid(&m.fork_vm));
     }
 
     // The saved state: every device the config restores must have one.
@@ -412,7 +411,9 @@ mod tests {
         nic.as_object_mut().unwrap().remove("tap");
         nic["vhost_user"] = Value::from(true);
         nic["vhost_socket"] = Value::from(format!("/run/glidex/vhost/{PARENT}.net0.sock"));
-        c["pylon"] = serde_json::json!({ "vm_id": PARENT });
+        // As Pylon saves it: a number (pylon spec 12 §3.1).
+        let pylon_id = crate::hypervisor::pylon::pylon_vm_id_from_uuid;
+        c["pylon"] = serde_json::json!({ "vm_id": pylon_id(PARENT), "park": "vmm" });
         let mut m = mapping();
         m.nics.get_mut("net0").unwrap().backend =
             NicBackend::VhostUser(format!("/run/glidex/vhost/{FORK}.net0.sock"));
@@ -421,7 +422,9 @@ mod tests {
             c["net"][0]["vhost_socket"],
             format!("/run/glidex/vhost/{FORK}.net0.sock")
         );
-        assert_eq!(c["pylon"]["vm_id"], FORK);
+        assert_eq!(c["pylon"]["vm_id"], pylon_id(FORK));
+        assert_ne!(pylon_id(FORK), pylon_id(PARENT));
+        assert_eq!(c["pylon"]["park"], "vmm");
     }
 
     /// The directory: the rewritten files (owner-only) and the memory

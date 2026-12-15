@@ -14,12 +14,16 @@ SB1). What it doesn't do yet is listed at the end of this page.
 A VM can be checkpointed when:
 
 - it is running;
-- it is a Cloud Hypervisor or Pylon VM (not QEMU);
+- it is a Cloud Hypervisor or Pylon VM (not QEMU); a Pylon VM must have
+  been started on a Pylon that can snapshot (after Pylon v0.0.11);
 - it has no PCI devices passed through to it (no GPUs);
 - all its disks are on a `hyperstor` datastore;
 - in a cluster, every server runs a version that supports checkpoints.
 
-Otherwise taking one is refused (`409`), saying why.
+Otherwise taking one is refused (`409`), saying why. A Pylon VM started
+on an older Pylon isn't refused up front: its checkpoint fails without
+pausing it, saying to restart it on a newer Pylon. Pausing such a VM
+could stop it.
 
 You need the VM project's `operator` role (or `editor` or `owner`). The
 permissions are `checkpointVm` and `forkCheckpoint`
@@ -65,6 +69,8 @@ ordinary VM in the same project:
   restart policy.
 - **NICs:** on the same networks, with MACs of their own, and **held
   down**: nothing goes in or out (below).
+- **Pylon:** a Pylon VM's forks register with `pylond` under their own
+  ids and get cores from it as a booting VM does.
 - **First start:** restored from the checkpoint rather than booted.
   `gxctl get` shows `Restore: pending` until the guest runs; later starts
   boot from its disks as any VM does.
@@ -137,7 +143,6 @@ good, as they hold its snapshots.
   (SB3).
 - Forks on another node (SB4).
 - Forks in the web UI, and usage per family (SB5).
-- Pylon forks registered with `pylond` under their own id (SB1 task 6).
 - A fork whose VM's vCPUs or memory changed since the checkpoint runs
   with the checkpoint's in the guest, but glidex records the VM's current
   ones.

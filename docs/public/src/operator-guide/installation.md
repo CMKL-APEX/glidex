@@ -255,7 +255,7 @@ own `~/.glidex/`, for a control plane you run by hand.
 With `--with-pylon`, the installer downloads `pylon-x86_64`,
 `pylond-x86_64` and `pylon-guest-agent-static` from the
 [Pylon release](https://github.com/CMKL-APEX/pylon/releases) this
-Glidex pins (`v0.0.9`), checks each against its pinned SHA-256, and
+Glidex pins (`v0.0.10`), checks each against its pinned SHA-256, and
 installs them as `/usr/local/bin/pylon`, `/usr/local/bin/pylond` and
 `/usr/local/share/glidex/pylon-guest-agent` (the agent Glidex puts in
 Pylon guests).
@@ -277,6 +277,13 @@ restarts `glidex-pylond`.
   `pylon` needs no restart. v0.0.10 shares the same page as v0.0.9, so
   VMs started with v0.0.9's `pylon` keep registering with v0.0.10's
   `pylond` and need no restart.
+
+- **Checkpoints of Pylon VMs** ([Checkpoints and forks](../user-guide/checkpoints.md))
+  need a Pylon that can pause and snapshot a Pylon VM: built from Pylon's
+  main after v0.0.11 (its spec 12). The pinned release can't; install a
+  build of it with `--pylon-from DIR` (on every run: a run without it
+  puts the release back), then restart the Pylon VMs to checkpoint. A Pylon VM still running an older `pylon` is never paused
+  for a checkpoint: the checkpoint fails, saying so.
 
 - **What it needs.** The release is built on Ubuntu 24.04: it needs
   glibc 2.38 or later, and `pylond` needs `libelf`, `zlib` and `zstd`
