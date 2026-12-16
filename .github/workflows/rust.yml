@@ -16,7 +16,12 @@ env:
 jobs:
   build:
 
-    runs-on: ubuntu-26.04
+    # On the project's self-hosted runner, except for forks' pull requests:
+    # the repository is public, and a fork's code (build scripts, tests,
+    # this file) would otherwise run on the runner's host. Forks' pull
+    # requests, and every other job, use GitHub's runners. The runner has
+    # the disk tools below installed once, so its jobs need no sudo.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "linux", "X64", "glidex-ci"]') || 'ubuntu-26.04' }}
     # A full run takes about 20 minutes; a test that hangs fails the job
     # instead of holding the runner for GitHub's 6 hours.
     timeout-minutes: 45
@@ -24,6 +29,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - name: Install cloud-init seed and disk tools
+      if: runner.environment == 'github-hosted'
       run: sudo apt-get update && sudo apt-get install -y dosfstools mtools qemu-utils gdisk cloud-guest-utils
     - name: Lint store writes (spec/14-clustering.md C0)
       run: scripts/lint-store-writes.sh
