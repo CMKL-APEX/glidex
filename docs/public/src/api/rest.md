@@ -800,8 +800,8 @@ id or its name.
 | `PUT` | `/cluster/settings/ovn` | Turn OVN on or off and set the shared edge |
 | `GET` | `/cluster/settings/pci` | The device pools and grants, and whether they come from the cluster setting or this server's file |
 | `PUT` | `/cluster/settings/pci` | Replace the device pools and grants (`system-admin`) |
-| `GET` | `/cluster/settings/images` | The images' home datastore (`home`, `home_name`; empty: none), who set it and when |
-| `PUT` | `/cluster/settings/images` | Set the images' home, `{"home": "<datastore id or name>"}`, or clear it with `""` (`image-admin`): a `shared-dir` or `hyperstor` datastore, in a cluster |
+| `GET` | `/cluster/settings/images` | The images' home datastore (`home`, `home_name`; empty: none), `cache_idle_days` (7 unless set), who set them and when |
+| `PUT` | `/cluster/settings/images` | Set the images' home, `{"home": "<datastore id or name>"}`, or clear it with `""` (`image-admin`): a `shared-dir` or `hyperstor` datastore, in a cluster. With `cache_idle_days` (1 to 3650), also the days after which an idle node copy goes; left out, it stays as it was |
 | `GET` | `/cluster/settings/ovn/edge-defaults` | A suggested shared edge from what the nodes report |
 | `GET` | `/cluster/ovn` | OVN as it is now: databases, chassis, gateways |
 | `GET` | `/cluster/ovn/tunnels` | Each node's Geneve tunnels and their state |

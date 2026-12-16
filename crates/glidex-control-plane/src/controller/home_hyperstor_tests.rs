@@ -81,6 +81,7 @@ async fn manager(
     crate::image_settings::write(
         &db,
         &crate::image_settings::ImageClusterSettings {
+            cache_idle_days: None,
             home: Some(HOME.into()),
             updated_by: "test".into(),
             updated_at: 1,
@@ -255,6 +256,7 @@ async fn a_raw_home_leaves_one_original_copy_and_goes_when_cleared() {
     crate::image_settings::write(
         &m.database(),
         &crate::image_settings::ImageClusterSettings {
+            cache_idle_days: None,
             home: None,
             updated_by: "test".into(),
             updated_at: 2,
@@ -373,6 +375,7 @@ async fn a_former_homes_volume_purges_its_deleted_clones_and_goes() {
     crate::image_settings::write(
         &m.database(),
         &crate::image_settings::ImageClusterSettings {
+            cache_idle_days: None,
             home: None,
             updated_by: "test".into(),
             updated_at: 2,

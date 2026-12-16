@@ -675,6 +675,9 @@ pub struct ReconcileConfig {
     pub resync_secs: u64,
     pub on_host_boot: crate::models::HostBootPolicy,
     pub host_shutdown_grace_secs: u64,
+    /// Seconds after which a node's unneeded image copy is idle, in place
+    /// of the cluster's `images.cache_idle_days` (for tests).
+    pub image_idle_secs: Option<u64>,
 }
 
 impl Default for ReconcileConfig {
@@ -685,6 +688,7 @@ impl Default for ReconcileConfig {
             resync_secs: 30,
             on_host_boot: crate::models::HostBootPolicy::Resume,
             host_shutdown_grace_secs: 60,
+            image_idle_secs: None,
         }
     }
 }

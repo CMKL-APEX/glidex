@@ -15,6 +15,7 @@ export default function ImageHome() {
   const [settings, setSettings] = useState<ImageSettingsJson | null>(null);
   const [stores, setStores] = useState<Datastore[]>([]);
   const [choice, setChoice] = useState("");
+  const [days, setDays] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canWrite = !!host.configureImages;
@@ -25,6 +26,7 @@ export default function ImageHome() {
       .then((s) => {
         setSettings(s);
         setChoice(s.home ?? "");
+        setDays(String(s.cache_idle_days ?? 7));
         setError(null);
       })
       .catch((e) => setError(errorMessage(e)));
@@ -40,10 +42,12 @@ export default function ImageHome() {
 
   if (!host.readCluster) return null;
   const home = settings?.home ?? "";
+  const savedDays = String(settings?.cache_idle_days ?? 7);
+  const daysValid = /^[0-9]+$/.test(days) && Number(days) >= 1 && Number(days) <= 3650;
   const save = async () => {
     setSaving(true);
     try {
-      setSettings(await api.putImageSettings(choice));
+      setSettings(await api.putImageSettings(choice, daysValid ? Number(days) : undefined));
       setError(null);
     } catch (e) {
       setError(errorMessage(e));
@@ -59,6 +63,7 @@ export default function ImageHome() {
         {home
           ? `Every ready image keeps a copy in ${settings?.home_name || home}, and nodes fill their copies from it.`
           : "None: a node fills its copy of an image from another node that has one."}
+        {` A node's copy nothing there has used for ${savedDays} days goes, while the image is kept elsewhere.`}
         {settings?.updated_by ? ` Set by ${settings.updated_by}${settings.updated_at ? ` at ${formatTimestamp(settings.updated_at)}` : ""}.` : ""}
       </p>
       {canWrite && (
@@ -74,8 +79,19 @@ export default function ImageHome() {
               </option>
             ))}
           </select>
-          <button className={primaryButton} disabled={saving || choice === home} onClick={save}>
-            Set home
+          <label className="text-sm text-gray-600" htmlFor="image-idle-days">
+            Idle copies go after
+          </label>
+          <input
+            id="image-idle-days"
+            className={`${selectClass} w-20`}
+            inputMode="numeric"
+            value={days}
+            onChange={(e) => setDays(e.target.value.trim())}
+          />
+          <span className="text-sm text-gray-600">days</span>
+          <button className={primaryButton} disabled={saving || !daysValid || (choice === home && days === savedDays)} onClick={save}>
+            Save
           </button>
         </div>
       )}

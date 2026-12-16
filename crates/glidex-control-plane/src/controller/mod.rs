@@ -50,6 +50,9 @@ pub struct Settings {
     pub nat_host_api: bool,
     /// The API's ports (`listen`), what a NAT network with `host_api` opens.
     pub api_ports: Vec<u16>,
+    /// `reconcile.image_idle_secs`: an image copy's idle time in place of
+    /// the cluster setting's days (tests).
+    pub image_idle_secs: Option<u64>,
 }
 
 impl Default for Settings {
@@ -66,6 +69,7 @@ impl Settings {
             resync_secs: cfg.reconcile.resync_secs,
             on_host_boot: cfg.reconcile.on_host_boot,
             host_shutdown_grace_secs: cfg.reconcile.host_shutdown_grace_secs,
+            image_idle_secs: cfg.reconcile.image_idle_secs,
             log_max_bytes: cfg.console.log_max_bytes,
             ready_timeout_secs: 30,
             meter_poll_secs: if cfg.metering.enabled {

@@ -927,7 +927,8 @@ async fn cluster_ovn(client: &ApiClient, args: &[&str]) {
     }
 }
 
-const CLUSTER_IMAGES_USAGE: &str = "Usage: cluster images [--home <datastore> | --no-home]";
+const CLUSTER_IMAGES_USAGE: &str =
+    "Usage: cluster images [--home <datastore> | --no-home] [--cache-idle-days N]";
 
 /// What `cluster images` prints.
 fn image_settings_lines(s: &ImageSettings) -> Vec<String> {
@@ -938,7 +939,13 @@ fn image_settings_lines(s: &ImageSettings) -> Vec<String> {
     } else {
         format!("{} ({})", s.home_name, s.home)
     };
-    let mut out = vec![format!("Images' home: {home}")];
+    let mut out = vec![
+        format!("Images' home: {home}"),
+        format!(
+            "Idle node copies go after: {} days (while the image is kept elsewhere)",
+            s.cache_idle_days
+        ),
+    ];
     if let Some(t) = s.updated_at.as_option() {
         out.push(format!(
             "  set by {} at {}",
@@ -949,16 +956,38 @@ fn image_settings_lines(s: &ImageSettings) -> Vec<String> {
     out
 }
 
-/// The request `cluster images` makes, if it changes anything.
-fn image_settings_request(args: &[&str]) -> Result<Option<PutImageSettingsRequest>, String> {
+/// The request `cluster images` makes, if it changes anything, and
+/// whether it keeps the current home (only `--cache-idle-days` given: a
+/// `PUT` names the home, so the current one is sent again).
+fn image_settings_request(
+    args: &[&str],
+) -> Result<Option<(PutImageSettingsRequest, bool)>, String> {
+    let days = match flag_value(args, "--cache-idle-days") {
+        Some(d) => Some(
+            d.trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|d| *d >= 1)
+                .ok_or_else(|| {
+                    format!(
+                        "--cache-idle-days: a number of days, 1 or more\n{CLUSTER_IMAGES_USAGE}"
+                    )
+                })?,
+        ),
+        None if has_flag(args, "--cache-idle-days") => return Err(CLUSTER_IMAGES_USAGE.into()),
+        None => None,
+    };
+    let req = |home: &str| PutImageSettingsRequest {
+        home: home.to_string(),
+        cache_idle_days: days,
+        ..Default::default()
+    };
     match (flag_value(args, "--home"), has_flag(args, "--no-home")) {
         (Some(_), true) => Err(CLUSTER_IMAGES_USAGE.into()),
-        (Some(h), false) if !h.trim().is_empty() => Ok(Some(PutImageSettingsRequest {
-            home: h.trim().to_string(),
-            ..Default::default()
-        })),
+        (Some(h), false) if !h.trim().is_empty() => Ok(Some((req(h.trim()), false))),
         (Some(_), false) => Err(CLUSTER_IMAGES_USAGE.into()),
-        (None, true) => Ok(Some(PutImageSettingsRequest::default())),
+        (None, true) => Ok(Some((req(""), false))),
+        (None, false) if days.is_some() => Ok(Some((req(""), true))),
         (None, false) if args.is_empty() || args == ["show"] => Ok(None),
         (None, false) => Err(CLUSTER_IMAGES_USAGE.into()),
     }
@@ -974,7 +1003,12 @@ async fn cluster_images(client: &ApiClient, args: &[&str]) {
     };
     let now = match req {
         None => answer!(s.get_image_settings(GetImageSettingsRequest::default())).settings,
-        Some(req) => {
+        Some((mut req, keep_home)) => {
+            if keep_home {
+                let cur =
+                    answer!(s.get_image_settings(GetImageSettingsRequest::default())).settings;
+                req.home = cur.as_option().map(|c| c.home.clone()).unwrap_or_default();
+            }
             let r = answer!(s.put_image_settings(req));
             println!("{}", "Saved.".green());
             r.settings
@@ -1972,25 +2006,35 @@ mod tests {
     fn cluster_images_reads_its_flags() {
         assert_eq!(image_settings_request(&[]), Ok(None));
         assert_eq!(image_settings_request(&["show"]), Ok(None));
+        let (r, keep) = image_settings_request(&["--home", "shared"])
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            image_settings_request(&["--home", "shared"])
-                .unwrap()
-                .unwrap()
-                .home,
-            "shared"
+            (r.home.as_str(), r.cache_idle_days, keep),
+            ("shared", None, false)
         );
+        let (r, keep) = image_settings_request(&["--no-home"]).unwrap().unwrap();
+        assert_eq!((r.home.as_str(), keep), ("", false));
+        // The days alone keep the home; with --home, both change.
+        let (r, keep) = image_settings_request(&["--cache-idle-days", "3"])
+            .unwrap()
+            .unwrap();
+        assert_eq!((r.cache_idle_days, keep), (Some(3), true));
+        let (r, keep) = image_settings_request(&["--home", "s", "--cache-idle-days", "9"])
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            image_settings_request(&["--no-home"])
-                .unwrap()
-                .unwrap()
-                .home,
-            ""
+            (r.home.as_str(), r.cache_idle_days, keep),
+            ("s", Some(9), false)
         );
         for bad in [
             &["--home", "a", "--no-home"][..],
             &["--home", ""],
             &["--home"],
             &["sideways"],
+            &["--cache-idle-days", "0"],
+            &["--cache-idle-days", "soon"],
+            &["--cache-idle-days"],
         ] {
             assert!(image_settings_request(bad).is_err(), "{bad:?}");
         }

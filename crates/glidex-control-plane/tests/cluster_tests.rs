@@ -2665,8 +2665,14 @@ async fn idle_agent(server: &Cp, name: &str) -> Cp {
 
 /// A server, running its controllers, alone in its cluster.
 async fn lone_server() -> Cp {
+    lone_server_with(|_| {}).await
+}
+
+/// [`lone_server`] with `tune` applied to its configuration.
+async fn lone_server_with(tune: impl Fn(&mut Config)) -> Cp {
     let mut cfg = test_config();
     cfg.reconcile.resync_secs = 5;
+    tune(&mut cfg);
     let server = new_cp();
     server.manager.configure(&cfg);
     manage::init(
@@ -2687,9 +2693,15 @@ async fn lone_server() -> Cp {
 
 /// A server and an agent named `agent1`, both running their controllers.
 async fn server_and_agent() -> (Cp, Cp) {
-    let server = lone_server().await;
+    server_and_agent_with(|_| {}).await
+}
+
+/// [`server_and_agent`] with `tune` applied to both configurations.
+async fn server_and_agent_with(tune: impl Fn(&mut Config)) -> (Cp, Cp) {
+    let server = lone_server_with(&tune).await;
     let mut cfg = test_config();
     cfg.reconcile.resync_secs = 5;
+    tune(&mut cfg);
     let agent = new_cp();
     agent.manager.configure(&cfg);
     let token = manage::join_token(&cluster(&server), NodeRole::Agent, 600, false, "test")
@@ -3462,6 +3474,86 @@ async fn firmware_and_kernels_are_kept_in_the_images_home() {
     ] {
         assert_eq!(&std::fs::read(&p).unwrap(), d, "{}", p.display());
     }
+}
+
+/// Idle node copies (spec/36-image-service.md I17, IM3 task 3): two nodes
+/// holding a kernel nothing there needs both mark their copies idle; the
+/// leader lets one go and keeps the other, the last copy of the bytes, and
+/// the image stays ready.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn idle_copies_go_but_never_the_last() {
+    use glidex_control_plane::store::{Origin, TableId};
+    use sha2::{Digest, Sha256};
+    let _one = serial().await;
+    let (server, agent) = server_and_agent_with(|c| c.reconcile.image_idle_secs = Some(2)).await;
+    // The setting: 7 days unless set, 1 to 3650, kept by a PUT without it.
+    let put = |v: Value| {
+        let server = &server;
+        async move { call(server, "PUT", "/cluster/settings/images", Some(v), &[]).await }
+    };
+    let (_, v) = call(&server, "GET", "/cluster/settings/images", None, &[]).await;
+    assert_eq!(v["settings"]["cache_idle_days"], 7, "{v}");
+    for bad in [0, 3651] {
+        let (s, v) = put(json!({ "home": "", "cache_idle_days": bad })).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+    }
+    let (s, v) = put(json!({ "home": "", "cache_idle_days": 3 })).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["settings"]["cache_idle_days"], 3, "{v}");
+    let (_, v) = put(json!({ "home": "" })).await;
+    assert_eq!(v["settings"]["cache_idle_days"], 3, "{v}");
+    let hex = |d: &[u8]| glidex_control_plane::cluster::pki::hex(&Sha256::digest(d));
+    let kernel = vec![7u8; 30_000];
+    let k = json!({
+        "id": "k-idle", "name": "k-idle", "kind": "kernel",
+        "source": { "kind": "url", "url": "http://example.invalid/k", "expected_sha256": hex(&kernel) },
+        "status": { "state": "ready" }, "format": "raw", "virtual_size_bytes": kernel.len(), "file_size_bytes": kernel.len(),
+        "sha256": hex(&kernel), "arch": std::env::consts::ARCH, "created_at": 1,
+    });
+    // Both nodes hold the file (the agent's adopted as one it already had).
+    for cp in [&server, &agent] {
+        let p = cp.manager.images().kernel_path("k-idle");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, &kernel).unwrap();
+    }
+    server
+        .manager
+        .database()
+        .write(
+            Origin::Api,
+            |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                tx.open_table(TableId::Images.definition())?
+                    .insert("k-idle", k.to_string().as_bytes())?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let node_copies = || async {
+        let (_, v) = call(&server, "GET", "/images/k-idle", None, &[]).await;
+        (
+            v["image"]["status"]["state"].clone(),
+            image_copies(&v)
+                .into_iter()
+                .filter(|c| c["node"].is_string() && c["state"] == "ready")
+                .count(),
+        )
+    };
+    wait_for("both copies", || async { node_copies().await.1 == 2 }).await;
+    // Idle after 2 s: one goes.
+    wait_for("one idle copy let go", || async {
+        node_copies().await.1 == 1
+    })
+    .await;
+    // The other is the last: it stays, and the image is ready.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let (state, n) = node_copies().await;
+    assert_eq!(n, 1, "the last copy went");
+    assert_eq!(state, "IMAGE_STATE_READY");
+    let held = [&server, &agent]
+        .iter()
+        .filter(|cp| cp.manager.images().kernel_path("k-idle").exists())
+        .count();
+    assert_eq!(held, 1, "the files of exactly one node stay");
 }
 
 /// IM2's acceptance (spec/36-image-service.md §11, IM2 task 5): with a

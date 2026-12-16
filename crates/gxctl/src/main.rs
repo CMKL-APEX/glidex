@@ -717,7 +717,7 @@ fn help_text() -> String {
     );
     line!(
         "  {} - The images' home datastore (shared-dir or hyperstor): show, set or clear it",
-        "cluster images [--home <datastore> | --no-home]".cyan()
+        "cluster images [--home <datastore> | --no-home] [--cache-idle-days N]".cyan()
     );
     line!(
         "  {} - Long operations: list, show, follow until they end, cancel",
