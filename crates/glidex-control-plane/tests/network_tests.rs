@@ -2155,3 +2155,114 @@ async fn allowed_addresses_fit_the_network_and_dont_overlap() {
         "{v}"
     );
 }
+
+/// spec/11-security.md decision 26: a caller who may not grant a host
+/// network sees its grants cut to the projects it can see, and no bridge
+/// or physical network; an operator sees it in full.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tenant_sees_a_host_network_trimmed() {
+    use glidex_control_plane::api::App;
+    use glidex_control_plane::auth::{AuthService, store::TokenKind};
+    use glidex_control_plane::authz::Ent;
+    use glidex_control_plane::config::Config;
+
+    let h = harness(true);
+    let projects = h.manager.projects();
+    let pa = projects.create("pa", String::new(), None).unwrap().id;
+    let pb = projects.create("pb", String::new(), None).unwrap().id;
+    let (status, body) = request(
+        &h.app,
+        "POST",
+        "/networks",
+        Some(json!({"name": "lab", "mode": "NETWORK_MODE_NAT", "bridge": "gxbr-lab", "grants": [pa, pb]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let lab = body["network"]["id"].as_str().unwrap().to_string();
+
+    let dir = TempDir::new().unwrap();
+    let mut cfg = Config::default();
+    cfg.authz.policy_files_dir = dir.path().join("policies");
+    let auth = AuthService::new(h.manager.database(), cfg).unwrap();
+    let app = Arc::new(App {
+        manager: h.manager.clone(),
+        auth,
+    });
+    let router = glidex_control_plane::api::router(app.clone());
+    let owner = app
+        .auth
+        .store
+        .user_for_identity("pam", "owner", "owner", None, true)
+        .unwrap()
+        .unwrap()
+        .id;
+    let token = app
+        .auth
+        .create_token(
+            "t",
+            TokenKind::Personal {
+                owner: owner.clone(),
+            },
+            &owner,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+    app.auth
+        .add_link(
+            "role.owner",
+            Ent::User(owner.clone()),
+            Ent::Project(pa.clone()),
+            "test",
+        )
+        .unwrap();
+    let get = |path: String| {
+        let router = router.clone();
+        let token = token.clone();
+        async move {
+            let req = Request::builder()
+                .uri(path)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let resp = router.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+            )
+        }
+    };
+    let trimmed = |n: &Value| {
+        assert_eq!(n["grants"], json!([pa]), "{n}");
+        assert_eq!(n["bridge"].as_str().unwrap_or(""), "", "{n}");
+        assert!(n["physnet"].is_null(), "{n}");
+    };
+
+    let (status, body) = get(format!("/networks/{lab}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    trimmed(&body["network"]);
+    let (status, body) = get("/networks".into()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed = body["networks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == json!(lab))
+        .unwrap_or_else(|| panic!("{body}"));
+    trimmed(listed);
+
+    // The operator sees every grant and the bridge.
+    let (status, body) = request(&h.app, "GET", &format!("/networks/{lab}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut grants: Vec<String> =
+        serde_json::from_value(body["network"]["grants"].clone()).unwrap();
+    grants.sort();
+    let mut want = vec![pa.clone(), pb.clone()];
+    want.sort();
+    assert_eq!(grants, want);
+    assert_eq!(body["network"]["bridge"], json!("gxbr-lab"), "{body}");
+}
