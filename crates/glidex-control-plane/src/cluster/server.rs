@@ -637,11 +637,20 @@ pub struct JoinResponse {
     #[serde(default)]
     pub raft_id: Option<u64>,
     /// A server joining, or rejoining after a forget (which kicked it from
-    /// OVN's NB and SB clusters): its OVN databases join the cluster's
-    /// afresh, whatever files it has (glidex#641). The node keeps this in a
-    /// local file, which no replicated write can undo.
+    /// OVN's NB and SB clusters), while OVN is on: its OVN databases join the
+    /// cluster's afresh, whatever files it has (glidex#641). The node keeps
+    /// this in a local file, which no replicated write can undo. Not while
+    /// OVN is off: a forget then kicks no one, and when OVN is turned on the
+    /// oldest server must create the databases, not join the others.
     #[serde(default)]
     pub ovn_join: bool,
+}
+
+/// Whether the cluster's OVN setting is on. There is none until OVN is
+/// first turned on; a cluster turned on the old way, by the file, has its
+/// setting written by the leader within seconds (`migrate_ovn_settings`).
+fn ovn_on(db: &crate::store::Db) -> bool {
+    crate::ovn_settings::read(db).is_some_and(|s| s.enabled)
 }
 
 /// §5.2 step 3: check the token, sign the certificate, record the node.
@@ -770,7 +779,7 @@ async fn join(State(c): Ctx, Json(req): Json<JoinRequest>) -> Response {
             name: None,
             role: None,
             raft_id: None,
-            ovn_join: server,
+            ovn_join: server && ovn_on(&c.db),
         })
         .into_response(),
         Ok(Err(e)) => fail(StatusCode::CONFLICT, "conflict", e),
@@ -929,7 +938,7 @@ async fn rejoin(State(c): Ctx, Json(req): Json<JoinRequest>) -> Response {
             name: Some(name),
             role: Some(role),
             raft_id,
-            ovn_join: server && was_forgotten,
+            ovn_join: server && was_forgotten && ovn_on(&c.db),
         })
         .into_response(),
         Ok(Err(e)) => fail(StatusCode::CONFLICT, "conflict", e),

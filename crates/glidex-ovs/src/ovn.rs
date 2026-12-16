@@ -684,12 +684,13 @@ pub struct CentralSpec {
     /// member that was kicked from both clusters (a server forgotten, then
     /// rejoined: glidex#641), so they are moved aside and joined to the other
     /// servers with `ovsdb-tool join-cluster`, unless both databases already
-    /// report themselves cluster members.
+    /// report themselves cluster members or joining.
     #[serde(default)]
     pub rejoin: bool,
 }
 
 /// Where Debian's `ovn-ctl` keeps the clustered databases.
+pub const OVN_DB_DIR: &str = "/var/lib/ovn";
 pub const NB_DB_FILE: &str = "/var/lib/ovn/ovnnb_db.db";
 pub const SB_DB_FILE: &str = "/var/lib/ovn/ovnsb_db.db";
 
@@ -708,7 +709,9 @@ fn remote_list(servers: &[IpAddr], port: u16) -> String {
         .join(",")
 }
 
-/// Both of this server's databases say `Status: cluster member`.
+/// Both of this server's databases say `Status: cluster member`, or
+/// `Status: joining cluster`: a join in progress, which another join would
+/// destroy (the leader may already have added it as a member).
 fn central_is_member(exec: &dyn Exec) -> bool {
     [(NB_CTL, "OVN_Northbound"), (SB_CTL, "OVN_Southbound")]
         .iter()
@@ -719,9 +722,12 @@ fn central_is_member(exec: &dyn Exec) -> bool {
             ))
             .is_ok_and(|o| {
                 o.status == 0
-                    && String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .any(|l| l.trim() == "Status: cluster member")
+                    && String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+                        matches!(
+                            l.trim(),
+                            "Status: cluster member" | "Status: joining cluster"
+                        )
+                    })
             })
         })
 }
@@ -743,6 +749,9 @@ fn rejoin_central(exec: &dyn Exec, spec: &CentralSpec) -> Result<(), OvsError> {
         ));
     }
     exec.check(&Cmd::new(Program::Systemctl, ["stop", "ovn-central"]))?;
+    // `ovn-ctl` makes the directory when it first starts, which a host whose
+    // OVN services were never started hasn't done; `ovsdb-tool` doesn't.
+    exec.create_dir(Path::new(OVN_DB_DIR), 0o755)?;
     for (file, schema, port) in [
         (NB_DB_FILE, "OVN_Northbound", NB_RAFT_PORT),
         (SB_DB_FILE, "OVN_Southbound", SB_RAFT_PORT),
@@ -967,6 +976,7 @@ mod central_tests {
                 .unwrap_or_else(|| panic!("{c} not in {calls:#?}"))
         };
         let stop = at("systemctl stop ovn-central");
+        let dir = at("mkdir -m 755 /var/lib/ovn");
         let mv = at("mv -f /var/lib/ovn/ovnnb_db.db /var/lib/ovn/ovnnb_db.db.before-rejoin");
         // The other servers, never this one, as the remotes.
         let nb = at(
@@ -984,11 +994,14 @@ mod central_tests {
                 x == "systemctl start ovn-central" || x == "systemctl restart ovn-central"
             })
             .expect("started again");
-        assert!(stop < mv && mv < nb && nb < sb && sb < start, "{calls:#?}");
+        assert!(
+            stop < dir && dir < mv && mv < nb && nb < sb && sb < start,
+            "{calls:#?}"
+        );
     }
 
     #[test]
-    fn a_member_is_left_as_it_is_and_a_server_without_files_just_joins() {
+    fn a_member_or_joining_server_is_left_as_it_is_and_one_without_files_just_joins() {
         // Already a member of both (say the marker's clearing failed and
         // this runs again): nothing is reset, or it would join twice.
         let exec = RecordingExec::new();
@@ -997,6 +1010,23 @@ mod central_tests {
         let member = "Name: OVN_Northbound\nRole: follower\nStatus: cluster member\n";
         exec.on(NB_STATUS, Output::ok(member));
         exec.on(SB_STATUS, Output::ok(member));
+        ensure_central(&exec, &rejoining(), &certs(), Path::new("/etc/glidex/ovn")).unwrap();
+        assert!(
+            !exec.calls().iter().any(|c| c.starts_with("ovsdb-tool")
+                || c.starts_with("mv ")
+                || c == "systemctl stop ovn-central"),
+            "{:#?}",
+            exec.calls()
+        );
+
+        // Joining (its join is in progress, and the leader may already have
+        // added it): left alone too, or each pass would destroy the member.
+        let exec = RecordingExec::new();
+        exec.file(NB_DB_FILE, "joining");
+        exec.file(SB_DB_FILE, "joining");
+        let joining = "Name: OVN_Northbound\nRole: follower\nStatus: joining cluster\n";
+        exec.on(NB_STATUS, Output::ok(joining));
+        exec.on(SB_STATUS, Output::ok(joining));
         ensure_central(&exec, &rejoining(), &certs(), Path::new("/etc/glidex/ovn")).unwrap();
         assert!(
             !exec.calls().iter().any(|c| c.starts_with("ovsdb-tool")

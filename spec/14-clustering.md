@@ -389,16 +389,24 @@ restarted with an empty file. A server forgotten and then rejoined was
 kicked from both at its forget (§5.6), but its files survive: started as
 they are, they are a member the clusters no longer have, campaigning on
 their own. So the answer to that rejoin, as to any server's join, says
-`ovn_join`, and the node keeps it in a local file
+`ovn_join` while the cluster's OVN setting is on, and the node keeps it in a local file
 (`cluster/ovn-join-pending`). It isn't in the replicated node record,
 which the node's own status writes, made from its stale replica before it
 catches up, would overwrite. A marked server stops `ovn-central`, moves
 its NB and SB files aside (`.before-rejoin`) and joins new ones to every
-other server with `ovsdb-tool join-cluster`, then removes the file. It does none
-of this if both databases already report `Status: cluster member`, which
-would add it twice. A marked server never makes the databases, so "the
-oldest server makes OVN's databases" holds only for the cluster's first
-server (glidex#641). If the node's advertise or tunnel address
+other server with `ovsdb-tool join-cluster` (making `/var/lib/ovn` first:
+on a host whose OVN services never started, nothing has), then removes the
+file. It does none of this if both databases already report `Status:
+cluster member`, which would add it twice, or `Status: joining cluster`: a
+join in progress, which the leader may already have added as a member, so
+moving its files aside would leave the clusters a dead member. A marked
+server never makes the databases, so "the oldest server makes OVN's
+databases" holds only for the cluster's first server (glidex#641). While
+OVN is off no server is marked: no forget kicks anyone then, and when OVN
+is turned on the oldest server must make the databases, not join the
+others (with every server marked, each joins the others and none makes
+them). A joining server without database files needs no mark: `ovn-ctl`
+joins it to the server it names. If the node's advertise or tunnel address
 changed, the leader updates the Raft member address, the chassis
 encapsulation IP and `gx_nodes` in the same change.
 
