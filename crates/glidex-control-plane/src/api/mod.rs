@@ -2469,6 +2469,21 @@ fn deny_response(action: &str, d: &Decision) -> ApiErr {
     )
 }
 
+/// Why `base.network-grant` refused `n` to a VM of `project`, and who can
+/// change it.
+fn network_refusal(n: &crate::network::Network, project: &str) -> String {
+    match &n.project {
+        None => format!(
+            "not allowed: useNetwork on network {}: project {project} has no grant on it; an operator can grant it",
+            n.id
+        ),
+        Some(_) => format!(
+            "not allowed: useNetwork on network {}: it is another project's network and not shared with project {project}; its owner can share it",
+            n.id
+        ),
+    }
+}
+
 impl Caller {
     /// The same caller for another action (a stream that reads through an
     /// operation of its own): the same principal, request id and audit entry.
@@ -2584,6 +2599,35 @@ impl Caller {
             Ok(())
         } else {
             Err(deny_response(action, &d))
+        }
+    }
+
+    /// `useNetwork` on `n` for a VM of `project`. A refusal by
+    /// `base.network-grant` names the network and why, so a caller with
+    /// several NICs sees which one (spec/11-security.md decision 27).
+    pub fn require_use_network(
+        &self,
+        n: &crate::network::Network,
+        project: &str,
+        mut es: EntitySet,
+    ) -> Result<(), ApiErr> {
+        let e = add_network(&mut es, n);
+        let d = self.decide(
+            "useNetwork",
+            e,
+            es,
+            &[("project", Ent::Project(project.to_string()))],
+        );
+        if d.allowed {
+            Ok(())
+        } else if d.denied_by("base.network-grant") && !d.denied_by("base.step-up") {
+            Err(err(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                network_refusal(n, project),
+            ))
+        } else {
+            Err(deny_response("useNetwork", &d))
         }
     }
 

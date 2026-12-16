@@ -1027,11 +1027,23 @@ async fn project_networks_and_sharing() {
         "{over:?}"
     );
 
-    // Not usable from another project until shared and accepted.
+    // Not usable from another project until shared and accepted; the
+    // refusal names the network and who can share it (spec/11 decision 27).
     let mut spec = vm("b1", json!([{"network": "pnet"}]));
     spec["project"] = json!(pb);
     let (status, body) = request(&h.app, "POST", "/vms", Some(spec.clone())).await;
-    assert!(status.is_client_error(), "{status} {body}");
+    assert_eq!(
+        (status, body["error"].as_str(), body["message"].as_str()),
+        (
+            StatusCode::FORBIDDEN,
+            Some("forbidden"),
+            Some(format!(
+                "not allowed: useNetwork on network {pnet}: it is another project's network and not shared with project {pb}; its owner can share it"
+            )
+            .as_str())
+        ),
+        "{body}"
+    );
     // Project networks are never granted, only shared.
     let (status, _) = request(
         &h.app,
@@ -1413,6 +1425,27 @@ async fn host_network_grants_name_one_project() {
     .await;
     assert_eq!(status, StatusCode::OK, "{net}");
     assert_eq!(net["network"]["grants"], json!([lab_web]));
+
+    // A VM of a project without a grant is refused, naming the network and
+    // who can grant it (spec/11-security.md decision 27).
+    // (A project of the default tenant: the others aren't admitted here.)
+    let lab_net = net["network"]["id"].as_str().unwrap().to_string();
+    let other = projects.create("other", String::new(), None).unwrap().id;
+    let mut spec = vm("v1", json!([{"network": lab_net}]));
+    spec["project"] = json!(other);
+    let (status, body) = request(&h.app, "POST", "/vms", Some(spec)).await;
+    assert_eq!(
+        (status, body["error"].as_str(), body["message"].as_str()),
+        (
+            StatusCode::FORBIDDEN,
+            Some("forbidden"),
+            Some(format!(
+                "not allowed: useNetwork on network {lab_net}: project {other} has no grant on it; an operator can grant it"
+            )
+            .as_str())
+        ),
+        "{body}"
+    );
 }
 
 /// D24 (spec/19-tenancy.md): networks are keyed by id; a project network's
