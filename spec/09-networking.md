@@ -1197,7 +1197,7 @@ the network's event ring.
 | `POST /ovs/dpdk-init` `{socket_mem, pmd_cpu_mask, confirm?}` | `init_dpdk` | 204 |
 | `GET` · `POST /ovs/bridges`, `DELETE /ovs/bridges/{name}` | `list_bridges` · `ensure_bridge` · `delete_bridge` | 200 · 201 · 204 |
 | `GET` · `POST /ovs/bridges/{b}/uplinks`, `DELETE …/{u}`, `POST …/{u}/commit {token}` | uplink ops | 200 · 201 or 202 (pending) · 204 · 200 |
-| `GET` · `POST /networks` | control-plane store (+ `ensure_bridge`/`ensure_nat` for NAT) | 200 · 201 |
+| `GET` · `POST /networks` | control-plane store (+ `ensure_bridge`/`ensure_nat` for NAT); `GET` takes `?project=` and `?usable=true`, and marks each network `usable` ([11-security.md](11-security.md) decisions 25, 26) | 200 · 201 |
 | `DELETE /networks/{id}[?wait=N]` | records `deletion_requested_at`; the controller calls `delete_nat`/`delete_bridge` (§11.2a) | 204 when gone (at once, or within `wait`), else 202 with the network |
 | `POST /vms` with `networks` | validation only | 201 |
 
@@ -1216,7 +1216,7 @@ Error mapping:
 | netd unreachable | 503 | `netd_unavailable` |
 | `permission_denied` | 503 | `netd_permission_denied` (control plane not in `glidex`) |
 
-`create_vm` validation: unknown network (400); ≤ 8 attachments; a custom MAC must be unicast;
+`create_vm` validation: unknown network (400); a network the project may not use is `403`, naming the network ([11-security.md](11-security.md) decision 27); ≤ 8 attachments; a custom MAC must be unicast;
 a MAC is unique on its network: a NIC whose MAC another VM's NIC has on
 the same network (in its spec, or on its port while it runs) is `409`,
 at create, at an edit of `networks` and at `AttachNetwork`. It is
