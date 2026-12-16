@@ -361,7 +361,14 @@ test("the Images' home card offers shared datastores and sets one", async ({ pag
   const select = page.getByLabel("Home datastore");
   await expect(select.locator("option")).toHaveText(["None", "nfs (shared-dir)"]);
   await select.selectOption("ds-nfs");
-  await page.getByRole("button", { name: "Set home" }).click();
+  await page.getByRole("button", { name: "Save" }).click();
   await expect(card).toContainText("Every ready image keeps a copy in nfs");
-  expect(saved).toEqual({ home: "ds-nfs" });
+  expect(saved).toEqual({ home: "ds-nfs", cache_idle_days: 7 });
+  // The idle days (I17): 0 isn't offered; 3 is saved with the home.
+  const days = page.getByLabel("Idle copies go after");
+  await days.fill("0");
+  await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
+  await days.fill("3");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => saved).toEqual({ home: "ds-nfs", cache_idle_days: 3 });
 });

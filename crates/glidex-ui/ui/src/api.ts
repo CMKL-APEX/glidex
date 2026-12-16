@@ -1414,8 +1414,8 @@ export const putPciSettings = (s: { pools: PciPoolSpecJson[]; allow: PciGrantJso
 /** Where every Ready image keeps its home copy: a shared-dir or hyperstor datastore, or none (spec/36-image-service.md I6). */
 export const getImageSettings = () => rpc(ClusterService.method.getImageSettings).then((r) => (r.settings ?? {}) as ImageSettingsJson);
 /** Sets the images' home by datastore id or name; empty clears it. */
-export const putImageSettings = (home: string) =>
-  rpc(ClusterService.method.putImageSettings, { home }).then((r) => (r.settings ?? {}) as ImageSettingsJson);
+export const putImageSettings = (home: string, cacheIdleDays?: number) =>
+  rpc(ClusterService.method.putImageSettings, { home, cache_idle_days: cacheIdleDays }).then((r) => (r.settings ?? {}) as ImageSettingsJson);
 /** The match a discovered pool's name stands for: its model (`amd-7551`), or for `-vf` the VFs of cards of that model (`15b3-1021-vf`; spec/22-host-topology.md §9.1b). */
 export function discoveredMatch(name: string): PciPoolMatchJson | null {
   const m = /^(nvidia|amd|intel|[0-9a-f]{4})-([0-9a-f]{4})(-vf)?$/.exec(name);

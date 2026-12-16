@@ -52,6 +52,11 @@ pub struct CacheRow {
     /// bytes, so never a source for another node.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub derived: bool,
+    /// A node's copy nothing on the node has needed for the images'
+    /// `cache_idle_days` (I17): the leader lets it go while the bytes are
+    /// kept elsewhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
 }
 
 fn cache_key(image: &str, node: &str) -> String {
@@ -505,10 +510,12 @@ impl VmManager {
                         raw_sha256: None,
                         volume: None,
                         derived: row.as_ref().is_some_and(|r| r.derived),
+                        idle: false,
                     }),
                 )?;
+                return Ok(None);
             }
-            return Ok(None);
+            return self.note_idle(img, row).await;
         }
         if !matches!(img.status, ImageStatus::Ready)
             || !(img.pinned.contains(&me) || self.needs_image_here(img).await)
@@ -551,6 +558,7 @@ impl VmManager {
                 raw_sha256: None,
                 volume: None,
                 derived: false,
+                idle: false,
             }),
         )?;
         let mut result: Result<u64, String> = Ok(0);
@@ -657,6 +665,7 @@ impl VmManager {
                         raw_sha256: None,
                         volume: None,
                         derived: false,
+                        idle: false,
                     }),
                 )?;
                 // Disks and VMs waiting for the file: a VM here booting
@@ -695,6 +704,7 @@ impl VmManager {
                         raw_sha256: None,
                         volume: None,
                         derived: false,
+                        idle: false,
                     }),
                 )?;
                 Ok(Some(Duration::from_secs(30)))
@@ -723,6 +733,7 @@ impl VmManager {
             raw_sha256: None,
             volume: None,
             derived: true,
+            idle: false,
         };
         self.put_cache_row(
             &img.id,
@@ -831,6 +842,31 @@ impl VmManager {
                 }
             }
         }
+        // Idle copies (I17), while the bytes are kept elsewhere: a ready
+        // home copy of the files (not a raw volume, I13), or another node's
+        // ready copy of the original bytes that isn't let go too.
+        let files_home = home.as_ref().is_some_and(|h| h.holds_image_files());
+        for (n, r) in &caches {
+            if r.idle
+                && r.phase == CachePhase::Ready
+                && !img.pinned.contains(n)
+                && !img.release.contains(n)
+                && self.users_on(img, n).await.is_empty()
+            {
+                let kept = files_home
+                    || caches.iter().any(|(o, c)| {
+                        o != n
+                            && c.phase == CachePhase::Ready
+                            && !c.derived
+                            && !img.release.contains(o)
+                    });
+                if kept {
+                    tracing::info!(image = %img.name, node = %n, "letting an idle copy go");
+                    img.release.push(n.clone());
+                    changed = true;
+                }
+            }
+        }
         if changed {
             self.images.put_image(img)?;
         }
@@ -841,6 +877,52 @@ impl VmManager {
                     .any(|(n, r)| n == p && r.phase == CachePhase::Ready)
             });
         Ok(pending)
+    }
+
+    /// This node's ready copy of `img` (`row`) marked idle once nothing
+    /// here has needed it for the images' `cache_idle_days`, and the mark
+    /// cleared when it is needed again (I17). The time it stopped being
+    /// needed is kept in memory: only the mark is written, once.
+    async fn note_idle(&self, img: &Image, row: Option<CacheRow>) -> Next {
+        let Some(mut row) = row.filter(|r| r.phase == CachePhase::Ready) else {
+            return Ok(None);
+        };
+        let me = self.local_node_id();
+        let needed = img.pinned.contains(&me) || self.needs_image_here(img).await;
+        if needed {
+            self.image_unneeded.lock().unwrap().remove(&img.id);
+            if row.idle {
+                row.idle = false;
+                self.put_cache_row(&img.id, Some(row))?;
+            }
+            return Ok(None);
+        }
+        if row.idle || self.cluster().is_none() {
+            return Ok(None);
+        }
+        let after = match self.settings().image_idle_secs {
+            Some(s) => Duration::from_secs(s),
+            None => {
+                let days = crate::image_settings::read(&self.store.database()).idle_days();
+                Duration::from_secs(u64::from(days) * 86_400)
+            }
+        };
+        let since = *self
+            .image_unneeded
+            .lock()
+            .unwrap()
+            .entry(img.id.clone())
+            .or_insert_with(std::time::Instant::now);
+        let waited = since.elapsed();
+        if waited < after {
+            // Looked at again when the time is up (the resync comes
+            // sooner, but needn't).
+            return Ok(Some(after - waited));
+        }
+        tracing::info!(image = %img.name, "this node's copy is idle");
+        row.idle = true;
+        self.put_cache_row(&img.id, Some(row))?;
+        Ok(None)
     }
 
     /// A deleted image: this node removes its copy and its row.

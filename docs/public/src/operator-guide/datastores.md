@@ -934,6 +934,24 @@ A `hyperstor` home holds disk images only. Firmware and kernel images
 get no home copy there: nodes keep their copies of them, and get them
 from each other, as without a home.
 
+### Idle copies
+
+A node's copy of an image that nothing on the node has needed for
+**7 days** (a VM booting it, a disk using it, or **Copy to node**) is
+let go, but only while the image is kept elsewhere: in a `shared-dir`
+home, or on another node as the original bytes. The last copy always
+stays. The days are a cluster setting, 1 to 3650:
+
+```bash
+gxctl cluster images --cache-idle-days 14
+```
+
+or **Idle copies go after** on the Cluster page's *Images' home* card
+(`cache_idle_days` in `PUT /cluster/settings/images`). Each node counts
+the days itself, from when its copy was last needed, and starts again
+when it restarts; the leader then lets the copy go. A copy needed again
+before it goes is kept.
+
 ## Who may use a datastore
 
 Every user who can create disks in a project can put them on any

@@ -447,6 +447,7 @@ impl VmManager {
                 raw_sha256: None,
                 volume: None,
                 derived: false,
+                idle: false,
             };
             self.put_store_row(
                 &img.id,
@@ -522,6 +523,7 @@ impl VmManager {
                 raw_sha256: None,
                 volume: None,
                 derived: false,
+                idle: false,
             }),
         )
         .map_err(|e| e.to_string())
@@ -567,6 +569,7 @@ impl VmManager {
                 raw_sha256,
                 volume,
                 derived: false,
+                idle: false,
             }
         };
         self.put_store_row(

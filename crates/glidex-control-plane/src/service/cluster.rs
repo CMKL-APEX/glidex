@@ -976,7 +976,8 @@ fn image_settings_view(m: &crate::state::VmManager) -> Value {
         })
         .map(|d| d.name)
         .unwrap_or_default();
-    let mut v = json!({ "home": home, "home_name": home_name, "updated_by": s.updated_by });
+    let mut v = json!({ "home": home, "home_name": home_name, "updated_by": s.updated_by,
+                        "cache_idle_days": s.idle_days() });
     if s.updated_at != 0 {
         v["updated_at"] = json!(s.updated_at);
     }
@@ -993,8 +994,8 @@ pub fn get_image_settings(
 }
 
 /// `PUT /cluster/settings/images` (`configureImages`): set the images'
-/// home, a shared-dir or hyperstor datastore by id or name, or clear it.
-/// A home is for a cluster.
+/// home, a shared-dir or hyperstor datastore by id or name, or clear it,
+/// and `cache_idle_days` when given (I17). A home is for a cluster.
 pub async fn put_image_settings(
     call: &Call,
     b: pb::PutImageSettingsRequest,
@@ -1029,8 +1030,19 @@ pub async fn put_image_settings(
             })?;
         Some(ds.id)
     };
+    use crate::image_settings::MAX_IDLE_DAYS;
+    let cache_idle_days = match b.cache_idle_days {
+        Some(d) if !(1..=MAX_IDLE_DAYS).contains(&d) => {
+            return Err(invalid(format!(
+                "cache_idle_days must be 1 to {MAX_IDLE_DAYS}"
+            )));
+        }
+        Some(d) => Some(d),
+        None => crate::image_settings::read(&m.database()).cache_idle_days,
+    };
     let s = crate::image_settings::ImageClusterSettings {
         home,
+        cache_idle_days,
         updated_by: call.actor(),
         updated_at: crate::tenancy::now(),
     };

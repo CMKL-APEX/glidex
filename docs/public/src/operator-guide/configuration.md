@@ -127,6 +127,7 @@ up, with one of:
 | `reconcile.resync_secs` | integer, 5–3600 | `30` | Seconds between full checks of every VM. |
 | `reconcile.on_host_boot` | `"resume"` or `"stop"` | `"resume"` | After a host reboot, start the VMs that were running (`resume`) or leave them stopped. |
 | `reconcile.host_shutdown_grace_secs` | integer, 0–300 | `60` | At host shutdown, how long a VM gets after its power button before it is stopped. |
+| `reconcile.image_idle_secs` | integer, optional | unset | For tests: seconds after which this node's unneeded image copy is idle, in place of the cluster's `cache_idle_days` ([Idle copies](datastores.md#idle-copies)). |
 | `console.log_max_bytes` | integer, 1 MiB–256 MiB | `16777216` | A VM's console log is rotated past this size; one old log is kept. |
 
 ### `metering`

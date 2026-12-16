@@ -294,6 +294,7 @@ impl VmManager {
                 raw_sha256: None,
                 volume: None,
                 derived: false,
+                idle: false,
                 ..
             }) => {
                 k.apply(img);
@@ -390,6 +391,7 @@ impl VmManager {
                         raw_sha256: None,
                         volume: None,
                         derived: false,
+                        idle: false,
                     },
                     Err(e) => {
                         tracing::warn!(image = %task_id, "kernel extraction failed: {e}");
@@ -403,6 +405,7 @@ impl VmManager {
                             raw_sha256: None,
                             volume: None,
                             derived: false,
+                            idle: false,
                         }
                     }
                 };

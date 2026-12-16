@@ -527,6 +527,10 @@ pub struct VmManager {
     /// that set it (the disk controller's own writes would otherwise run
     /// it again at once).
     pub(crate) disk_retry: std::sync::Mutex<HashMap<String, (std::time::Instant, Duration)>>,
+    /// Since when nothing on this node has needed each image copy it holds
+    /// (spec/36-image-service.md I17): in memory, so a restart starts the
+    /// count again.
+    pub(crate) image_unneeded: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     nodes: crate::node::NodeStore,
     /// Long operations (spec/34-operations.md).
     operations: Arc<crate::operations::Operations>,
@@ -744,6 +748,7 @@ impl VmManager {
             ovn_file_warned: std::sync::atomic::AtomicBool::new(false),
             hyperstor_upkeep: std::sync::Mutex::new(()),
             disk_retry: std::sync::Mutex::new(HashMap::new()),
+            image_unneeded: std::sync::Mutex::new(HashMap::new()),
             nodes,
             operations,
             roles: std::sync::Mutex::new(crate::node::Roles::STANDALONE),
@@ -7890,6 +7895,7 @@ mod tests {
             raw_sha256: raw.map(str::to_string),
             volume: None,
             derived,
+            idle: false,
         };
         let home = copy_of_row(row(Some("abc"), false));
         assert_eq!(home.state, "ready");

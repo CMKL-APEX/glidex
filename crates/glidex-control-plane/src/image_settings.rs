@@ -10,11 +10,27 @@ use serde::{Deserialize, Serialize};
 
 pub const KEY: &str = "image_settings";
 
+/// `images.cache_idle_days` when unset (spec/36-image-service.md I7, I17).
+pub const DEFAULT_IDLE_DAYS: u32 = 7;
+/// The most it may be set to: ten years.
+pub const MAX_IDLE_DAYS: u32 = 3650;
+
+impl ImageClusterSettings {
+    /// The days a node's unneeded copy waits before it is idle.
+    pub fn idle_days(&self) -> u32 {
+        self.cache_idle_days.unwrap_or(DEFAULT_IDLE_DAYS)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageClusterSettings {
     /// The home datastore's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// Days after which a node's copy nothing there needs is let go
+    /// (I17); unset: [`DEFAULT_IDLE_DAYS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_idle_days: Option<u32>,
     #[serde(default)]
     pub updated_by: String,
     #[serde(default)]
@@ -83,8 +99,10 @@ mod tests {
     fn an_unset_home_reads_as_none_and_the_setting_round_trips() {
         let back: ImageClusterSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(back, ImageClusterSettings::default());
+        assert_eq!(back.idle_days(), DEFAULT_IDLE_DAYS);
         let s = ImageClusterSettings {
             home: Some("ds-1".into()),
+            cache_idle_days: Some(3),
             updated_by: "admin".into(),
             updated_at: 7,
         };
