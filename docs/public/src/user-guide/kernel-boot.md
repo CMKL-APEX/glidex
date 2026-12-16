@@ -215,7 +215,7 @@ curl -H "Authorization: Bearer $GLIDEX_TOKEN" -H 'Content-Type: application/json
   `credential` works the same. See [Guest credentials](credentials.md).
 - On a cluster, the VM's node gets its own copy of the kernel image.
   Until it has one, the VM waits with the condition `DisksReady`
-  `False` (*kernel &lt;name&gt; has not been copied to this node yet*).
+  `False`, reason `ImageNotCached` (*kernel &lt;name&gt; has not been copied to this node yet*).
 
 **Web UI:** **Create VM**, **Advanced options**, **Boot Mode**
 **Direct kernel boot**. The **Kernel** choice (**A kernel image**)

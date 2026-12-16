@@ -1124,13 +1124,18 @@ impl VmManager {
 
         // Dependencies: disks, and this node's copy of the firmware or
         // kernel image.
+        // A boot image's file not yet here is `ImageNotCached`, and the
+        // image is queued so that this node fetches it now rather than at
+        // the next resync (spec/36-image-service.md §8).
+        let boot = |vm: &Vm| -> Result<_, VmManagerError> {
+            Ok((self.firmware_binding(vm)?, self.kernel_binding(vm)?))
+        };
+        let mut not_cached = false;
         let bindings = match self.disk_bindings(vm).and_then(|(root, data)| {
-            Ok((
-                root,
-                data,
-                self.firmware_binding(vm)?,
-                self.kernel_binding(vm)?,
-            ))
+            let (fw, k) = boot(vm).inspect_err(|e| {
+                not_cached = matches!(e, VmManagerError::Image(ImageError::NotReady(_)));
+            })?;
+            Ok((root, data, fw, k))
         }) {
             Ok(b) => {
                 set_cond(
@@ -1156,7 +1161,20 @@ impl VmManager {
                 b
             }
             Err(e) => {
+                if not_cached {
+                    let c = vm.config();
+                    for id in c
+                        .firmware_image
+                        .as_deref()
+                        .into_iter()
+                        .chain(vm.boot_kernel())
+                    {
+                        self.queue
+                            .add(crate::controller::queue::Key::Image(id.to_string()));
+                    }
+                }
                 let reason = match &e {
+                    _ if not_cached => "ImageNotCached",
                     VmManagerError::Image(ImageError::Busy(_)) => "DiskBusy",
                     VmManagerError::DiskMoving { .. } => "DiskMoving",
                     VmManagerError::Image(ImageError::NotReady(_)) => "DiskNotReady",

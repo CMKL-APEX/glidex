@@ -112,7 +112,9 @@ pub fn failed_reconcile_response(vm: &crate::models::Vm) -> (StatusCode, Json<Ap
         "ToolUnavailable" => (StatusCode::SERVICE_UNAVAILABLE, "tool_unavailable"),
         "CredentialError" => (StatusCode::INTERNAL_SERVER_ERROR, "credential_error"),
         "DiskBusy" | "DiskMoving" => (StatusCode::CONFLICT, "conflict"),
-        "DiskMissing" | "DiskNotReady" => (StatusCode::INTERNAL_SERVER_ERROR, "image_error"),
+        "DiskMissing" | "DiskNotReady" | "ImageNotCached" => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "image_error")
+        }
         _ if message.contains("is not installed") => {
             (StatusCode::SERVICE_UNAVAILABLE, "hypervisor_unavailable")
         }

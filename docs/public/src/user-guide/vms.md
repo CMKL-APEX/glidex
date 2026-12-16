@@ -709,10 +709,11 @@ the VM changed.
 
 On a cluster, a VM that boots through a firmware image, or boots a
 kernel image, needs that image's copy on its node. Until the node has
-fetched it, the VM waits with the condition `DisksReady` `False`
-(*firmware &lt;name&gt; has not been copied to this node yet*, or
-*kernel &lt;name&gt; has not been copied to this node yet*), and carries
-on by itself once the copy is there.
+fetched it, the VM waits with the condition `DisksReady` `False`,
+reason `ImageNotCached` (*firmware &lt;name&gt; has not been copied to this node yet*, or
+*kernel &lt;name&gt; has not been copied to this node yet*). The node
+starts fetching it as soon as the VM is placed there, and the VM
+carries on by itself once the copy is there.
 
 A VM also doesn't start while one of its disks is being moved to
 another datastore (`DisksReady` `False`, reason `DiskMoving`: *disk …

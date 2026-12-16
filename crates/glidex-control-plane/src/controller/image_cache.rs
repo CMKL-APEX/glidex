@@ -650,13 +650,25 @@ impl VmManager {
                         derived: false,
                     }),
                 )?;
-                // Disks and VMs waiting for the file.
+                // Disks and VMs waiting for the file: a VM here booting
+                // it waits on `ImageNotCached` (spec/36-image-service.md §8).
                 for d in self.images.list_disks() {
                     if matches!(&d.origin, crate::images::DiskOrigin::Image { image_id, .. } if *image_id == img.id)
                     {
                         self.queue
                             .add(crate::controller::queue::Key::Disk(d.id.clone()));
                     }
+                }
+                let waiting: Vec<String> = self
+                    .vms
+                    .read()
+                    .await
+                    .values()
+                    .filter(|v| self.is_local(v) && boots(v, &img.id))
+                    .map(|v| v.id.clone())
+                    .collect();
+                for id in waiting {
+                    self.queue.add(crate::controller::queue::Key::Vm(id));
                 }
                 Ok(None)
             }

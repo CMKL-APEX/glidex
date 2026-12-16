@@ -478,7 +478,7 @@ text):
 | Condition | Reasons |
 |---|---|
 | `Ready` | `Converged`, `Progressing`, `Crashed`, `LaunchFailed`, `ProvisioningFailed`, `HypervisorError`, `NetdUnavailable`, `Deleting` |
-| `DisksReady` | `Ready`, `DiskNotReady`, `DiskBusy`, `DiskMissing` |
+| `DisksReady` | `Ready`, `DiskNotReady`, `DiskBusy`, `DiskMissing`, `ImageNotCached` (a firmware or kernel image not yet on the node, spec/36-image-service.md §8) |
 | `NetworkReady` | `Ready`, `NetworkNotReady`, `NetdUnavailable`, `PortLost` |
 | `HypervisorReachable` | `Reachable`, `Unreachable`, `CannotVerify`, `LegacyOrphan` |
 | `ConsoleReady` | `Ready`, `NotRunning` |

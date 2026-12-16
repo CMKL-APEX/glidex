@@ -344,7 +344,7 @@ disks) accepts `?wait=<secs>` (capped at 300; gxctl and the UI send
 
 Failure mapping (`api/errors.rs::failed_reconcile_response`):
 `NetdUnavailable` → `503 netd_unavailable`; `DiskBusy` → `409 conflict`;
-`DiskMissing`, `DiskNotReady` → `500 image_error`; a missing hypervisor
+`DiskMissing`, `DiskNotReady`, `ImageNotCached` → `500 image_error`; a missing hypervisor
 binary → `503 hypervisor_unavailable`; anything else (`LaunchFailed`,
 `ProvisioningFailed`, `HypervisorError`, …) → `500 hypervisor_error`.
 The spec stays as written and the controller keeps retrying with
