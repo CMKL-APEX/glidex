@@ -92,9 +92,19 @@ impl VmManager {
             })
     }
 
-    /// This node's path to `ds`'s copy of image `id`.
+    /// This node's path to `ds`'s copy of disk image `id`.
     pub(crate) fn store_image_path(&self, ds: &Datastore, id: &str) -> PathBuf {
         ds.image_copy_path(&self.local_node_id(), id)
+    }
+
+    /// This node's paths to the files of `ds`'s copy of `img`, by part:
+    /// a disk image's one, a firmware's or a kernel's two (I16).
+    pub(crate) fn store_files(&self, ds: &Datastore, img: &Image) -> Vec<(&'static str, PathBuf)> {
+        let me = self.local_node_id();
+        crate::images::image_parts(img.kind)
+            .iter()
+            .map(|p| (*p, ds.image_copy_file(&me, &img.id, img.kind, p)))
+            .collect()
     }
 
     /// The images' home: a datastore holding image files (`shared-dir`),
@@ -137,11 +147,22 @@ impl VmManager {
     /// the home's first: what it fills its own copies from before asking
     /// another node (spec/36-image-service.md §7).
     pub(crate) fn shared_file_here(&self, id: &str) -> Option<PathBuf> {
-        self.ready_store_copies(id)
+        let img = self.images.get_image(id).ok()?;
+        self.shared_part_here(&img, "main")
+    }
+
+    /// `part` of a ready copy of `img` in a shared datastore this node
+    /// reaches, the home's first: the copy whose main file is there, its
+    /// `part` if it has one (a firmware's template and a kernel's
+    /// initramfs are optional).
+    pub(crate) fn shared_part_here(&self, img: &Image, part: &str) -> Option<PathBuf> {
+        let me = self.local_node_id();
+        self.ready_store_copies(&img.id)
             .into_iter()
             .filter(|ds| self.reaches(ds))
-            .map(|ds| self.store_image_path(&ds, id))
-            .find(|p| p.exists())
+            .find(|ds| ds.image_copy_file(&me, &img.id, img.kind, "main").exists())
+            .map(|ds| ds.image_copy_file(&me, &img.id, img.kind, part))
+            .filter(|p| p.exists())
     }
 
     /// The nodes other than this one that reach a ready copy of image `id`
@@ -250,7 +271,7 @@ impl VmManager {
             && home.holds_image_files()
             && !ready.contains(&home.id)
             && !out.iter().any(|o| o.id == home.id)
-            && (self.images.image_path(&img.id).exists()
+            && (self.images.image_file(img).exists()
                 || (!self.held_by_a_node(&img.id) && self.shared_file_here(&img.id).is_some()))
             && self.reaches(&home)
         {
@@ -321,7 +342,9 @@ impl VmManager {
                 continue;
             }
             tracing::info!(image = %img.name, datastore = %ds.name, "letting go of a former home's copy");
-            let _ = std::fs::remove_file(self.store_image_path(&ds, &img.id));
+            for (_, f) in self.store_files(&ds, img) {
+                let _ = std::fs::remove_file(f);
+            }
             self.put_store_row(&img.id, &ds_id, None)?;
         }
         Ok(())
@@ -330,13 +353,16 @@ impl VmManager {
     /// Put `img` in the shared datastores that need it here (S9). Every node
     /// runs this for a ready image.
     pub(crate) async fn reconcile_store_copies(&self, img: &Image) -> Next {
-        if img.kind != ImageKind::Disk || !matches!(img.status, ImageStatus::Ready) {
+        if !matches!(img.status, ImageStatus::Ready) {
             return Ok(None);
         }
         self.tend_home_copies(img)?;
         let mut again = None;
+        // A block home holds disk images only: firmware and kernels get no
+        // home copy there (I16).
         if let Some(home) = self.images_home()
             && home.driver.is_hyperstor()
+            && img.kind == ImageKind::Disk
             && let Err(e) = self.make_home_volume(img, &home).await
         {
             tracing::warn!(image = %img.name, datastore = %home.name, "making the image's home volume: {}", e);
@@ -387,66 +413,102 @@ impl VmManager {
         } else {
             None
         };
-        let dest = self.store_image_path(ds, &img.id);
-        let dir = dest.parent().expect("a file in images/").to_path_buf();
+        // Every file of the image, each checked against its digest (I16);
+        // the main file put in place last, so that a copy whose main file is
+        // there is whole.
+        let files = self.store_files(ds, img);
+        let dir = files[0]
+            .1
+            .parent()
+            .expect("a file in images/")
+            .to_path_buf();
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&dir)
             .map_err(|e| format!("{}: {e}", dir.display()))?;
-        let have = dest.exists() && digest_ok(&dest, &img.sha256).await;
+        let mut have = true;
+        for (part, dest) in &files {
+            have &= match part_digest(img, part) {
+                Some(want) => dest.exists() && digest_ok(dest, &want).await,
+                // An optional part the image lacks, or one recorded without
+                // a digest: whatever is there.
+                None => *part != "main" || dest.exists(),
+            };
+        }
         if !have {
-            let tmp = dir.join(format!(".{}.part", crate::images::safe_stem(&img.id)));
-            let _ = std::fs::remove_file(&tmp);
+            let row = |phase, error: String| CacheRow {
+                phase,
+                bytes: 0,
+                verified_at: 0,
+                error,
+                extracted: None,
+                home,
+                raw_sha256: None,
+                volume: None,
+                derived: false,
+            };
             self.put_store_row(
                 &img.id,
                 &ds.id,
-                Some(&CacheRow {
-                    phase: CachePhase::Downloading,
-                    bytes: 0,
-                    verified_at: 0,
-                    error: String::new(),
-                    extracted: None,
-                    home,
-                    raw_sha256: None,
-                    volume: None,
-                    derived: false,
-                }),
+                Some(&row(CachePhase::Downloading, String::new())),
             )
             .map_err(|e| e.to_string())?;
-            let fetched = self.fetch_into(img, &tmp).await;
-            let checked = match fetched {
-                Ok(()) if digest_ok(&tmp, &img.sha256).await => Ok(()),
-                Ok(()) => Err("the copy does not match the image's digest".to_string()),
-                Err(e) => Err(e),
-            };
-            let placed = checked.and_then(|()| {
-                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o444))
-                    .and_then(|()| std::fs::rename(&tmp, &dest))
-                    .map_err(|e| format!("{}: {e}", dest.display()))
-            });
-            if let Err(e) = placed {
+            let mut fetched: Vec<(PathBuf, PathBuf)> = Vec::new();
+            let mut result = Ok(());
+            for (part, dest) in &files {
+                let name = dest.file_name().expect("a file name").to_string_lossy();
+                let tmp = dir.join(format!(".{name}.part"));
                 let _ = std::fs::remove_file(&tmp);
-                let _ = self.put_store_row(
-                    &img.id,
-                    &ds.id,
-                    Some(&CacheRow {
-                        phase: CachePhase::Failed,
-                        bytes: 0,
-                        verified_at: 0,
-                        error: e.clone(),
-                        extracted: None,
-                        home,
-                        raw_sha256: None,
-                        volume: None,
-                        derived: false,
-                    }),
-                );
+                let got = match self.fetch_into(img, part, &tmp).await {
+                    // A part the image records must come with it.
+                    Ok(false) if part_digest(img, part).is_some() => {
+                        Err(format!("no copy to fetch has the image's {part}"))
+                    }
+                    Ok(false) => continue,
+                    Ok(true) => match part_digest(img, part) {
+                        Some(want) if !digest_ok(&tmp, &want).await => Err(format!(
+                            "the copy's {part} does not match the image's digest"
+                        )),
+                        _ => Ok(()),
+                    },
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = got {
+                    let _ = std::fs::remove_file(&tmp);
+                    result = Err(e);
+                    break;
+                }
+                fetched.push((tmp, dest.clone()));
+            }
+            // The main file is first in `files`: placed last.
+            if result.is_ok() {
+                for (tmp, dest) in fetched.iter().rev() {
+                    let placed =
+                        std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o444))
+                            .and_then(|()| std::fs::rename(tmp, dest))
+                            .map_err(|e| format!("{}: {e}", dest.display()));
+                    if let Err(e) = placed {
+                        result = Err(e);
+                        break;
+                    }
+                }
+            }
+            for (tmp, _) in &fetched {
+                let _ = std::fs::remove_file(tmp);
+            }
+            if let Err(e) = result {
+                let _ =
+                    self.put_store_row(&img.id, &ds.id, Some(&row(CachePhase::Failed, e.clone())));
                 return Err(e);
             }
             tracing::info!(image = %img.name, datastore = %ds.name, "image copied into the datastore");
         }
-        let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        let bytes = files
+            .iter()
+            .filter_map(|(_, f)| std::fs::metadata(f).ok())
+            .map(|m| m.len())
+            .sum();
         self.put_store_row(
             &img.id,
             &ds.id,
@@ -527,9 +589,9 @@ impl VmManager {
                 .to_path_buf();
             let tmp = dir.join(format!(".{}.home.part", crate::images::safe_stem(&img.id)));
             let _ = std::fs::remove_file(&tmp);
-            let got = match self.fetch_into(img, &tmp).await {
-                Ok(()) if digest_ok(&tmp, &img.sha256).await => Ok(()),
-                Ok(()) => Err("the copy does not match the image's digest".to_string()),
+            let got = match self.fetch_into(img, "main", &tmp).await {
+                Ok(true) if digest_ok(&tmp, &img.sha256).await => Ok(()),
+                Ok(_) => Err("the copy does not match the image's digest".to_string()),
                 Err(e) => Err(e),
             };
             if let Err(e) = got {
@@ -572,20 +634,41 @@ impl VmManager {
         }
     }
 
-    /// `img`'s bytes into `tmp`: from this node's copy, else from a shared
-    /// datastore's (the home's first), else from a node with a ready one.
-    async fn fetch_into(&self, img: &Image, tmp: &Path) -> Result<(), String> {
-        let local = self.images.image_path(&img.id);
-        let from = if local.exists() && !self.own_copy_derived(&img.id) {
-            Some(local)
+    /// `part` of `img` into `tmp`: from this node's copy, else from a
+    /// shared datastore's (the home's first), else from a node with a ready
+    /// one. `false`: an optional part the source hasn't (a firmware without
+    /// a template, a kernel without an initramfs).
+    async fn fetch_into(&self, img: &Image, part: &str, tmp: &Path) -> Result<bool, String> {
+        let local = self
+            .images
+            .image_files(img)
+            .into_iter()
+            .find(|(p, _)| *p == part)
+            .map(|(_, f)| f)
+            .ok_or_else(|| format!("{} has no {part}", img.name))?;
+        let mine = self.images.image_file(img).exists() && !self.own_copy_derived(&img.id);
+        let from = if mine {
+            local.exists().then_some(local)
         } else {
-            self.shared_file_here(&img.id)
+            self.shared_part_here(img, part)
+        };
+        let from = match from {
+            Some(f) => Some(f),
+            // A copy here or in a reached datastore, without this part.
+            None if mine || self.shared_file_here(&img.id).is_some() => {
+                return if part == "main" {
+                    Err(format!("{}: no main file", img.name))
+                } else {
+                    Ok(false)
+                };
+            }
+            None => None,
         };
         if let Some(from) = from {
             let to = tmp.to_path_buf();
             return tokio::task::spawn_blocking(move || {
                 std::fs::copy(&from, &to)
-                    .map(|_| ())
+                    .map(|_| true)
                     .map_err(|e| format!("{}: {e}", from.display()))
             })
             .await
@@ -595,9 +678,10 @@ impl VmManager {
             .holder_of(img)
             .ok_or("no node has a ready copy to copy from")?;
         let cluster = self.cluster().ok_or("no node has a copy")?;
-        let path = format!("/cluster/v1/images/{}/file?part=main", img.id);
+        let path = format!("/cluster/v1/images/{}/file?part={part}", img.id);
         match cluster.client.get_to_file(&holder, &path, tmp).await {
-            Ok(200) => Ok(()),
+            Ok(200) => Ok(true),
+            Ok(404) if part != "main" => Ok(false),
             Ok(code) => Err(format!("{holder} answered {code}")),
             Err(e) => Err(e.to_string()),
         }
@@ -622,7 +706,9 @@ impl VmManager {
                 // `drop_image_volumes` removes.
                 Some(ds) if reaches => {
                     if ds.holds_image_files() {
-                        let _ = std::fs::remove_file(self.store_image_path(&ds, &img.id));
+                        for (_, f) in self.store_files(&ds, img) {
+                            let _ = std::fs::remove_file(f);
+                        }
                     }
                     self.put_store_row(&img.id, &ds_id, None)?;
                 }
@@ -686,6 +772,18 @@ impl VmManager {
                 tracing::warn!(image = %id, datastore = %ds.name, "removing the image volume: {}", e);
             }
         }
+    }
+}
+
+/// The digest `img` records for `part`: its `sha256` for the main file, a
+/// firmware's `vars_sha256`, a kernel's initramfs's. `None` for an optional
+/// part the image lacks or recorded without one.
+fn part_digest(img: &Image, part: &str) -> Option<String> {
+    match part {
+        "main" => Some(img.sha256.clone()),
+        "vars" => img.vars_sha256.clone(),
+        "initrd" => img.initrd.as_ref().map(|i| i.sha256.clone()),
+        _ => None,
     }
 }
 

@@ -7710,7 +7710,14 @@ impl crate::cluster::runtime::NodeHandlers for HandlersOf {
             ("initrd", crate::images::ImageKind::Kernel) => m.images.kernel_initrd_path(&img.id),
             _ => return None,
         };
-        p.exists().then_some(p)
+        // Likewise a firmware's template and a kernel's initramfs (I16).
+        if p.exists() {
+            return Some(p);
+        }
+        if m.images.image_file(&img).exists() {
+            return None;
+        }
+        m.shared_part_here(&img, part)
     }
 
     fn ovn_status<'a>(

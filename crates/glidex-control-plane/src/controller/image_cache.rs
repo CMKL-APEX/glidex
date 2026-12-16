@@ -559,17 +559,26 @@ impl VmManager {
         // the next pass counts as this node's.
         let mut fetched = Vec::new();
         for (part, dest) in self.image_files(img) {
-            let tmp = dest.with_extension("cache.part");
+            // A name of its own per part: `with_extension` would give a
+            // kernel and its initramfs (`<id>.kernel`, `<id>.initrd`) the
+            // same one, the second fetch overwriting the first.
+            let tmp = {
+                let name = dest.file_name().expect("a file name").to_string_lossy();
+                dest.with_file_name(format!("{name}.cache.part"))
+            };
             let got = match (&home, &holder) {
-                // Only disk images have shared copies: no other part.
-                (Some(src), _) if part == "main" => {
-                    let (src, to) = (src.clone(), tmp.clone());
-                    tokio::task::spawn_blocking(move || std::fs::copy(&src, &to))
-                        .await
-                        .map_err(|e| e.to_string())
-                        .and_then(|r| r.map(|_| 200).map_err(|e| e.to_string()))
-                }
-                (Some(_), _) => Ok(404),
+                // The shared copy's file of this part; one it hasn't (an
+                // optional part) is as a node's 404 (I16).
+                (Some(_), _) => match self.shared_part_here(img, part) {
+                    Some(src) => {
+                        let to = tmp.clone();
+                        tokio::task::spawn_blocking(move || std::fs::copy(&src, &to))
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r.map(|_| 200).map_err(|e| e.to_string()))
+                    }
+                    None => Ok(404),
+                },
                 (None, Some(h)) => {
                     let path = format!("/cluster/v1/images/{}/file?part={part}", img.id);
                     cluster
