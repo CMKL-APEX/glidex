@@ -3556,6 +3556,197 @@ async fn idle_copies_go_but_never_the_last() {
     assert_eq!(held, 1, "the files of exactly one node stay");
 }
 
+/// IM3's acceptance (spec/36-image-service.md §11, IM3 task 4): with a
+/// `shared-dir` images' home, a kernel and its initramfs uploaded on the
+/// server are kept in the home (the staging copy let go); a VM booting it
+/// on a node that never had it waits with `ImageNotCached` and starts once
+/// that node's copy, filled from the home, is ready. Once the VM is
+/// deleted, the node's copy goes idle and is let go; the image stays ready.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_kernel_from_the_home_boots_and_its_idle_copy_goes() {
+    use sha2::{Digest, Sha256};
+    let _one = serial().await;
+    let root = datastore_root();
+    let (server, agent) = server_and_agent_with(|c| c.reconcile.image_idle_secs = Some(2)).await;
+    let agent_id = agent.manager.local_node_id();
+    let hex = |d: &[u8]| glidex_control_plane::cluster::pki::hex(&Sha256::digest(d));
+
+    // The home: a shared-dir datastore both nodes reach.
+    let dir = root.join(format!("home-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir(&dir).unwrap();
+    let body = json!({ "name": "home", "path": dir, "driver": "DATASTORE_DRIVER_SHARED_DIR" });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (s, v) = call(&server, "POST", "/datastores", Some(body.clone()), &[]).await;
+        if s == StatusCode::CONFLICT && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        }
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        break;
+    }
+    wait_for("both nodes reaching it", || async {
+        let (_, v) = call(&server, "GET", "/datastores/home", None, &[]).await;
+        v["datastore"]["node_status"]
+            .as_array()
+            .is_some_and(|r| r.len() == 2 && r.iter().all(|r| r["reachable"] == true))
+    })
+    .await;
+    let (s, v) = call(
+        &server,
+        "PUT",
+        "/cluster/settings/images",
+        Some(json!({ "home": "home" })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // A stand-in kernel of this host's architecture (never booted), with
+    // an initramfs, uploaded into a project and staged on the server.
+    let mut kernel = vec![0u8; 32 * 1024];
+    let arch = if cfg!(target_arch = "aarch64") {
+        kernel[0x38..0x3c].copy_from_slice(b"ARM\x64");
+        "ARCH_AARCH64"
+    } else {
+        kernel[0x202..0x206].copy_from_slice(b"HdrS");
+        kernel[0x206..0x208].copy_from_slice(&0x020fu16.to_le_bytes());
+        kernel[0x236..0x238].copy_from_slice(&0x7fu16.to_le_bytes());
+        "ARCH_X86_64"
+    };
+    let initrd: Vec<u8> = (0..5000u32).map(|i| (i % 7) as u8).collect();
+    let both: Vec<u8> = kernel.iter().chain(&initrd).copied().collect();
+    let (s, v) = create_project(&server, "pk").await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let pk = v["project"]["id"].as_str().unwrap().to_string();
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/projects/{pk}/images/uploads"),
+        Some(json!({
+            "name": "vmlinuz", "kind": "IMAGE_KIND_KERNEL", "arch": arch,
+            "size_bytes": kernel.len(), "sha256": hex(&kernel),
+            "initrd_size_bytes": initrd.len(), "initrd_sha256": hex(&initrd),
+            "cmdline": "console=ttyS0",
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["image"]["id"].as_str().unwrap().to_string();
+    let uri = format!("/images/uploads/{id}");
+    let range = [(
+        "content-range",
+        format!("bytes 0-{}/{}", both.len() - 1, both.len()),
+    )];
+    let (s, v) = call_bytes(&server, "PUT", &uri, both.clone(), &range).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = call(&server, "POST", &format!("{uri}/finish"), None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["image"]["status"]["state"], "IMAGE_STATE_READY", "{v}");
+    let staged = server.manager.images().kernel_path(&id);
+
+    // Kept in the home, the staging copy let go.
+    let image = || async {
+        call(&server, "GET", &format!("/images/{id}"), None, &[])
+            .await
+            .1
+    };
+    wait_for("the home copy, and the staging copy let go", || async {
+        let c = image_copies(&image().await);
+        c.iter()
+            .any(|c| c["datastore_name"] == "home" && c["state"] == "ready" && c["home"] == true)
+            && !c.iter().any(|c| c["node"].is_string())
+            && !staged.exists()
+    })
+    .await;
+    let home_initrd = dir.join("images").join(format!("{id}.initrd"));
+    assert_eq!(std::fs::read(&home_initrd).unwrap(), initrd);
+    assert!(!agent.manager.images().kernel_path(&id).exists());
+
+    // Until the agent can fill its copy, the VM waits: the home's
+    // initramfs holds other bytes for now, so the agent's fill fails its
+    // check.
+    // (Home copies are read-only: the test lifts that for its writes.)
+    let mode = std::fs::metadata(&home_initrd).unwrap().permissions();
+    let rewrite = |d: &[u8]| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&home_initrd, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&home_initrd, d).unwrap();
+        std::fs::set_permissions(&home_initrd, mode.clone()).unwrap();
+    };
+    rewrite(&vec![1u8; initrd.len()]);
+    let (s, vm) = call(
+        &server,
+        "POST",
+        "/vms",
+        Some(
+            json!({ "name": "boots-home", "project": pk, "vcpu_count": 1, "mem_size_mib": 64,
+                     "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR", "kernel": "vmlinuz",
+                     "rootfs_path": "/path/to/disk.raw", "node": "agent1" }),
+        ),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{vm}");
+    let vm_id = vm_of(&vm)["id"].as_str().unwrap().to_string();
+    let (s, v) = call(&server, "POST", &format!("/vms/{vm_id}/start"), None, &[]).await;
+    assert!(s.is_success(), "{s} {v}");
+    wait_for("the VM waiting with ImageNotCached", || async {
+        let (_, v) = call(&server, "GET", &format!("/vms/{vm_id}"), None, &[]).await;
+        vm_of(&v)["conditions"].as_array().is_some_and(|cs| {
+            cs.iter()
+                .any(|c| c["kind"] == "DisksReady" && c["reason"] == "ImageNotCached")
+        })
+    })
+    .await;
+
+    // The home's bytes right again: the agent fills its copy from the home
+    // and the VM starts with it.
+    rewrite(&initrd);
+    let on_agent = agent.manager.images();
+    let launch = wait_for_launch_file(&agent, &vm_id).await;
+    let argv: Vec<String> = serde_json::from_value(launch["argv"].clone()).unwrap();
+    assert!(
+        argv.join(" ")
+            .contains(on_agent.kernel_path(&id).to_str().unwrap()),
+        "launched without the agent's copy: {argv:?}"
+    );
+    assert_eq!(std::fs::read(on_agent.kernel_path(&id)).unwrap(), kernel);
+    assert_eq!(
+        std::fs::read(on_agent.kernel_initrd_path(&id)).unwrap(),
+        initrd
+    );
+    let copies = image_copies(&image().await);
+    let nodes: Vec<&Value> = copies.iter().filter(|c| c["node"].is_string()).collect();
+    assert_eq!(nodes.len(), 1, "only the agent's copy: {copies:?}");
+    assert_eq!(nodes[0]["node"], agent_id.as_str());
+    assert_eq!(nodes[0]["state"], "ready");
+    assert!(!staged.exists(), "the server never got a copy back");
+
+    // The VM deleted: the agent's copy goes idle after the test's 2 s and
+    // is let go, the home keeping the bytes.
+    let (s, v) = call(&server, "DELETE", &format!("/vms/{vm_id}"), None, &[]).await;
+    assert!(s.is_success(), "{s} {v}");
+    wait_for("the agent's idle copy let go", || async {
+        !image_copies(&image().await)
+            .iter()
+            .any(|c| c["node"].is_string())
+            && !on_agent.kernel_path(&id).exists()
+            && !on_agent.kernel_initrd_path(&id).exists()
+    })
+    .await;
+    let v = image().await;
+    assert_eq!(v["image"]["status"]["state"], "IMAGE_STATE_READY", "{v}");
+    assert!(
+        image_copies(&v)
+            .iter()
+            .any(|c| c["datastore_name"] == "home" && c["state"] == "ready"),
+        "{v}"
+    );
+    assert_eq!(std::fs::read(&home_initrd).unwrap(), initrd);
+}
+
 /// IM2's acceptance (spec/36-image-service.md §11, IM2 task 5): with a
 /// `shared-dir` images' home, an image uploaded on the server is stored
 /// once, in the home (the server's staging copy is let go once the home
