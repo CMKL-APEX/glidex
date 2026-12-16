@@ -57,8 +57,10 @@ pub(crate) const IMPLEMENTATION: &[(&str, Enc)] = &[
     ("AIDR_EL1", (3, 1, 0, 0, 7)),
 ];
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const CTR_EL0: Enc = (3, 3, 0, 0, 1);
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 /// Whether KVM keeps `enc` per VM (`is_vm_ftr_id_reg` in Linux v7.0):
 /// the feature ID range, CTR_EL0 and the implementation registers. Not
 /// MPIDR_EL1, which is each vCPU's own.
@@ -139,6 +141,7 @@ pub struct ArmIdReg {
 }
 
 impl ArmIdReg {
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub(crate) fn new(enc: Enc, value: u64, writable: u64) -> ArmIdReg {
         ArmIdReg {
             id: generic_name(enc),
@@ -382,6 +385,7 @@ mod hex64 {
     }
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 /// The quadword lengths set in KVM's SVE vector-length bitmap
 /// (`KVM_REG_ARM64_SVE_VLS`: bit `vq - 1`).
 pub(crate) fn vqs_of(bitmap: &[u64; 8]) -> Vec<u32> {
@@ -390,6 +394,7 @@ pub(crate) fn vqs_of(bitmap: &[u64; 8]) -> Vec<u32> {
         .collect()
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 /// A KVM register id's system-register encoding
 /// (`KVM_REG_ARM64 | KVM_REG_SIZE_U64 | KVM_REG_ARM64_SYSREG`).
 pub(crate) fn sysreg_of(id: u64) -> Option<Enc> {
@@ -406,6 +411,7 @@ pub(crate) fn sysreg_of(id: u64) -> Option<Enc> {
     })
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 /// The index of `enc` in `KVM_ARM_GET_REG_WRITABLE_MASKS`'s array
 /// (`KVM_ARM_FEATURE_ID_RANGE_IDX`).
 pub(crate) fn mask_index(enc: Enc) -> usize {
