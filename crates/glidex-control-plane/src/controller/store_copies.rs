@@ -92,11 +92,6 @@ impl VmManager {
             })
     }
 
-    /// This node's path to `ds`'s copy of disk image `id`.
-    pub(crate) fn store_image_path(&self, ds: &Datastore, id: &str) -> PathBuf {
-        ds.image_copy_path(&self.local_node_id(), id)
-    }
-
     /// This node's paths to the files of `ds`'s copy of `img`, by part:
     /// a disk image's one, a firmware's or a kernel's two (I16).
     pub(crate) fn store_files(&self, ds: &Datastore, img: &Image) -> Vec<(&'static str, PathBuf)> {
