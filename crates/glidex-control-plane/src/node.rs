@@ -473,18 +473,14 @@ pub fn cpu_fits(
     boot_arm: Option<&glidex_hv_client::arm_id::ArmCpu>,
     node: &Node,
 ) -> Result<(), String> {
-    let unreported = || {
-        format!(
-            "{} hasn't reported what its KVM offers (glidex-kvm-cpuid.service)",
-            node.spec.name
-        )
-    };
+    // The caller names the node before each reason.
+    let unreported =
+        || "it hasn't reported what its KVM offers (glidex-kvm-cpuid.service)".to_string();
     if let Some(vm) = boot_arm {
         let Some(arm) = node.status.cpu.as_ref().and_then(|c| c.arm.as_ref()) else {
             return Err(unreported());
         };
-        return glidex_hv_client::arm_id::fits(vm, arm)
-            .map_err(|m| format!("{}: {m}", node.spec.name));
+        return glidex_hv_client::arm_id::fits(vm, arm).map_err(|m| m.to_string());
     }
     let Some(vm) = boot_cpuid else {
         return Err("the VM has no CPUID record from its boot; restart it once".into());
@@ -492,8 +488,7 @@ pub fn cpu_fits(
     let Some(cpu) = &node.status.cpu else {
         return Err(unreported());
     };
-    glidex_hv_client::cpuid::fits(vm, &cpu.kvm_cpuid)
-        .map_err(|m| format!("{}: {m}", node.spec.name))
+    glidex_hv_client::cpuid::fits(vm, &cpu.kvm_cpuid).map_err(|m| m.to_string())
 }
 
 /// A node as stored: `{meta, spec, status}` like every resource.
@@ -1112,7 +1107,7 @@ mod cpu_tests {
         let on_older = node_with(Some(older.clone()));
         // Booted where the older kernel's KVM offers bit 26: not here.
         let e = cpu_fits(Some(&older.kvm_cpuid), None, &on_newer).unwrap_err();
-        assert!(e.starts_with("node-b: CPUID leaf 0x7 subleaf 0 edx"), "{e}");
+        assert!(e.starts_with("CPUID leaf 0x7 subleaf 0 edx"), "{e}");
         assert_eq!(cpu_fits(Some(&newer.kvm_cpuid), None, &on_older), Ok(()));
         assert!(
             cpu_fits(None, None, &on_older)
@@ -1149,10 +1144,7 @@ mod cpu_tests {
         let vm = arm("0x00000000410fd871");
         assert_eq!(cpu_fits(None, Some(&vm), &on(vm.clone())), Ok(()));
         let e = cpu_fits(None, Some(&vm), &on(arm("0x00000000410fd850"))).unwrap_err();
-        assert!(
-            e.starts_with("node-b: MIDR_EL1: the VM has 0x410fd871"),
-            "{e}"
-        );
+        assert!(e.starts_with("MIDR_EL1: the VM has 0x410fd871"), "{e}");
         // A node that recorded no ID registers can't take it.
         let x86 = node_with(Some(NodeCpu {
             host: Default::default(),
