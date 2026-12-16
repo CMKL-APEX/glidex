@@ -473,6 +473,7 @@ fn extraction_record(name: String, arch: Arch, nodes: Vec<String>) -> Image {
         pinned: nodes,
         release: Vec::new(),
         linked_disks: Vec::new(),
+        linked_disk_datastores: Default::default(),
         keep_server_copy: true,
         initrd: None,
         cmdline: None,

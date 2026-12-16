@@ -54,6 +54,7 @@ impl ImageManager {
             pinned: Vec::new(),
             release: Vec::new(),
             linked_disks: Vec::new(),
+            linked_disk_datastores: Default::default(),
             keep_server_copy: true,
             for_image: None,
             owner: None,

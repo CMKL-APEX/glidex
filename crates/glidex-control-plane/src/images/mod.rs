@@ -323,6 +323,11 @@ pub struct Image {
     /// go (spec/36-image-service.md I15).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_disks: Vec<String>,
+    /// The datastore of each of [`Self::linked_disks`], recorded with it:
+    /// a former home's volume purges only its own datastore's clones. A
+    /// disk recorded before this field has none, and isn't purged then.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub linked_disk_datastores: std::collections::BTreeMap<String, String>,
     /// `false`: a copy nothing needs nor pins goes once a pinned node has
     /// one (the downloading server's, §9.2.2).
     #[serde(default = "keep_copies", skip_serializing_if = "is_true")]
@@ -2588,6 +2593,7 @@ mod tests {
             pinned: Vec::new(),
             release: Vec::new(),
             linked_disks: Vec::new(),
+            linked_disk_datastores: Default::default(),
             keep_server_copy: true,
             initrd: None,
             cmdline: None,

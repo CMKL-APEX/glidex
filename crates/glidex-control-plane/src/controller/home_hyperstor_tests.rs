@@ -347,18 +347,49 @@ async fn a_former_homes_volume_purges_its_deleted_clones_and_goes() {
     assert!(m.note_linked_disks(&mut img));
     assert!(!m.note_linked_disks(&mut img), "recorded once");
     assert_eq!(img.linked_disks, vec![d.id.clone()]);
+    // Another linked disk from the image, on another hyperstor datastore:
+    // its clone is of that datastore's volume, which stays.
+    let mut other_driver = fake.driver(2, CLUSTER);
+    if let record::DriverSpec::Hyperstor { map, .. } = &mut other_driver {
+        *map = MAP.into();
+    }
+    record::put(
+        &m.database(),
+        &Datastore {
+            id: "hs-other".into(),
+            name: "hs-other".into(),
+            driver: other_driver,
+            nodes: Vec::new(),
+            default_for_disks: false,
+            overcommit: true,
+            created_at: 1,
+        },
+        &record::root(),
+    )
+    .unwrap();
+    let mut other = d.clone();
+    other.id = "disk-other".into();
+    other.name = "disk-other".into();
+    other.datastore = "hs-other".into();
+    m.images.put_disk(&other).unwrap();
+    assert!(m.note_linked_disks(&mut img));
+    assert_eq!(img.linked_disk_datastores[&d.id], HOME);
+    assert_eq!(img.linked_disk_datastores[&other.id], "hs-other");
     // Stored, as the leader's image controller does.
     m.images.insert_image_with(&img, None).unwrap();
 
     // The disk deleted: its clone waits in the trash, and nothing purges
     // it while the home stays.
     m.images.uncache_disk(&d.id);
+    m.images.uncache_disk(&other.id);
     let clone = volume_id(&d);
-    fake.state
-        .lock()
-        .unwrap()
-        .trashed_clones
-        .insert(volume.clone(), vec![clone.clone()]);
+    let other_clone = volume_id(&other);
+    {
+        let mut s = fake.state.lock().unwrap();
+        s.trashed_clones.insert(volume.clone(), vec![clone.clone()]);
+        s.trashed_clones
+            .insert("other-volume".into(), vec![other_clone.clone()]);
+    }
     assert_eq!(m.reconcile_store_copies(&img).await.unwrap(), None);
     assert!(fake.pool_of(&volume).is_some());
     assert!(
@@ -386,5 +417,12 @@ async fn a_former_homes_volume_purges_its_deleted_clones_and_goes() {
     assert!(fake.state.lock().unwrap().trashed_clones[&volume].is_empty());
     assert!(fake.pool_of(&volume).is_none(), "the volume");
     assert!(home_row(&m, &id).is_none(), "the former home's row");
-    assert!(m.images.get_image(&id).unwrap().linked_disks.is_empty());
+    // The other datastore's deleted disk keeps its clone, and its record.
+    assert_eq!(
+        fake.state.lock().unwrap().trashed_clones["other-volume"],
+        vec![other_clone]
+    );
+    let left = m.images.get_image(&id).unwrap();
+    assert_eq!(left.linked_disks, vec![other.id.clone()]);
+    assert_eq!(left.linked_disk_datastores.len(), 1);
 }
