@@ -11506,20 +11506,24 @@ async fn a_forgotten_server_rejoins_with_its_raft_state_while_running() {
     let old_fp = cluster(&cps[lead]).signing_fp();
     let lc = cluster(&cps[lead]);
     let old_bundle = lc.files.read(lc.files.trust()).unwrap();
-    // Servers that joined join OVN's databases afresh (glidex#641); the
-    // cluster's first server, which made them, doesn't. The mark is a file
-    // of the node's own, which no replicated write can undo.
+    // A server that joins, or rejoins after a forget, while OVN is on joins
+    // OVN's databases afresh (glidex#641). The mark is a file of the node's
+    // own, which no replicated write can undo. These joined while OVN was
+    // off: none is marked, or the oldest server, which must make OVN's
+    // databases when OVN is turned on, would join the others instead.
     let pending = |i: usize| cluster(&cps[i]).files.ovn_join_pending().exists();
-    // `form` makes the cluster on `cps[0]`. Not the oldest `created_at`:
-    // that is in seconds, and servers made in the same one tie (glidex#657).
-    let first = cluster(&cps[0]).identity.node_id.clone();
-    for (i, cp) in cps.iter().enumerate() {
-        let is_first = cluster(cp).identity.node_id == first;
-        assert_eq!(pending(i), !is_first, "server {i} (first: {is_first})");
+    for i in 0..3 {
+        assert!(!pending(i), "server {i} joined while OVN was off");
     }
-    // As if its ovn-central had joined: the node removes it.
-    cluster(&cps[learner]).files.mark_ovn_join(false).unwrap();
-    assert!(!pending(learner));
+    // OVN on, the setting written as `PUT /cluster/settings/ovn` writes it.
+    glidex_control_plane::ovn_settings::write(
+        &cluster(&cps[lead]).db,
+        &glidex_control_plane::ovn_settings::OvnSettings {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
 
     // It goes silent and is forgotten.
     cluster(&cps[learner]).stop().await;
