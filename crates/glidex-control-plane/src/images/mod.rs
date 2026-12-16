@@ -1185,6 +1185,30 @@ pub fn parse_size(s: &str) -> Option<u64> {
     num.trim().parse::<u64>().ok()?.checked_mul(mult)
 }
 
+/// The parts an image of `kind` is made of: `main` first, then a
+/// firmware's `vars` template or a kernel's `initrd`, which an image may
+/// lack.
+pub fn image_parts(kind: ImageKind) -> &'static [&'static str] {
+    match kind {
+        ImageKind::Disk => &["main"],
+        ImageKind::Firmware => &["main", "vars"],
+        ImageKind::Kernel => &["main", "initrd"],
+    }
+}
+
+/// The file name of image `id`'s `part`, on a node and in a shared
+/// datastore's `images/` alike (spec/36-image-service.md I16).
+pub fn part_file_name(id: &str, kind: ImageKind, part: &str) -> String {
+    let ext = match (kind, part) {
+        (ImageKind::Disk, _) => "qcow2",
+        (ImageKind::Firmware, "vars") => "vars.fd",
+        (ImageKind::Firmware, _) => "fd",
+        (ImageKind::Kernel, "initrd") => "initrd",
+        (ImageKind::Kernel, _) => "kernel",
+    };
+    format!("{}.{ext}", safe_stem(id))
+}
+
 /// Names of images and disks: what users type in CLIs and URLs.
 /// An id as a file name: anything but letters, digits, `-` and `_` becomes
 /// `_`, so an id can never name a path outside its directory. Generated ids
@@ -1547,13 +1571,13 @@ impl ImageManager {
     /// (spec/14-clustering.md §9.2): `main` first, then a firmware's `vars`
     /// template or a kernel's `initrd`, which an image may lack.
     pub fn image_files(&self, img: &Image) -> Vec<(&'static str, PathBuf)> {
-        let mut files = vec![("main", self.image_file(img))];
-        match img.kind {
-            ImageKind::Disk => {}
-            ImageKind::Firmware => files.push(("vars", self.firmware_vars_template(&img.id))),
-            ImageKind::Kernel => files.push(("initrd", self.kernel_initrd_path(&img.id))),
-        }
-        files
+        image_parts(img.kind)
+            .iter()
+            .map(|p| {
+                let name = part_file_name(&img.id, img.kind, p);
+                (*p, crate::paths::file_in(&self.settings.image_dir, &name))
+            })
+            .collect()
     }
 
     pub fn part_path(&self, id: &str) -> PathBuf {

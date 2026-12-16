@@ -3252,6 +3252,218 @@ async fn nodes_fill_their_copies_from_the_images_home() {
     assert!(!on_server.exists(), "the server's copy came back");
 }
 
+/// A node copies a kernel image and its initramfs from a peer, each into
+/// a file of its own: both once went through `<id>.cache.part`, the
+/// initramfs overwriting the kernel, so the copy always failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_kernel_and_its_initramfs_are_copied_from_a_peer() {
+    use glidex_control_plane::store::{Origin, TableId};
+    use sha2::{Digest, Sha256};
+    let _one = serial().await;
+    let (server, agent) = server_and_agent().await;
+    let agent_id = agent.manager.local_node_id();
+    let hex = |d: &[u8]| glidex_control_plane::cluster::pki::hex(&Sha256::digest(d));
+    let (kernel, initrd) = (vec![1u8; 30_000], vec![2u8; 20_000]);
+    let k = json!({
+        "id": "k-peer", "name": "k-peer", "kind": "kernel",
+        "source": { "kind": "url", "url": "http://example.invalid/k", "expected_sha256": hex(&kernel) },
+        "status": { "state": "ready" }, "format": "raw", "virtual_size_bytes": kernel.len(), "file_size_bytes": kernel.len(),
+        "sha256": hex(&kernel), "initrd": { "sha256": hex(&initrd), "size_bytes": initrd.len() },
+        "arch": std::env::consts::ARCH, "created_at": 1, "pinned": [agent_id],
+    });
+    let images = server.manager.images();
+    std::fs::create_dir_all(images.kernel_path("k-peer").parent().unwrap()).unwrap();
+    std::fs::write(images.kernel_path("k-peer"), &kernel).unwrap();
+    std::fs::write(images.kernel_initrd_path("k-peer"), &initrd).unwrap();
+    server
+        .manager
+        .database()
+        .write(
+            Origin::Api,
+            |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                tx.open_table(TableId::Images.definition())?
+                    .insert("k-peer", k.to_string().as_bytes())?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    wait_for("the agent's copy", || async {
+        let (_, v) = call(&server, "GET", "/images/k-peer", None, &[]).await;
+        image_copies(&v)
+            .iter()
+            .any(|c| c["node"] == agent_id.as_str() && c["state"] == "ready")
+    })
+    .await;
+    let on_agent = agent.manager.images();
+    assert_eq!(
+        std::fs::read(on_agent.kernel_path("k-peer")).unwrap(),
+        kernel
+    );
+    assert_eq!(
+        std::fs::read(on_agent.kernel_initrd_path("k-peer")).unwrap(),
+        initrd
+    );
+}
+
+/// Firmware and kernel images in a `shared-dir` images' home
+/// (spec/36-image-service.md I16, IM3 task 2): every file of each (a
+/// kernel's initramfs, a firmware's template) gets its home copy, checked;
+/// the server's copies go once the home's are ready; a node that wants one
+/// fills every file from the home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn firmware_and_kernels_are_kept_in_the_images_home() {
+    use glidex_control_plane::store::{Origin, TableId};
+    use sha2::{Digest, Sha256};
+    let _one = serial().await;
+    let root = datastore_root();
+    let (server, agent) = server_and_agent().await;
+    let agent_id = agent.manager.local_node_id();
+    let dir = root.join(format!("home-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir(&dir).unwrap();
+    let body = json!({ "name": "home", "path": dir, "driver": "DATASTORE_DRIVER_SHARED_DIR" });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (s, v) = call(&server, "POST", "/datastores", Some(body.clone()), &[]).await;
+        if s == StatusCode::CONFLICT && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        }
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        break;
+    }
+    wait_for("both nodes reaching it", || async {
+        let (_, v) = call(&server, "GET", "/datastores/home", None, &[]).await;
+        v["datastore"]["node_status"]
+            .as_array()
+            .is_some_and(|r| r.len() == 2 && r.iter().all(|r| r["reachable"] == true))
+    })
+    .await;
+
+    // A kernel with its initramfs and a firmware with its template, only
+    // the server holding them.
+    let hex = |d: &[u8]| glidex_control_plane::cluster::pki::hex(&Sha256::digest(d));
+    let arch = std::env::consts::ARCH;
+    let (kernel, initrd) = (vec![1u8; 30_000], vec![2u8; 20_000]);
+    let (code, vars) = (vec![3u8; 8192], vec![4u8; 4096]);
+    let k = json!({
+        "id": "k-home", "name": "k-home", "kind": "kernel",
+        "source": { "kind": "url", "url": "http://example.invalid/k", "expected_sha256": hex(&kernel) },
+        "status": { "state": "ready" }, "format": "raw", "virtual_size_bytes": kernel.len(), "file_size_bytes": kernel.len(),
+        "sha256": hex(&kernel), "initrd": { "sha256": hex(&initrd), "size_bytes": initrd.len() },
+        "arch": arch, "created_at": 1,
+    });
+    let fw = json!({
+        "id": "fw-home", "name": "fw-home", "kind": "firmware", "hypervisor": "qemu",
+        "source": { "kind": "firmware", "key": "test", "url": "http://example.invalid/fw", "version": "1" },
+        "status": { "state": "ready" }, "format": "raw", "virtual_size_bytes": code.len(), "file_size_bytes": code.len(),
+        "sha256": hex(&code), "vars_sha256": hex(&vars), "arch": arch, "created_at": 1,
+    });
+    let images = server.manager.images();
+    let on_server = [
+        (images.kernel_path("k-home"), kernel.clone()),
+        (images.kernel_initrd_path("k-home"), initrd.clone()),
+        (images.firmware_path("fw-home"), code.clone()),
+        (images.firmware_vars_template("fw-home"), vars.clone()),
+    ];
+    for (p, d) in &on_server {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, d).unwrap();
+    }
+    server
+        .manager
+        .database()
+        .write(
+            Origin::Api,
+            |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                let mut t = tx.open_table(TableId::Images.definition())?;
+                t.insert("k-home", k.to_string().as_bytes())?;
+                t.insert("fw-home", fw.to_string().as_bytes())?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let copies = |id: &'static str| {
+        let server = &server;
+        async move {
+            image_copies(
+                &call(server, "GET", &format!("/images/{id}"), None, &[])
+                    .await
+                    .1,
+            )
+        }
+    };
+    for id in ["k-home", "fw-home"] {
+        wait_for("the server's copy", || async {
+            copies(id)
+                .await
+                .iter()
+                .any(|c| c["node"].is_string() && c["state"] == "ready")
+        })
+        .await;
+    }
+
+    let (s, v) = call(
+        &server,
+        "PUT",
+        "/cluster/settings/images",
+        Some(json!({ "home": "home" })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for id in ["k-home", "fw-home"] {
+        wait_for("the home copy, and the server's let go", || async {
+            let c = copies(id).await;
+            c.iter().any(|c| {
+                c["datastore_name"] == "home" && c["state"] == "ready" && c["home"] == true
+            }) && !c.iter().any(|c| c["node"].is_string())
+        })
+        .await;
+    }
+    // Every file in the home, as the node names it; none left on the server.
+    let home_files = dir.join("images");
+    for (name, d) in [
+        ("k-home.kernel", &kernel),
+        ("k-home.initrd", &initrd),
+        ("fw-home.fd", &code),
+        ("fw-home.vars.fd", &vars),
+    ] {
+        assert_eq!(&std::fs::read(home_files.join(name)).unwrap(), d, "{name}");
+    }
+    for (p, _) in &on_server {
+        assert!(!p.exists(), "{} stayed on the server", p.display());
+    }
+
+    // The agent fills every file from the home.
+    for id in ["k-home", "fw-home"] {
+        let (s, v) = call(
+            &server,
+            "POST",
+            &format!("/images/{id}/copies"),
+            Some(json!({ "node": "agent1" })),
+            &[],
+        )
+        .await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+        wait_for("the agent's copy", || async {
+            copies(id)
+                .await
+                .iter()
+                .any(|c| c["node"] == agent_id.as_str() && c["state"] == "ready")
+        })
+        .await;
+    }
+    let on_agent = agent.manager.images();
+    for (p, d) in [
+        (on_agent.kernel_path("k-home"), &kernel),
+        (on_agent.kernel_initrd_path("k-home"), &initrd),
+        (on_agent.firmware_path("fw-home"), &code),
+        (on_agent.firmware_vars_template("fw-home"), &vars),
+    ] {
+        assert_eq!(&std::fs::read(&p).unwrap(), d, "{}", p.display());
+    }
+}
+
 /// IM2's acceptance (spec/36-image-service.md §11, IM2 task 5): with a
 /// `shared-dir` images' home, an image uploaded on the server is stored
 /// once, in the home (the server's staging copy is let go once the home

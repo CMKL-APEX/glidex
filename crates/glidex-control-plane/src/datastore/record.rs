@@ -240,11 +240,24 @@ impl Datastore {
         matches!(self.driver, DriverSpec::SharedDir { .. })
     }
 
-    /// `node`'s path to this datastore's copy of image `id` (S9).
+    /// `node`'s path to this datastore's copy of disk image `id` (S9).
     pub fn image_copy_path(&self, node: &str, id: &str) -> PathBuf {
+        self.image_copy_file(node, id, crate::images::ImageKind::Disk, "main")
+    }
+
+    /// `node`'s path to `part` of this datastore's copy of image `id`, of
+    /// `kind`: the file a node keeps of it, by the same name
+    /// (spec/36-image-service.md I16).
+    pub fn image_copy_file(
+        &self,
+        node: &str,
+        id: &str,
+        kind: crate::images::ImageKind,
+        part: &str,
+    ) -> PathBuf {
         crate::paths::file_in(
             &Path::new(self.path_for(node)).join("images"),
-            &format!("{}.qcow2", crate::images::safe_stem(id)),
+            &crate::images::part_file_name(id, kind, part),
         )
     }
 }

@@ -868,11 +868,14 @@ The call is `PUT /cluster/settings/images` and needs `image-admin` (or
 and for a node-local or LVM-thin datastore. The home datastore can't be
 deleted until another home, or none, is set.
 
-Once a home is set, every ready disk image gets a copy there, at
-`images/<image-id>.qcow2` like a linked disk's, made by a node that has
-the image and reaches the datastore, checked against the image's
-checksum, and at most `GLIDEX_MAX_DOWNLOADS` at a time per node (images
-that were ready before the home was set too). The **Images** page marks
+Once a home is set, every ready image gets a copy there, made by a node
+that has the image and reaches the datastore, each file checked against
+its checksum: a disk image at `images/<image-id>.qcow2` like a linked
+disk's, a firmware image as `images/<image-id>.fd` (with its
+variable-store template, `<image-id>.vars.fd`), a kernel image as
+`images/<image-id>.kernel` (with its initramfs, `<image-id>.initrd`).
+Images that were ready before the home was set get theirs too, at most
+`GLIDEX_MAX_DOWNLOADS` at a time per node. The **Images** page marks
 it *(home)*. It goes only with the image. Setting another home makes the
 copies there; the old home's copies go once no linked disk on that
 datastore uses them.
@@ -927,7 +930,9 @@ An image's copies (the Images page, or `copies` in `GET /images/{id}`)
 show which is which: the volume's entry carries its `raw_sha256`, and
 a node's copy converted from it is marked *converted* (`derived`).
 
-Firmware and kernel images get no home copy yet.
+A `hyperstor` home holds disk images only. Firmware and kernel images
+get no home copy there: nodes keep their copies of them, and get them
+from each other, as without a home.
 
 ## Who may use a datastore
 
