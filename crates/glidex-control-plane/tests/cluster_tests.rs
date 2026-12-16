@@ -2440,6 +2440,92 @@ async fn a_vm_boots_through_its_nodes_copy_of_the_firmware() {
     );
 }
 
+/// A VM whose firmware its node can't get yet waits with `ImageNotCached`
+/// (spec/36-image-service.md §8), and launches by itself once it can: the
+/// waiting VM queues the image, so the node fetches it again before its
+/// failed fetch's 30 s retry, then queues the VM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_vm_waits_for_its_firmware_with_image_not_cached() {
+    use glidex_control_plane::store::{Origin, TableId};
+    use sha2::{Digest, Sha256};
+    let _one = serial().await;
+    let (server, agent) = server_and_agent().await;
+
+    let data = vec![5u8; 4096];
+    let sha = glidex_control_plane::cluster::pki::hex(&Sha256::digest(&data));
+    let fw_id = "fw-late";
+    let img = json!({
+        "id": fw_id, "name": "fw-late", "kind": "firmware", "hypervisor": "cloudhypervisor",
+        "source": { "kind": "firmware", "key": "test", "url": "http://example.invalid/fw", "version": "1" },
+        "status": { "state": "ready" }, "format": "raw", "virtual_size_bytes": data.len(), "file_size_bytes": data.len(),
+        "sha256": sha, "arch": std::env::consts::ARCH, "created_at": 1,
+    });
+    let put = |img: &Value| {
+        server
+            .manager
+            .database()
+            .write(
+                Origin::Api,
+                |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                    tx.open_table(TableId::Images.definition())?
+                        .insert(fw_id, img.to_string().as_bytes())?;
+                    Ok(())
+                },
+            )
+            .unwrap();
+    };
+    // The server holds other bytes than the record's digest: the agent's
+    // fetch fails its check.
+    let server_path = server.manager.images().firmware_path(fw_id);
+    std::fs::create_dir_all(server_path.parent().unwrap()).unwrap();
+    std::fs::write(&server_path, vec![6u8; 4096]).unwrap();
+    put(&img);
+    wait_for("the firmware record on the server", || async {
+        server.manager.images().get_image(fw_id).is_ok()
+    })
+    .await;
+
+    let (s, vm) = call(
+        &server,
+        "POST",
+        "/vms",
+        Some(json!({ "name": "fw-late-vm", "vcpu_count": 1, "mem_size_mib": 64, "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR",
+                     "firmware": "fw-late", "rootfs_path": "/path/to/disk.raw", "node": "agent1" })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{vm}");
+    let id = vm_of(&vm)["id"].as_str().unwrap().to_string();
+    let (s, v) = call(&server, "POST", &format!("/vms/{id}/start"), None, &[]).await;
+    assert!(s.is_success(), "{s} {v}");
+
+    wait_for("the VM waiting with ImageNotCached", || async {
+        let (_, v) = call(&server, "GET", &format!("/vms/{id}"), None, &[]).await;
+        vm_of(&v)["conditions"].as_array().is_some_and(|cs| {
+            cs.iter()
+                .any(|c| c["kind"] == "DisksReady" && c["reason"] == "ImageNotCached")
+        })
+    })
+    .await;
+
+    // The right bytes on the server: the agent fetches them and launches,
+    // well inside the failed fetch's retry.
+    std::fs::write(&server_path, &data).unwrap();
+    let fixed = std::time::Instant::now();
+    let agent_path = agent.manager.images().firmware_path(fw_id);
+    let launch = wait_for_launch_file(&agent, &id).await;
+    let argv: Vec<String> = serde_json::from_value(launch["argv"].clone()).unwrap();
+    assert!(
+        argv.join(" ").contains(agent_path.to_str().unwrap()),
+        "launched without the agent's copy: {argv:?}"
+    );
+    assert!(
+        fixed.elapsed() < Duration::from_secs(25),
+        "launched {:?} after the fix",
+        fixed.elapsed()
+    );
+}
+
 /// A node copies a firmware image's variable-store template only if it
 /// matches the digest the image records: a holder can't hand other nodes a
 /// template of its own.

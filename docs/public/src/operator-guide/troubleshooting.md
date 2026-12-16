@@ -383,7 +383,7 @@ dedicated CPUs, device pools and cordoned devices.
 | An aarch64 kernel-boot VM's console is silent | It was made with `console=ttyS0`. Set its `kernel_args` to `console=ttyAMA0 …`; new aarch64 VMs get that by default. See [The console](../user-guide/kernel-boot.md#the-console). |
 | A VM's `KernelExtracted` condition is `False` (reason `ExtractFailed`, event `KernelExtractFailed`) | Following the guest's kernel failed; the VM boots the kernel it has, and the next start tries again. See [Following the guest's kernel](../user-guide/kernel-boot.md#following-the-guests-kernel). |
 | A VM doesn't start: `Ready` `False`, reason `KernelNotExtracted` | A VM that follows its guest's kernel has no kernel to boot yet. Fix the cause in the message, or set `kernel` to a ready kernel image. |
-| A VM waits: `kernel … has not been copied to this node yet` (`DisksReady` `False`, `DiskNotReady`) | The node fetches its copy of the kernel image; the VM carries on by itself. |
+| A VM waits: `kernel … has not been copied to this node yet` (`DisksReady` `False`, `ImageNotCached`) | The node fetches its copy of the kernel (or firmware) image from the images' home, else from a node that has one; the VM carries on by itself once it is there. If it stays, see the image's copies (`GET /images/{id}`) and events: no node may hold a copy to fetch from. |
 | `409 conflict` deleting a kernel image | VMs boot it or keep it to go back to; the message names them. A VM-owned kernel image goes by itself once unused (event `Unused`). |
 
 ## Networking
