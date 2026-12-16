@@ -939,6 +939,11 @@ impl VmManager {
             Ok(g) => g,
             Err(_) => return Ok(Some(Duration::from_secs(1))),
         };
+        // Deleted since this round read it (its VM's deletion took it):
+        // nothing to make, and no record to write back (#892).
+        if matches!(self.images.get_disk(&disk.id), Err(ImageError::NotFound(_))) {
+            return Ok(None);
+        }
         if disk.phase != DiskPhase::Creating {
             disk.phase = DiskPhase::Creating;
             set_cond(
@@ -950,15 +955,29 @@ impl VmManager {
             );
             self.images.put_disk(&disk)?;
         }
+        // The guard is held until this round's write: a VM's deletion
+        // waits for it (S29), so it can't delete the record in between.
+        let _guard = guard;
         let (mgr, d) = (self.images.clone(), disk.clone());
-        let result = tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            mgr.materialize(&d)
-        })
-        .await
-        .map_err(|e| ImageError::Io(e.to_string()))?;
+        let result = tokio::task::spawn_blocking(move || mgr.materialize(&d))
+            .await
+            .map_err(|e| ImageError::Io(e.to_string()))?;
         // Keep any change made meanwhile (a claim by a VM, a deletion).
-        let latest = self.images.get_disk(&disk.id).unwrap_or(disk.clone());
+        let latest = match self.images.get_disk(&disk.id) {
+            Ok(d) => d,
+            // The record went while the disk was made (a VM's deletion
+            // between this attempt's end and this write): what was made
+            // goes too, and the record isn't written back (#892).
+            Err(ImageError::NotFound(_)) => {
+                if let Ok(out) = result {
+                    let made = out.disk.clone();
+                    drop(out);
+                    self.images.remove_disk_file(&made);
+                }
+                return Ok(None);
+            }
+            Err(_) => disk.clone(),
+        };
         match result {
             Ok(out) => {
                 self.disk_retry.lock().unwrap().remove(&disk.id);
@@ -1403,6 +1422,49 @@ mod tests {
             d.resize.is_none() || d.conditions.iter().any(|c| c.reason == "ResizeInvalid"),
             "{d:?}"
         );
+    }
+
+    /// A create round that began before its disk was deleted (its VM's
+    /// deletion took it) neither makes the file nor writes the record
+    /// back. It used to write it back, and the disk was then left Missing
+    /// for good (#892).
+    #[tokio::test]
+    async fn a_create_round_doesnt_bring_back_a_deleted_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = VmManager::with_db_path(dir.path().join("t.db")).unwrap();
+        let mut d = Disk::new(
+            "dc".into(),
+            "dc".into(),
+            "p".into(),
+            DiskFormat::Raw,
+            4 << 20,
+            DiskOrigin::Blank,
+        );
+        d.phase = DiskPhase::Pending;
+        d.create = Some(crate::images::DiskCreateSpec {
+            size_bytes: Some(4 << 20),
+            extend_root: None,
+        });
+        m.images.put_disk(&d).unwrap();
+        let path = m.images.disk_path(&d);
+
+        // The round read the disk; then the VM's deletion took the record.
+        let began = m.images.get_disk("dc").unwrap();
+        m.store
+            .commit(crate::store::Commit {
+                delete_disks: vec!["dc"],
+                ..Default::default()
+            })
+            .unwrap();
+        m.images.uncache_disk("dc");
+        m.create_round(began).await.unwrap();
+
+        assert!(
+            matches!(m.images.get_disk("dc"), Err(ImageError::NotFound(_))),
+            "the record stays gone: {:?}",
+            m.images.get_disk("dc")
+        );
+        assert!(!path.exists(), "no file made for it: {}", path.display());
     }
 
     /// A round after a cancel (spec/34-operations.md D26): pending, it ends
