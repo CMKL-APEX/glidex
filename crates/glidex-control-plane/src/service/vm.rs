@@ -922,9 +922,7 @@ pub async fn create_vm(call: &Call, mut req: pb::CreateVmRequest) -> ServiceResu
         call.require_action("attachNetwork", pent.clone(), pes.clone(), &[])?;
         for att in &req.networks {
             if let Ok(n) = call.manager().find_network(&project, &att.network) {
-                let mut es = pes.clone();
-                let e = crate::api::add_network(&mut es, &n);
-                call.require_action("useNetwork", e, es, with_project)?;
+                call.require_use_network(&n, &project, pes.clone())?;
                 if att.port_security == Some(false) {
                     require_port_security(call, pent.clone(), pes.clone(), &n)?;
                 }
@@ -1554,9 +1552,7 @@ pub async fn update_vm(call: &Call, req: pb::UpdateVmRequest) -> ServiceResult<V
             if !added.is_empty() {
                 call.require_action("attachNetwork", e.clone(), es.clone(), &[])?;
                 for n in added.into_iter().filter_map(|(_, n)| n.as_ref()) {
-                    let mut nes = project_entities(&project);
-                    let ne = crate::api::add_network(&mut nes, n);
-                    call.require_action("useNetwork", ne, nes, with_project)?;
+                    call.require_use_network(n, &project, project_entities(&project))?;
                 }
             }
             if cur
@@ -2156,14 +2152,7 @@ pub async fn attach_network(call: &Call, req: pb::AttachNetworkRequest) -> Servi
         .manager()
         .find_network(&vm.project, &req.network)
         .map_err(manager_err)?;
-    let mut es = project_entities(&vm.project);
-    let e = crate::api::add_network(&mut es, &n);
-    call.require_action(
-        "useNetwork",
-        e,
-        es,
-        &[("project", Ent::Project(vm.project.clone()))],
-    )?;
+    call.require_use_network(&n, &vm.project, project_entities(&vm.project))?;
     if req.port_security == Some(false) {
         let (ve, ves) = vm_entities(&vm);
         require_port_security(call, ve, ves, &n)?;

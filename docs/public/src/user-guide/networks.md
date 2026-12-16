@@ -58,7 +58,12 @@ optionally on a VLAN.
   against the project's network quota.
 
 To attach a VM to a network you need the `editor` role in the VM's
-project, and the network must be usable by that project.
+project, and the network must be usable by that project. A network you
+can list isn't always usable: when it isn't, the request is refused with
+the network's id and why, such as `not allowed: useNetwork on network
+<id>: project <project> has no grant on it; an operator can grant it`.
+Ask an administrator for a grant on a host network, or the owner of
+another project's network to share it.
 
 ```
 gxctl> networks                     # host networks, and project networks you can see
