@@ -553,6 +553,8 @@ export interface ImageCopy {
   raw_sha256?: string;
   /** Converted from a raw home copy, not the image's original bytes (I13). */
   derived?: boolean;
+  /** Not needed on its node for the images' idle days (I17). */
+  idle?: boolean;
 }
 
 export interface ImageInfo {

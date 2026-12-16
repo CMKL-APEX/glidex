@@ -67,7 +67,8 @@ async function mock(page: Page): Promise<Seen> {
     ok({
       images: [
         image("img-x", "ubuntu-26.04", "x86_64", [
-          { node: S1, node_name: "s1", state: "ready", bytes: "600000000" },
+          // Not needed on s1 for the idle days (spec/36-image-service.md I17).
+          { node: S1, node_name: "s1", state: "ready", bytes: "600000000", idle: true },
           { node: A1, node_name: "a1", state: "ready", bytes: "600000000", pinned: true },
           // The images' home copy (spec/36-image-service.md §7).
           { node: "", datastore: "ds-h", datastore_name: "nfs", state: "ready", bytes: "600000000", home: true },
@@ -128,6 +129,8 @@ test("an image is copied to a node of its architecture, and a copy let go", asyn
   // Copies: a1's is kept there; s1's can go.
   await row.getByText(/on 2 nodes/).click();
   await expect(row).toContainText("(kept here)");
+  await expect(row.getByRole("listitem").filter({ hasText: "s1" })).toContainText("(idle)");
+  await expect(row.getByRole("listitem").filter({ hasText: "a1" })).not.toContainText("(idle)");
   await expect(row.getByRole("listitem").filter({ hasText: "datastore nfs" })).toContainText("(home)");
   await row.getByRole("listitem").filter({ hasText: "s1" }).getByRole("button", { name: "Remove" }).click();
   await expect.poll(() => seen.find((s) => s.procedure === "RemoveImageCopy")?.body).toEqual({ id: "img-x", node: S1 });

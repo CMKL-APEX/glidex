@@ -827,6 +827,11 @@ function Copies({ img, onRemove }: { img: ImageInfo; onRemove?: (node: string) =
                 (converted)
               </span>
             )}
+            {c.idle && (
+              <span className="ml-1 text-gray-400" data-testid="image-idle-copy" title="Not needed on this node for the images' idle days: let go while the image is kept elsewhere">
+                (idle)
+              </span>
+            )}
             {onRemove && c.state !== "releasing" && (
               <button
                 className="ml-2 text-red-600 hover:underline disabled:opacity-40 disabled:no-underline"

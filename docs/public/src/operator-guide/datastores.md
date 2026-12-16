@@ -950,7 +950,9 @@ or **Idle copies go after** on the Cluster page's *Images' home* card
 (`cache_idle_days` in `PUT /cluster/settings/images`). Each node counts
 the days itself, from when its copy was last needed, and starts again
 when it restarts; the leader then lets the copy go. A copy needed again
-before it goes is kept.
+before it goes is kept. An image's copies (the Images page, or `copies`
+in `GET /images/{id}`) mark such a copy *idle* (`idle`): one still
+listed is the last copy of the image, or is about to go.
 
 ## Who may use a datastore
 

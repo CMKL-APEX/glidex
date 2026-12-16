@@ -4795,6 +4795,7 @@ impl VmManager {
                     home: false,
                     raw_sha256: None,
                     derived: false,
+                    idle: false,
                 });
             }
         }
@@ -7633,6 +7634,7 @@ fn copy_of_row(row: crate::controller::image_cache::CacheRow) -> images::ImageCo
         home: false,
         raw_sha256: row.raw_sha256,
         derived: row.derived,
+        idle: row.idle,
     }
 }
 
