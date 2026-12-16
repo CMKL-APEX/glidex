@@ -609,6 +609,7 @@ impl ImageManager {
             pinned: req.nodes.clone(),
             release: Vec::new(),
             linked_disks: Vec::new(),
+            linked_disk_datastores: Default::default(),
             keep_server_copy: req.keep_server_copy.unwrap_or(true),
             initrd: None,
             cmdline: req.cmdline.clone(),

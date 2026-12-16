@@ -68,7 +68,8 @@ impl VmManager {
             self.drop_store_copies(&img)?;
             let m = self.arc();
             let image = img.id.clone();
-            let trashed = self.trashed_clones(&img);
+            // Every volume of the image goes: every recorded clone.
+            let trashed = self.trashed_clones(&img, None);
             let _ =
                 tokio::task::spawn_blocking(move || m.drop_image_volumes(&image, &trashed)).await;
             // Every node's copy goes first (§9.2); the record is the leader's to remove.

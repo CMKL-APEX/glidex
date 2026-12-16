@@ -316,7 +316,7 @@ impl VmManager {
                 };
                 // Deleted linked disks' clones, in the trash, hold it: purged
                 // now that it is to go (I15).
-                let trashed = self.trashed_clones(img);
+                let trashed = self.trashed_clones(img, Some(&ds_id));
                 if let Err(e) = purge_clones(&d, &trashed) {
                     tracing::info!(image = %img.name, datastore = %ds.name, "purging the image volume's deleted clones: {}", e);
                 }
@@ -801,12 +801,18 @@ async fn digest_ok(p: &Path, want: &str) -> bool {
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
 impl VmManager {
-    /// The linked disks made from image `img`'s volume whose disks are gone:
-    /// their clones wait in hyperstor's trash (I15).
-    pub(crate) fn trashed_clones(&self, img: &Image) -> Vec<String> {
+    /// The linked disks made from image `img`'s volumes whose disks are
+    /// gone: their clones wait in hyperstor's trash (I15). With `on`, only
+    /// those recorded on that datastore: the clones of its volume.
+    pub(crate) fn trashed_clones(&self, img: &Image, on: Option<&str>) -> Vec<String> {
         img.linked_disks
             .iter()
             .filter(|d| self.images.get_disk(d).is_err())
+            .filter(|d| {
+                on.is_none_or(|ds| {
+                    img.linked_disk_datastores.get(*d).map(String::as_str) == Some(ds)
+                })
+            })
             .cloned()
             .collect()
     }
@@ -817,11 +823,15 @@ impl VmManager {
         let mut added = false;
         for d in self.images.list_disks() {
             let linked = matches!(&d.origin, DiskOrigin::Image { image_id, mode: CloneMode::Linked } if *image_id == img.id);
-            if linked
-                && !img.linked_disks.contains(&d.id)
-                && self.images.datastore_is_hyperstor(&d.datastore)
-            {
-                img.linked_disks.push(d.id);
+            if !linked || !self.images.datastore_is_hyperstor(&d.datastore) {
+                continue;
+            }
+            if !img.linked_disks.contains(&d.id) {
+                img.linked_disks.push(d.id.clone());
+                added = true;
+            }
+            if img.linked_disk_datastores.get(&d.id) != Some(&d.datastore) {
+                img.linked_disk_datastores.insert(d.id, d.datastore);
                 added = true;
             }
         }
@@ -837,6 +847,8 @@ impl VmManager {
             return Ok(());
         };
         img.linked_disks.retain(|d| !purged.contains(d));
+        img.linked_disk_datastores
+            .retain(|d, _| !purged.contains(d));
         self.images.put_image(&img)?;
         Ok(())
     }
