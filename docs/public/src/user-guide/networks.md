@@ -65,6 +65,9 @@ the network's id and why, such as `not allowed: useNetwork on network
 Ask an administrator for a grant on a host network, or the owner of
 another project's network to share it.
 
+Of a host network, you see only the grants of projects you can see, and
+not its bridge or physical network, unless you may grant it.
+
 ```
 gxctl> networks                     # host networks, and project networks you can see
 gxctl> network show lab             # id, mode, scope, bridge, phase, grants or shares

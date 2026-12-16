@@ -270,6 +270,16 @@ pub fn network_view(
         if !manage {
             n.share_offers.clear();
         }
+    } else {
+        // spec/11-security.md decision 26: other tenants' projects and the
+        // host's bridge and physical network are an operator's business.
+        let mut es = EntitySet::new();
+        let e = add_network(&mut es, &n);
+        if !call.allowed("grantNetwork", e, es) {
+            n.grants.retain(|p| visible.contains(p));
+            n.bridge.clear();
+            n.physnet = None;
+        }
     }
     Some(n)
 }
