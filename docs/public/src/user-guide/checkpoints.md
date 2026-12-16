@@ -15,7 +15,7 @@ A VM can be checkpointed when:
 
 - it is running;
 - it is a Cloud Hypervisor or Pylon VM (not QEMU); a Pylon VM must have
-  been started on a Pylon that can snapshot (after Pylon v0.0.11);
+  been started on a Pylon that can snapshot (Pylon v0.0.12 or later);
 - it has no PCI devices passed through to it (no GPUs);
 - all its disks are on a `hyperstor` datastore;
 - in a cluster, every server runs a version that supports checkpoints.
