@@ -2266,3 +2266,90 @@ async fn a_tenant_sees_a_host_network_trimmed() {
     assert_eq!(grants, want);
     assert_eq!(body["network"]["bridge"], json!("gxbr-lab"), "{body}");
 }
+
+/// spec/11-security.md decision 25: the list marks the networks the asking
+/// project may use (`?project=`, else the default project) and
+/// `?usable=true` keeps only those; every readable network is still listed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_marks_what_a_project_may_use() {
+    let h = harness(true);
+    let projects = h.manager.projects();
+    let pa = projects.create("pa", String::new(), None).unwrap().id;
+    let pb = projects.create("pb", String::new(), None).unwrap().id;
+    let mut ids = std::collections::HashMap::new();
+    for (name, body) in [
+        (
+            "lab",
+            json!({"name": "lab", "mode": "NETWORK_MODE_NAT", "grants": [pa]}),
+        ),
+        (
+            "all",
+            json!({"name": "all", "mode": "NETWORK_MODE_NAT", "all_projects": true}),
+        ),
+    ] {
+        let (status, n) = request(&h.app, "POST", "/networks", Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{n}");
+        ids.insert(name, n["network"]["id"].as_str().unwrap().to_string());
+    }
+    let (status, n) = request(
+        &h.app,
+        "POST",
+        &format!("/projects/{pb}/networks"),
+        Some(json!({"name": "pnet", "mode": "NETWORK_MODE_ISOLATED"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{n}");
+    ids.insert("pnet", n["network"]["id"].as_str().unwrap().to_string());
+
+    let marks = |body: &Value| -> Vec<(String, Option<bool>)> {
+        let mut v: Vec<_> = body["networks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| {
+                let name = ids
+                    .iter()
+                    .find(|(_, id)| n["id"] == json!(id))
+                    .map(|(k, _)| k.to_string())
+                    .unwrap_or_else(|| panic!("{n}"));
+                (name, n["usable"].as_bool())
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let m = |v: &[(&str, bool)]| -> Vec<(String, Option<bool>)> {
+        v.iter().map(|(n, u)| (n.to_string(), Some(*u))).collect()
+    };
+
+    let (status, body) = request(&h.app, "GET", &format!("/networks?project={pa}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        marks(&body),
+        m(&[("all", true), ("lab", true), ("pnet", false)])
+    );
+    let (status, body) = request(&h.app, "GET", "/networks?project=pb", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        marks(&body),
+        m(&[("all", true), ("lab", false), ("pnet", true)])
+    );
+    let (status, body) = request(
+        &h.app,
+        "GET",
+        &format!("/networks?project={pa}&usable=true"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(marks(&body), m(&[("all", true), ("lab", true)]));
+    // No project named: the default project asks.
+    let (status, body) = request(&h.app, "GET", "/networks", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        marks(&body),
+        m(&[("all", true), ("lab", false), ("pnet", false)])
+    );
+    let (status, body) = request(&h.app, "GET", "/networks?project=nope", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}

@@ -202,6 +202,9 @@ message Network {
   // `auto` networks, on GetNetwork: the NICs (`<vm id>/<nic>`) on a node's
   // own chassis rather than its DPU (spec/31-dpu.md §11).
   repeated string host_backend_nics = 26 [json_name = "host_backend_nics"];
+  // On ListNetworks: whether the asking project may attach a VM to it
+  // (spec/11-security.md decision 25). Absent when no project is asking.
+  optional bool usable = 27;
 }
 
 message ShareOffer {
@@ -211,7 +214,13 @@ message ShareOffer {
   google.protobuf.Timestamp expires_at = 4 [json_name = "expires_at"];
 }
 
-message ListNetworksRequest {}
+message ListNetworksRequest {
+  // The project asking (id or name), for `usable`; else the caller's
+  // default project (spec/11-security.md decision 25).
+  optional string project = 1;
+  // Only the networks the asking project may use.
+  optional bool usable = 2;
+}
 message ListNetworksResponse {
   repeated Network networks = 1;
 }

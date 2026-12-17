@@ -63,7 +63,10 @@ can list isn't always usable: when it isn't, the request is refused with
 the network's id and why, such as `not allowed: useNetwork on network
 <id>: project <project> has no grant on it; an operator can grant it`.
 Ask an administrator for a grant on a host network, or the owner of
-another project's network to share it.
+another project's network to share it. `GET /networks?project=<project>`
+marks each network `usable` or not for that project (your default
+project without `?project=`), and `&usable=true` lists only the usable
+ones.
 
 Of a host network, you see only the grants of projects you can see, and
 not its bridge or physical network, unless you may grant it.

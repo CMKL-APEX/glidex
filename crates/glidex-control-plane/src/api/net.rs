@@ -5,7 +5,12 @@
 use super::{ApiErr, Caller, Proto, proto_body, proto_no_content};
 use crate::service::host;
 use crate::service::network as svc;
-use axum::{Json, extract::Path, http::StatusCode, response::IntoResponse};
+use axum::{
+    Json,
+    extract::{Path, Query},
+    http::StatusCode,
+    response::IntoResponse,
+};
 use glidex_api::proto::glidex::host::v1 as hpb;
 use glidex_api::proto::glidex::network::v1 as pb;
 use serde_json::Value;
@@ -29,11 +34,24 @@ fn body_with<T: serde::de::DeserializeOwned + buffa::MessageName>(
     body(v)
 }
 
-pub async fn list_networks(c: Caller) -> Result<impl IntoResponse, ApiErr> {
-    Ok(Proto(
-        StatusCode::OK,
-        svc::list_networks(&c, Default::default())?,
-    ))
+#[derive(Debug, serde::Deserialize, Default)]
+pub struct ListNetworksQuery {
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    usable: Option<bool>,
+}
+
+pub async fn list_networks(
+    c: Caller,
+    Query(q): Query<ListNetworksQuery>,
+) -> Result<impl IntoResponse, ApiErr> {
+    let req = pb::ListNetworksRequest {
+        project: q.project,
+        usable: q.usable,
+        ..Default::default()
+    };
+    Ok(Proto(StatusCode::OK, svc::list_networks(&c, req)?))
 }
 
 pub async fn get_network(c: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, ApiErr> {
