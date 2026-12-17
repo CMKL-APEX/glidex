@@ -209,6 +209,7 @@ pub fn image_pb(i: &ImageResponse) -> pb::Image {
                 home: c.home.then_some(true),
                 raw_sha256: c.raw_sha256.clone(),
                 derived: c.derived.then_some(true),
+                idle: c.idle.then_some(true),
                 ..Default::default()
             })
             .collect(),

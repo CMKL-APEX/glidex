@@ -368,6 +368,10 @@ message ImageCopy {
   // A node's copy converted from a raw home copy, not the image's
   // original bytes: never a source for another copy (I13).
   optional bool derived = 11;
+  // A node's copy nothing on the node has needed for the images'
+  // `cache_idle_days` (spec/36-image-service.md I17): let go while the
+  // image is kept elsewhere, else kept as the last copy.
+  optional bool idle = 12;
 }
 
 message Image {

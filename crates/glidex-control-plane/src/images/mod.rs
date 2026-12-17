@@ -931,6 +931,9 @@ pub struct ImageCopy {
     /// Converted from a raw home copy, not the original bytes (I13).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub derived: bool,
+    /// Not needed on its node for the idle days (I17).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

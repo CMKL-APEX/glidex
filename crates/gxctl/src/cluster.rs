@@ -942,8 +942,9 @@ fn image_settings_lines(s: &ImageSettings) -> Vec<String> {
     let mut out = vec![
         format!("Images' home: {home}"),
         format!(
-            "Idle node copies go after: {} days (while the image is kept elsewhere)",
-            s.cache_idle_days
+            "Idle node copies go after: {} day{} (while the image is kept elsewhere)",
+            s.cache_idle_days,
+            if s.cache_idle_days == 1 { "" } else { "s" }
         ),
     ];
     if let Some(t) = s.updated_at.as_option() {

@@ -3554,6 +3554,88 @@ async fn idle_copies_go_but_never_the_last() {
         .filter(|cp| cp.manager.images().kernel_path("k-idle").exists())
         .count();
     assert_eq!(held, 1, "the files of exactly one node stay");
+    // The API marks the kept copy idle.
+    let (_, v) = call(&server, "GET", "/images/k-idle", None, &[]).await;
+    assert!(
+        image_copies(&v)
+            .iter()
+            .any(|c| c["node"].is_string() && c["idle"] == true),
+        "{v}"
+    );
+}
+
+/// A copy its node needs is kept past the idle time (spec/36-image-service.md
+/// I17): two nodes hold a kernel, a VM on the agent boots it; the server's
+/// copy goes idle and is let go, the agent's is never marked idle and stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_needed_copy_is_kept_past_the_idle_time() {
+    use glidex_control_plane::store::{Origin, TableId};
+    use sha2::{Digest, Sha256};
+    let _one = serial().await;
+    let (server, agent) = server_and_agent_with(|c| c.reconcile.image_idle_secs = Some(2)).await;
+    let agent_id = agent.manager.local_node_id();
+    let hex = |d: &[u8]| glidex_control_plane::cluster::pki::hex(&Sha256::digest(d));
+    let kernel = vec![8u8; 30_000];
+    let k = json!({
+        "id": "k-needed", "name": "k-needed", "kind": "kernel",
+        "source": { "kind": "url", "url": "http://example.invalid/k", "expected_sha256": hex(&kernel) },
+        "status": { "state": "ready" }, "format": "raw", "virtual_size_bytes": kernel.len(), "file_size_bytes": kernel.len(),
+        "sha256": hex(&kernel), "arch": std::env::consts::ARCH, "created_at": 1,
+    });
+    for cp in [&server, &agent] {
+        let p = cp.manager.images().kernel_path("k-needed");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, &kernel).unwrap();
+    }
+    server
+        .manager
+        .database()
+        .write(
+            Origin::Api,
+            |tx| -> Result<(), glidex_control_plane::store::StoreError> {
+                tx.open_table(TableId::Images.definition())?
+                    .insert("k-needed", k.to_string().as_bytes())?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let (s, vm) = call(
+        &server,
+        "POST",
+        "/vms",
+        Some(
+            json!({ "name": "needs-k", "vcpu_count": 1, "mem_size_mib": 64,
+                     "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR", "kernel": "k-needed",
+                     "rootfs_path": "/path/to/disk.raw", "node": "agent1" }),
+        ),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{vm}");
+    let copies = || async {
+        let (_, v) = call(&server, "GET", "/images/k-needed", None, &[]).await;
+        image_copies(&v)
+            .into_iter()
+            .filter(|c| c["node"].is_string())
+            .collect::<Vec<Value>>()
+    };
+    // The server's copy, which nothing there needs, goes.
+    wait_for("the server's idle copy let go", || async {
+        let c = copies().await;
+        c.len() == 1 && c[0]["node"] == agent_id.as_str()
+    })
+    .await;
+    // The agent's stays, never idle, well past the 2 s.
+    let until = std::time::Instant::now() + Duration::from_secs(8);
+    while std::time::Instant::now() < until {
+        let c = copies().await;
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0]["state"], "ready", "{c:?}");
+        assert!(c[0]["idle"].is_null(), "{c:?}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(agent.manager.images().kernel_path("k-needed").exists());
+    assert!(!server.manager.images().kernel_path("k-needed").exists());
 }
 
 /// IM3's acceptance (spec/36-image-service.md §11, IM3 task 4): with a
