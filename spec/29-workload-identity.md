@@ -68,6 +68,8 @@ guests.
 | W13 | Trust domain | Each directory has a **trust domain**, a SPIFFE name with no path: by default `<directory slug>.<issuer host>` (`local.glidex.example.org`); a directory owner may set one under a domain the organization owns (`acme.com`, `glidex.acme.internal`) when the directory is created. It is **fixed once the first token is issued**. It need not resolve in DNS. A directory whose issuer has no public URL still issues tokens: glidex verifies them itself, and relying parties that can take keys directly (Vault's static JWKS, Kubernetes) are given the JWKS; those that fetch discovery themselves (AWS) need a public issuer. | SPIFFE trust domains carry no path, so hosted directories sharing a host (D27) need distinct names; every `sub` embeds it, so changing it would break every relying party's rules. |
 | W14 | vsock first | **WI1c (vsock) is built before WI1b-2's second part** (the tc/eBPF datapath, §15). With the helper in the guest, every VM gets identity whatever its networks: OVN, isolated, bridged, DPDK or none. The network endpoint stays for guests without the helper (stock images, Windows), and the eBPF datapath follows WI1c to bring those to OVN networks too. *Decided 2026-12-19.* | vsock binds the VM by the device its connection comes through, which no network setting, address or OVS restart changes. It needs no BPF code in netd and no particular host kernel, and it covers vhost-user (DPDK) ports, which eBPF can't. Its cost is a binary in the guest, which W15 keeps small. |
 | W15 | `glidex-meta`, the guest helper | A small static binary (x86_64 and aarch64, musl) run by a systemd unit in the guest. It puts `169.254.169.254/32` on a dummy interface `glidex-meta0`, listens on its port 80 and relays each connection, byte for byte, to the host (CID 2) on vsock port **8775**. It adds no header, holds no token and keeps no state; it takes no connection from the host. If the VM has no vsock device it exits and the network endpoint (§7.1) answers as before. | Unchanged guest software (`curl`, cloud SDKs, Vault Agent) keeps using `http://169.254.169.254`. The address is local in the guest, so the guest's routes and firewalls don't matter. A pure relay leaves every rule of the endpoint (the header, `Forwarded` refused, the rate limit) to metad, in one place. |
+| W16 | Delivering `glidex-meta` | glidex puts the helper (the guest's architecture, about 1 MiB) on the **cloud-init seed it generates**, with a unit that installs and starts it at first boot. **On by default** wherever glidex generates the seed; a VM field `metadata_helper: false` leaves it out. It is also published as a release file for images built elsewhere. *Decided 2026-12-19.* | Stock cloud images get it with no network and no package repository; a VM whose owner doesn't want it says so once. |
+| W17 | `/dev/vhost-vsock` for QEMU | The installer adds a **udev rule** giving `/dev/vhost-vsock` to the `glidex` group, as `/dev/kvm` is, and loads `vhost_vsock` at boot. *Decided 2026-12-19.* | The kernel's vhost-vsock needs no extra process per VM (unlike `vhost-device-vsock`, §7.2). |
 
 ## 3. Relation to tenancy (T5, T6, T7)
 
@@ -400,14 +402,8 @@ W10 keeps the token and audit formats ready for this; the grants
 | Where the endpoint is served | A per-node `glidex-metad` fed by netd (W11, §7.1). |
 | vsock | A second channel beside the network one (W12, §7.2), milestone WI1c, built before the OVN datapath (W14), with the `glidex-meta` relay in the guest (W15). |
 
-Open, to settle before WI1c's code:
-
-| # | Question | Recommendation |
-|---|---|---|
-| Q1 | How `glidex-meta` reaches a guest | glidex puts it on the generated cloud-init seed (the guest's architecture, about 1 MiB) with a unit that installs it at first boot, so stock images need no network or package. A VM field `metadata_helper` (on by default where glidex generates the seed) turns it off. Also published as a release file for images built elsewhere. |
-| Q2 | How QEMU opens `/dev/vhost-vsock` | A udev rule giving the device to the `glidex` group, like `/dev/kvm`, and the installer loads `vhost_vsock`. |
-| Trust domain naming | Per directory, `<slug>.<issuer host>` by default or the organization's own name, fixed at the first token; no public URL needed except for relying parties that fetch discovery (W13). |
-| Default lifetimes | 15 min for identity and glidex tokens, refreshed at 80% (W8, §4.4). |
+| How `glidex-meta` reaches a guest | On the generated seed, on by default (W16). |
+| QEMU's access to `/dev/vhost-vsock` | A udev rule for the `glidex` group (W17). |
 
 ## 13. Milestones
 
@@ -427,12 +423,12 @@ WI1c's tasks, one PR each:
 
 1. **The device.** CIDs per node (§7.2), `vsock_cid` in the instance
    status; the vsock device on Cloud Hypervisor and QEMU; access to
-   `/dev/vhost-vsock` (Q2); live migration's CID on the destination.
+   `/dev/vhost-vsock` (W17); live migration's CID on the destination.
 2. **The host side.** The shim's relay (Cloud Hypervisor) and metad's
    relay socket; metad's vsock listener (QEMU); `api::metad` looks a VM
    up by id or CID; the same rules as on the network.
 3. **`glidex-meta`.** The crate, static builds for both architectures,
-   the guest unit; its delivery (Q1); the installer and packaging.
+   the guest unit; its delivery (W16); the installer and packaging.
 4. **Checks and docs.** §10's vsock functional tests on both
    hypervisors, an OVN network on an agent node among them; the user
    guide's page on workload identity; 09-networking.md and
@@ -564,6 +560,5 @@ networks too, once it handles ARP for `169.254.169.254` and the
 DPDK-port exclusion. It comes after WI1c (W14): with `glidex-meta`,
 vsock already serves OVN guests, and eBPF is for guests without it.
 
-**WI1c** (vsock): not started; designed in §7.2, W14, W15, with Q1 and
-Q2 open (§12).
+**WI1c** (vsock): not started; designed in §7.2 and W14–W17.
 
