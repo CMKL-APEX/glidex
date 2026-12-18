@@ -281,11 +281,17 @@ export interface Network {
   conditions?: StorageCondition[];
   /** Deletion requested (RFC 3339); the network controller is removing it (from netd, then the record). */
   deletion_requested_at?: string;
+  /** Whether the project the list was asked for may attach VMs to it
+   * (spec/11-security.md decision 25); absent when none was resolved. */
+  usable?: boolean;
 }
 
-/** Whether VMs of `project` may attach to `n` (mirrors base.network-grant). */
+/** Whether VMs of `project` may attach to `n`: the server's mark, when `n`
+ * was listed for `project`; else a guess from its grants and shares (a
+ * server without the mark). */
 export function networkUsableBy(n: Network, project: string | null): boolean {
   if (!project) return true;
+  if (n.usable !== undefined) return n.usable;
   if (n.project) return n.project === project || (n.shares ?? []).includes(project);
   return !!n.all_projects || (n.grants ?? []).includes(project);
 }

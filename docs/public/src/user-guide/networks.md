@@ -73,8 +73,12 @@ not its bridge or physical network, unless you may grant it.
 
 ```
 gxctl> networks                     # host networks, and project networks you can see
+gxctl> networks --project lab --usable   # only those lab's VMs may attach to
 gxctl> network show lab             # id, mode, scope, bridge, phase, grants or shares
 ```
+
+`gxctl networks` marks each network `usable` (`yes` or `no`) for the
+project.
 
 In the web UI, the **Networking** page lists the networks the selected
 project can attach VMs to (with host rights, every network and the
