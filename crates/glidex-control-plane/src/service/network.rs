@@ -340,17 +340,33 @@ fn resolve_projects(call: &Call, keys: &[String]) -> ServiceResult<Vec<String>> 
 
 pub fn list_networks(
     call: &Call,
-    _req: pb::ListNetworksRequest,
+    req: pb::ListNetworksRequest,
 ) -> ServiceResult<pb::ListNetworksResponse> {
     call.require(Ent::Cluster, EntitySet::new())?;
     let visible = call.visible_projects()?;
+    // The asking project, for `usable` (spec/11-security.md decision 25):
+    // one named, or needed by `?usable=true`, must resolve; else the
+    // default, if the caller has one.
+    let only_usable = req.usable.unwrap_or(false);
+    let asking = if req.project.is_some() || only_usable {
+        Some(call.target_project(req.project.as_deref())?)
+    } else {
+        call.target_project(None).ok()
+    };
     let networks = call
         .manager()
         .list_networks()
         .map_err(manager_err)?
         .into_iter()
-        .filter_map(|n| network_view(call, &visible, n))
-        .map(|n| network_pb(&n))
+        .filter_map(|n| {
+            let usable = asking.as_deref().map(|p| call.may_use_network(&n, p));
+            if only_usable && usable != Some(true) {
+                return None;
+            }
+            let mut pb = network_pb(&network_view(call, &visible, n)?);
+            pb.usable = usable;
+            Some(pb)
+        })
         .collect();
     Ok(pb::ListNetworksResponse {
         networks,

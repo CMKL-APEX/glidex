@@ -2631,6 +2631,26 @@ impl Caller {
         }
     }
 
+    /// Whether `base.network-grant` lets `project` use `n` (spec/11-security.md
+    /// decision 25): what [`Self::require_use_network`] checks, as a mark.
+    /// Not audited: a network the project can't use doesn't make the list
+    /// a refused request.
+    pub fn may_use_network(&self, n: &crate::network::Network, project: &str) -> bool {
+        let mut es = project_entities(project);
+        let e = add_network(&mut es, n);
+        !self
+            .app
+            .auth
+            .authorize(
+                &self.p,
+                "useNetwork",
+                e,
+                es,
+                &[("project", Ent::Project(project.to_string()))],
+            )
+            .denied_by("base.network-grant")
+    }
+
     /// The route's own action on `resource`.
     pub fn require(&self, resource: Ent, es: EntitySet) -> Result<(), ApiErr> {
         self.require_action(self.action, resource, es, &[])

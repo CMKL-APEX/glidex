@@ -193,7 +193,7 @@ export default function CreateVmForm({ onSubmit, onCancel }: CreateVmFormProps) 
         }
       })
       .catch(() => setCredentials([]));
-    listNetworks()
+    listNetworks(project)
       .then((all) => {
         // Only networks this project may attach to.
         const nets = all.filter((n) => networkUsableBy(n, project));

@@ -781,7 +781,10 @@ fn help_text() -> String {
         "credential-keys <user>".cyan()
     );
     line!("  {}  - Delete a credential", "credential-rm <user>".cyan());
-    line!("  {}          - List networks", "networks".cyan());
+    line!(
+        "  {} - List networks, marking those the project may use",
+        "networks [--project P] [--usable]".cyan()
+    );
     line!(
         "  {} - Create a network (default: NAT)",
         "network-add <name> [--nat|--isolated|--bridged <br>] [--node N]".cyan()
@@ -1758,7 +1761,7 @@ async fn handle_words(words: &[String], client: &CliClient) -> bool {
 
         "credential-rm" | "cred-rm" => storage::credential_rm(client, parts.get(1).copied()).await,
 
-        "networks" | "nets" => network::list_networks(client).await,
+        "networks" | "nets" => network::list_networks(client, &parts[1..]).await,
 
         "network" | "net" => network::network(client, &parts[1..]).await,
         "whoami" => access::whoami(client).await,
@@ -2615,6 +2618,19 @@ mod tests {
         assert!(tenancy::rpc_err(e).contains("not_found"));
         // (Creating one needs glidex-netd, which this test doesn't run.)
         assert_eq!(network::list(&client).await.unwrap().len(), before);
+        // Marked for a project named or the session's; one it doesn't know
+        // is an error, and the names offered for NICs fall back to all.
+        let marked = network::list_for(&client, Some(project.clone()), false)
+            .await
+            .unwrap();
+        assert!(marked.iter().all(|n| n.usable.is_some()));
+        let e = network::list_for(&client, Some("no-such-project".into()), true)
+            .await
+            .unwrap_err();
+        assert!(e.contains("not_found"), "{e}");
+        client.set_project(Some("no-such-project".into()));
+        assert_eq!(network::names(&client).await.len(), before);
+        client.set_project(None);
         let shares = glidex_api::proto::glidex::network::v1::NetworkShareServiceClient::new(
             t.clone(),
             t.config(),

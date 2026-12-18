@@ -26,7 +26,7 @@ export default function VmNetworks({
   const nics = vm.nics ?? [];
   useEffect(() => {
     api
-      .listNetworks()
+      .listNetworks(vm.project)
       .then((all) => setNetworks(all.filter((n) => networkUsableBy(n, vm.project) && !n.deletion_requested_at)))
       .catch(() => setNetworks([]));
   }, [vm.project]);

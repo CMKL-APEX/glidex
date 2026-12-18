@@ -49,9 +49,24 @@ fn mode_word(n: &Network) -> String {
 
 /// Host networks, and the project networks the caller can see.
 pub(crate) async fn list(client: &ApiClient) -> Result<Vec<Network>, String> {
+    list_for(client, None, false).await
+}
+
+/// The networks the caller can see, each marked `usable` or not for
+/// `project` (the server's default project when `None`); with `only_usable`,
+/// only those it may attach VMs to (spec/11-security.md decision 25).
+pub(crate) async fn list_for(
+    client: &ApiClient,
+    project: Option<String>,
+    only_usable: bool,
+) -> Result<Vec<Network>, String> {
     rpc(client)
         .await?
-        .list_networks(ListNetworksRequest::default())
+        .list_networks(ListNetworksRequest {
+            project,
+            usable: only_usable.then_some(true),
+            ..Default::default()
+        })
         .await
         .map(|r| r.into_owned().networks)
         .map_err(rpc_err)
@@ -59,12 +74,17 @@ pub(crate) async fn list(client: &ApiClient) -> Result<Vec<Network>, String> {
 
 /// The names to offer for a VM's NICs, each once (two tenants' projects
 /// may each have a `web`; the server resolves a name among what the caller
-/// can see).
+/// can see). Networks the session's project may not use are left out.
 pub(crate) async fn names(client: &ApiClient) -> Vec<String> {
-    let mut names: Vec<String> = list(client)
-        .await
+    let nets = match list_for(client, client.project(), false).await {
+        Ok(n) => Ok(n),
+        // A session project the server doesn't know: offer what can be seen.
+        Err(_) => list(client).await,
+    };
+    let mut names: Vec<String> = nets
         .unwrap_or_default()
         .into_iter()
+        .filter(|n| n.usable != Some(false))
         .map(|n| n.name)
         .collect();
     let mut seen = std::collections::HashSet::new();
@@ -87,6 +107,9 @@ pub(crate) struct NetworkRow {
     /// networks have none.
     #[tabled(display = "display_option")]
     project: Option<String>,
+    /// Whether the project asked about may attach VMs to it: `yes`, `no`,
+    /// or `-` when no project was resolved.
+    usable: String,
 }
 
 fn rows(nets: Vec<Network>, project_names: &HashMap<String, String>) -> Vec<NetworkRow> {
@@ -98,6 +121,12 @@ fn rows(nets: Vec<Network>, project_names: &HashMap<String, String>) -> Vec<Netw
             project: n
                 .project
                 .map(|p| project_names.get(&p).cloned().unwrap_or(p)),
+            usable: match n.usable {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "-",
+            }
+            .to_string(),
             id: n.id,
             name: n.name,
             bridge: n.bridge,
@@ -105,9 +134,17 @@ fn rows(nets: Vec<Network>, project_names: &HashMap<String, String>) -> Vec<Netw
         .collect()
 }
 
-/// `networks`, `network list`
-pub async fn list_networks(client: &ApiClient) {
-    match list(client).await {
+/// `networks [--project P] [--usable]`, `network list …`: the `usable`
+/// column is for `--project`, else the session's project (`project use`),
+/// else the caller's default project.
+pub async fn list_networks(client: &ApiClient, args: &[&str]) {
+    let project = flag_value(args, "--project")
+        .map(str::to_string)
+        .or_else(|| client.project());
+    match list_for(client, project, has_flag(args, "--usable")).await {
+        Ok(nets) if nets.is_empty() && has_flag(args, "--usable") => {
+            println!("No networks this project may use.")
+        }
         Ok(nets) if nets.is_empty() => {
             println!("No networks. Create one with 'network create <name>'.")
         }
@@ -405,9 +442,9 @@ fn share_line(sh: &NetworkShare) -> String {
 // ---- `network …` ----------------------------------------------------------------
 
 pub async fn network(client: &ApiClient, args: &[&str]) {
-    let u = "Usage: network list | show <net> | create <name> [--project P [--isolated] [--vhost-user]] [--subnet CIDR] ... | rm <name> | grant <host-net> [--project P]... [--tenant T]... [--all-projects] | host-api <net> on|off | backend <net> host|dpu|auto | share <net> <project-id> | unshare <net> <project-id> | shares <project> | accept <project> <net> | leave <project> <net>";
+    let u = "Usage: network list [--project P] [--usable] | show <net> | create <name> [--project P [--isolated] [--vhost-user]] [--subnet CIDR] ... | rm <name> | grant <host-net> [--project P]... [--tenant T]... [--all-projects] | host-api <net> on|off | backend <net> host|dpu|auto | share <net> <project-id> | unshare <net> <project-id> | shares <project> | accept <project> <net> | leave <project> <net>";
     match args.first().copied().unwrap_or("list") {
-        "list" | "ls" => list_networks(client).await,
+        "list" | "ls" => list_networks(client, &args[1..]).await,
         "show" | "get" => match args.get(1) {
             Some(net) => show(client, net).await,
             None => usage(u),
@@ -781,6 +818,7 @@ mod tests {
                 port_type: "vhost_user".into(),
                 vlan: Some(5),
                 project: Some("lab".into()),
+                usable: "-".into(),
             }
         );
         assert_eq!(
@@ -788,6 +826,21 @@ mod tests {
             ("bridged", "tap")
         );
         assert_eq!(r[1].project, None);
+        // Marked for the project asked about.
+        let r = rows(
+            vec![
+                Network {
+                    usable: Some(true),
+                    ..Default::default()
+                },
+                Network {
+                    usable: Some(false),
+                    ..Default::default()
+                },
+            ],
+            &names,
+        );
+        assert_eq!((r[0].usable.as_str(), r[1].usable.as_str()), ("yes", "no"));
         // An unknown project stays its id.
         let r = rows(
             vec![Network {

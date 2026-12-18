@@ -183,7 +183,7 @@ A datastore is named by its name or id. See
 
 | Command | Effect |
 |---|---|
-| `networks`, `nets`, `network list` | List networks |
+| `networks [--project P] [--usable]`, `nets`, `network list` | List networks. The `usable` column says whether the project may attach VMs to each: `--project`, else the session's project (`project use`), else your default project; `-` when there is none. `--usable` lists only those |
 | `network show <net>` | A network's id, mode, grants or shares |
 | `network-add <name> [--nat [--subnet CIDR] \| --isolated \| --bridged <bridge>] [--vhost-user] [--vlan N] [--bridge NAME] [--cluster [--backend host\|dpu\|auto] \| --node [N]]`, `net-add` | Create a host or cluster network (default NAT). `--cluster` / `--node`: on OVN across the cluster, or on one node's bridge; `--node N` on node N's (no `--subnet` or `--bridged` there). `--backend`: where a cluster network's NICs are switched (DPU NICs) |
 | `network create <name> --project P [--isolated] [--vhost-user] [--subnet CIDR] [--mtu N]` | Create a project network (NAT unless `--isolated`). Without `--project`, same as `network-add` |

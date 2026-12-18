@@ -392,7 +392,7 @@ export default function Networking() {
     if (mayOvs === null) return;
     // Independent requests: the host status being forbidden must not hide
     // the network list.
-    const [nets, st] = await Promise.allSettled([api.listNetworks(), mayOvs ? api.ovsStatus() : Promise.resolve(null)]);
+    const [nets, st] = await Promise.allSettled([api.listNetworks(project), mayOvs ? api.ovsStatus() : Promise.resolve(null)]);
     const errors: string[] = [];
     if (nets.status === "fulfilled") {
       setNetworks([...nets.value].sort((a, c) => a.name.localeCompare(c.name)));
@@ -418,7 +418,7 @@ export default function Networking() {
       setHostView((v) => v ?? false);
     }
     setError(errors.length ? errors.join("; ") : null);
-  }, [mayOvs]);
+  }, [mayOvs, project]);
 
   useEffect(() => {
     refresh();

@@ -63,15 +63,22 @@ can list isn't always usable: when it isn't, the request is refused with
 the network's id and why, such as `not allowed: useNetwork on network
 <id>: project <project> has no grant on it; an operator can grant it`.
 Ask an administrator for a grant on a host network, or the owner of
-another project's network to share it.
+another project's network to share it. `GET /networks?project=<project>`
+marks each network `usable` or not for that project (your default
+project without `?project=`), and `&usable=true` lists only the usable
+ones.
 
 Of a host network, you see only the grants of projects you can see, and
 not its bridge or physical network, unless you may grant it.
 
 ```
 gxctl> networks                     # host networks, and project networks you can see
+gxctl> networks --project lab --usable   # only those lab's VMs may attach to
 gxctl> network show lab             # id, mode, scope, bridge, phase, grants or shares
 ```
+
+`gxctl networks` marks each network `usable` (`yes` or `no`) for the
+project.
 
 In the web UI, the **Networking** page lists the networks the selected
 project can attach VMs to (with host rights, every network and the

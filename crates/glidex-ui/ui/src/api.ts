@@ -998,7 +998,12 @@ export const deleteCredential = (username: string, project?: string | null) =>
 // too); answers wrap their object (`{network}`, `{router}`) and lists
 // (`{networks}`, `{routers}`, `{shares}`).
 
-export const listNetworks = () => rpc(NetworkService.method.listNetworks).then((r) => (r.networks ?? []) as Network[]);
+/** Each network is marked `usable` for `project` (the caller's default
+ * project without one); with `usable`, only those it may attach VMs to. */
+export const listNetworks = (project?: string | null, usable?: boolean) =>
+  rpc(NetworkService.method.listNetworks, { project: project ?? undefined, usable: usable || undefined }).then(
+    (r) => (r.networks ?? []) as Network[],
+  );
 /** By id, or by name (409 `ambiguous` when several networks the caller can see have it). */
 export const getNetwork = (id: string) => rpc(NetworkService.method.getNetwork, { id }).then((r) => r.network as Network);
 export const createNetwork = (req: CreateNetworkRequest) =>

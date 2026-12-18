@@ -451,7 +451,7 @@ shared datastore has `datastore` and `datastore_name` instead of a
 
 | Method | Path | What it does |
 |---|---|---|
-| `GET` | `/networks` | List networks |
+| `GET` | `/networks` | List networks. Each says whether the asking project may use it (`usable`): `?project=` (id or name), else your default project; `?usable=true` lists only those |
 | `POST` | `/networks` | Create a host or cluster network (NAT, isolated or bridged). A node network's `node` (id or name) defaults to the node that answers, the leader in a cluster; on another node, that node makes the bridge and its NAT, and the network is `PENDING` until it has (`subnet` and bridged networks aren't supported there) |
 | `GET` | `/networks/{id}` | Get a network |
 | `DELETE` | `/networks/{id}` | Delete (`?wait=`; `409` while a VM uses it) |
