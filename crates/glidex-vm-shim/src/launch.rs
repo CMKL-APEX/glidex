@@ -98,6 +98,15 @@ pub struct LaunchFile {
     /// `restore.source` and resume the guest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<Restore>,
+    /// The VM's vsock device (spec/29-workload-identity.md §7.2): the
+    /// host's Unix socket under Cloud Hypervisor, which the shim clears
+    /// before the hypervisor binds it and after it exits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vsock_socket: Option<String>,
+    /// The CID it holds on the host (QEMU), so a control plane adopting
+    /// the instance knows it. The shim ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vsock_cid: Option<u32>,
 }
 
 /// Where and how a VM is restored (`LaunchFile::restore`).
@@ -346,6 +355,8 @@ mod tests {
             cpu_weight: 100,
             receive: None,
             restore: None,
+            vsock_socket: None,
+            vsock_cid: None,
         }
     }
 

@@ -103,6 +103,9 @@ pub struct VmPaths {
     /// Cloud Hypervisor's event monitor: a send's passes
     /// (spec/32-live-migration.md §14).
     pub ch_events: PathBuf,
+    /// Cloud Hypervisor's hybrid vsock: the guest's connections to port
+    /// `p` reach `<vsock_socket>_<p>` (spec/29-workload-identity.md §7.2).
+    pub vsock_socket: String,
 }
 
 impl VmPaths {
@@ -126,6 +129,7 @@ pub fn vm_paths(vm_id: &str) -> VmPaths {
         migration_socket: p("migration.sock"),
         migration_send_socket: p("migration-send.sock"),
         ch_events: dir.join(crate::hypervisor::cloud_hypervisor::EVENTS_FILE),
+        vsock_socket: p("vsock.sock"),
         dir,
     }
 }

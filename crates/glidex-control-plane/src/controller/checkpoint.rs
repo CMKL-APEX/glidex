@@ -371,6 +371,11 @@ impl VmManager {
             volumes,
             seed: parent_seed.zip(config.cloud_init_path.clone()),
             nics,
+            vsock: config
+                .vsock
+                .as_ref()
+                .and_then(|v| v.socket.clone())
+                .map(|fork| (crate::paths::vm_paths(&c.vm).vsock_socket, fork)),
         };
         Ok((ck_dir, mapping))
     }

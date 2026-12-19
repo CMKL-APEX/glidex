@@ -553,6 +553,9 @@ pub struct VmManager {
     pub(crate) metrics_body: std::sync::Mutex<Option<(std::time::Instant, Arc<String>)>>,
     /// The leader's last OVN probe for `/metrics` (spec/37-metrics.md D9).
     pub(crate) ovn_probe: std::sync::Mutex<Option<crate::metrics::OvnProbe>>,
+    /// The vsock CIDs this node's QEMU launches took, by VM, until their
+    /// instance records hold them (`vsock_binding`).
+    pub(crate) vsock_cids: std::sync::Mutex<HashMap<String, u32>>,
     pub(crate) me: Weak<VmManager>,
     /// A test's PCI tree, read in place of this host's sysfs when planning
     /// switch-local P2P.
@@ -729,6 +732,7 @@ impl VmManager {
             netd_seen: std::sync::Mutex::new(None),
             metrics_body: std::sync::Mutex::new(None),
             ovn_probe: std::sync::Mutex::new(None),
+            vsock_cids: std::sync::Mutex::new(HashMap::new()),
             nb_daemon: std::sync::Mutex::new(glidex_ovn::daemon::NbDaemon::new(
                 crate::paths::run_dir().join("ovn"),
             )),
@@ -1056,6 +1060,47 @@ impl VmManager {
     /// The CPUs shared VMs on this node run on: all but the reserved and
     /// those the dedicated VMs placed here hold; empty while none are
     /// (spec/22-host-topology.md §8.1).
+    /// The vsock device for `vm`'s launch (spec/29-workload-identity.md
+    /// §7.2): Cloud Hypervisor's fixed CID and the socket in the VM's
+    /// directory, or under QEMU a CID no other instance holds. `None`
+    /// where this host's VMs can't open `/dev/vhost-vsock`.
+    pub(crate) async fn vsock_binding(&self, vm: &Vm) -> Option<crate::models::VsockBinding> {
+        use crate::hypervisor::HypervisorType;
+        use crate::models::VsockBinding;
+        match vm.hypervisor() {
+            HypervisorType::CloudHypervisor | HypervisorType::Pylon => Some(VsockBinding {
+                cid: crate::vsock::HYBRID_GUEST_CID,
+                socket: Some(vm.paths().vsock_socket),
+            }),
+            HypervisorType::Qemu => {
+                if !crate::devaccess::vm_can_open(std::path::Path::new(crate::vsock::VHOST_VSOCK)) {
+                    return None;
+                }
+                // Every recorded instance's CID, other nodes' too: a few
+                // numbers fewer to choose from, and no question of where
+                // an instance runs.
+                let mut used: std::collections::BTreeSet<u32> = self
+                    .vms
+                    .read()
+                    .await
+                    .values()
+                    .filter(|v| v.id != vm.id)
+                    .filter_map(|v| v.status.instance.as_ref()?.vsock_cid)
+                    .collect();
+                let mut taken = self.vsock_cids.lock().unwrap_or_else(|e| e.into_inner());
+                used.extend(
+                    taken
+                        .iter()
+                        .filter(|(id, _)| **id != vm.id)
+                        .map(|(_, c)| *c),
+                );
+                let cid = crate::vsock::allocate(&used)?;
+                taken.insert(vm.id.clone(), cid);
+                Some(VsockBinding { cid, socket: None })
+            }
+        }
+    }
+
     pub(crate) async fn local_shared_pool(&self) -> Vec<u32> {
         let local = self.local_node_id();
         let Ok(Some(n)) = self.nodes.get(&local) else {

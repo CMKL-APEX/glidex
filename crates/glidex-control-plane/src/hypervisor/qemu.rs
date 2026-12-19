@@ -383,6 +383,13 @@ impl LaunchSpec<'_> {
                 push(&mut args, a, b);
             }
         }
+        if let Some(v) = &config.vsock {
+            push(
+                &mut args,
+                "-device",
+                format!("vhost-vsock-pci,guest-cid={},id=vsock0", v.cid),
+            );
+        }
 
         // Devices that share a switch on the host: a root port with an
         // emulated switch under it, a downstream port each
@@ -948,6 +955,27 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["virtio-serial-pci,id=vser0", "virtconsole,chardev=con0"]
         );
+    }
+
+    /// QEMU's vsock is the kernel's `vhost-vsock` with the CID the
+    /// control plane gave this instance; none without a binding.
+    #[test]
+    fn the_vsock_device_has_the_instances_cid() {
+        let mut c = config(serde_json::json!({}));
+        let vsock = |c: &VmConfig| {
+            let args = spec(c).args();
+            values(&args, "-device")
+                .into_iter()
+                .filter(|d| d.starts_with("vhost-vsock"))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert!(vsock(&c).is_empty());
+        c.vsock = Some(crate::models::VsockBinding {
+            cid: 42,
+            socket: None,
+        });
+        assert_eq!(vsock(&c), ["vhost-vsock-pci,guest-cid=42,id=vsock0"]);
     }
 
     #[test]

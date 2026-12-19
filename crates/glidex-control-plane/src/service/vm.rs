@@ -1023,6 +1023,7 @@ pub async fn create_vm(call: &Call, mut req: pb::CreateVmRequest) -> ServiceResu
         root_disk_binding: None,
         firmware_vars_path: None,
         firmware_vars_template: None,
+        vsock: None,
         data_disk_bindings: Vec::new(),
     };
     let quota = call.quota_mode(&project);

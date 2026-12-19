@@ -382,6 +382,9 @@ impl VmManager {
             job: false,
             receive: Some(url),
             restore: None,
+            // The VM received keeps its vsock socket here: clear a stale one.
+            vsock_socket: Some(paths.vsock_socket.clone()),
+            vsock_cid: None,
         };
         launch
             .write(&paths.launch)
@@ -457,6 +460,7 @@ impl VmManager {
                 .cloned()
                 .collect(),
             vfio_devices: Vec::new(),
+            vsock_cid: None,
             shim_pid: None,
             shim_starttime: None,
             hypervisor_pid: None,
@@ -482,6 +486,7 @@ impl VmManager {
         inst.growpart_seq = None;
         inst.cpu_affinity = launch.cpu_affinity;
         inst.vfio_devices.clear();
+        inst.vsock_cid = None;
         inst.device_errors.clear();
         // What the receive used, metered as the migration's (decision 19).
         inst.received_usage = self.meter().and_then(|m| {

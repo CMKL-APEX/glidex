@@ -125,6 +125,7 @@ mod tests {
             launched_generation: 1,
             disks: vec![],
             vfio_devices: vec![],
+            vsock_cid: None,
             shim_pid: Some(pid),
             shim_starttime: Some(start),
             hypervisor_pid: None,

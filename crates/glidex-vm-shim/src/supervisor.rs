@@ -252,7 +252,10 @@ impl Supervisor {
     }
 
     fn run(mut self) -> i32 {
-        for path in [&self.launch.api_socket, &self.launch.shim_socket] {
+        for path in [&self.launch.api_socket, &self.launch.shim_socket]
+            .into_iter()
+            .chain(&self.launch.vsock_socket)
+        {
             let _ = std::fs::remove_file(path);
         }
         let log = match LogWriter::open(Path::new(&self.launch.log_path), self.launch.log_max_bytes)
@@ -956,7 +959,10 @@ impl Supervisor {
             &self.launch.console_socket,
             &self.launch.api_socket,
             &self.launch.shim_socket,
-        ] {
+        ]
+        .into_iter()
+        .chain(&self.launch.vsock_socket)
+        {
             let _ = std::fs::remove_file(path);
         }
     }
