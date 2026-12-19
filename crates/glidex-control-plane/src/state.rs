@@ -554,7 +554,7 @@ pub struct VmManager {
     /// The leader's last OVN probe for `/metrics` (spec/37-metrics.md D9).
     pub(crate) ovn_probe: std::sync::Mutex<Option<crate::metrics::OvnProbe>>,
     /// The vsock CIDs this node's QEMU launches took, by VM, until their
-    /// instance records hold them (`vsock_binding`).
+    /// instance records hold them or the VM is gone (`vsock::assign`).
     pub(crate) vsock_cids: std::sync::Mutex<HashMap<String, u32>>,
     pub(crate) me: Weak<VmManager>,
     /// A test's PCI tree, read in place of this host's sysfs when planning
@@ -1079,23 +1079,16 @@ impl VmManager {
                 // Every recorded instance's CID, other nodes' too: a few
                 // numbers fewer to choose from, and no question of where
                 // an instance runs.
-                let mut used: std::collections::BTreeSet<u32> = self
-                    .vms
-                    .read()
-                    .await
+                let vms = self.vms.read().await;
+                let recorded = vms
                     .values()
-                    .filter(|v| v.id != vm.id)
-                    .filter_map(|v| v.status.instance.as_ref()?.vsock_cid)
+                    .map(|v| {
+                        let cid = v.status.instance.as_ref().and_then(|i| i.vsock_cid);
+                        (v.id.as_str(), cid)
+                    })
                     .collect();
                 let mut taken = self.vsock_cids.lock().unwrap_or_else(|e| e.into_inner());
-                used.extend(
-                    taken
-                        .iter()
-                        .filter(|(id, _)| **id != vm.id)
-                        .map(|(_, c)| *c),
-                );
-                let cid = crate::vsock::allocate(&used)?;
-                taken.insert(vm.id.clone(), cid);
+                let cid = crate::vsock::assign(&vm.id, &recorded, &mut taken)?;
                 Some(VsockBinding { cid, socket: None })
             }
         }
