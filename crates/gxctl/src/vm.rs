@@ -1765,9 +1765,10 @@ struct CreateFlags {
     service_account: Option<String>,
     node: Option<String>,
     start: bool,
+    no_metadata_helper: bool,
 }
 
-const CREATE_USAGE: &str = "Usage: create <name> (--image I [--disk-size GiB] | --root-disk D | --rootfs PATH) [--vcpus N] [--memory MiB|NG] [--hypervisor ch|qemu|pylon] [--firmware F|PATH|none] [--kernel K|PATH] [--initrd PATH] [--follow-kernel] [--kernel-args A] [--network N|none]... [--credential C|none] [--data-disk D]... [--cloud-init PATH] [--gpus N[:pool][:nvlink]] [--devices pool[:n],...] [--vfio PATH]... [--min-vcpus N] [--max-vcpus N] [--cpu-weight N] [--service-account SA] [--node N] [--start]";
+const CREATE_USAGE: &str = "Usage: create <name> (--image I [--disk-size GiB] | --root-disk D | --rootfs PATH) [--vcpus N] [--memory MiB|NG] [--hypervisor ch|qemu|pylon] [--firmware F|PATH|none] [--kernel K|PATH] [--initrd PATH] [--follow-kernel] [--kernel-args A] [--network N|none]... [--credential C|none] [--data-disk D]... [--cloud-init PATH] [--gpus N[:pool][:nvlink]] [--devices pool[:n],...] [--vfio PATH]... [--min-vcpus N] [--max-vcpus N] [--cpu-weight N] [--service-account SA] [--no-metadata-helper] [--node N] [--start]";
 
 const CREATE_VALUE_FLAGS: &[&str] = &[
     "--image",
@@ -1836,6 +1837,7 @@ fn parse_create(args: &[&str]) -> Result<CreateFlags, String> {
         service_account: None,
         node: None,
         start: false,
+        no_metadata_helper: false,
     };
     let mut i = 0;
     while i < rest.len() {
@@ -1848,6 +1850,11 @@ fn parse_create(args: &[&str]) -> Result<CreateFlags, String> {
             }
             "--follow-kernel" => {
                 f.follow_kernel = true;
+                i += 1;
+                continue;
+            }
+            "--no-metadata-helper" => {
+                f.no_metadata_helper = true;
                 i += 1;
                 continue;
             }
@@ -2075,6 +2082,7 @@ async fn create_unprompted(client: &ApiClient, args: &[&str]) {
             .collect(),
         devices: f.devices,
         node: f.node,
+        metadata_helper: f.no_metadata_helper.then_some(false),
         power: if f.start {
             PowerState::POWER_STATE_RUNNING.into()
         } else {
@@ -2912,10 +2920,12 @@ mod tests {
             "d1",
             "--gpus",
             "2:a100",
+            "--no-metadata-helper",
             "--start",
         ])
         .unwrap();
         assert_eq!(f.name, "web");
+        assert!(f.no_metadata_helper);
         assert_eq!(f.boot, BootDisk::Image("noble".into()));
         assert_eq!(
             (f.disk_size_gib, f.vcpus, f.memory_mib),
@@ -2932,6 +2942,7 @@ mod tests {
         // Defaults are left to the server's answers.
         let f = parse_create(&["web", "--rootfs", "/srv/root.img"]).unwrap();
         assert_eq!((f.vcpus, f.networks, f.firmware), (None, None, None));
+        assert!(!f.no_metadata_helper);
         let f = parse_create(&["web", "--root-disk", "d", "--network", "none"]).unwrap();
         assert_eq!(f.networks, Some(Vec::new()));
         let f = parse_create(&[

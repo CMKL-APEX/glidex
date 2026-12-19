@@ -1,0 +1,17 @@
+[package]
+name = "glidex-meta"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# Goes into guests on the cloud-init seed, not to crates.io.
+publish = false
+description = "Guest helper: relays 169.254.169.254 to glidex's metadata endpoint over vsock (spec/29-workload-identity.md W15)"
+
+[[bin]]
+name = "glidex-meta"
+path = "src/main.rs"
+
+# Only std and libc: it is built static (musl) and goes into every guest,
+# so it stays small (W16).
+[dependencies]
+libc = "0.2"

@@ -46,6 +46,10 @@ pub struct SeedConfig {
     /// Pylon's guest agent, for a Pylon VM: written into the guest and run
     /// as a service, so `pylond` learns its demand (spec/30-pylon.md P19).
     pub pylon_guest_agent: Option<Arc<Vec<u8>>>,
+    /// `glidex-meta`, the relay to the vsock metadata channel: written
+    /// into the guest and run as a service (spec/29-workload-identity.md
+    /// W15, W16).
+    pub metadata_helper: Option<Arc<Vec<u8>>>,
 }
 
 impl Default for SeedConfig {
@@ -59,6 +63,7 @@ impl Default for SeedConfig {
             nic_macs: Vec::new(),
             growpart: false,
             pylon_guest_agent: None,
+            metadata_helper: None,
         }
     }
 }
@@ -71,6 +76,34 @@ Description=Pylon guest agent (reports demand to pylond)\n\
 ExecStart=/usr/local/sbin/pylon-guest-agent --cpu 0\n\
 Restart=on-failure\n\
 RestartSec=2\n\
+\n\
+[Install]\n\
+WantedBy=multi-user.target\n";
+
+/// `glidex-meta`'s unit. It starts only where the VM has a vsock device
+/// (`--check`); otherwise `169.254.169.254` stays the network endpoint's.
+/// The address is the dummy interface's while the relay runs, and goes
+/// with it. Root for the address and port 80, with no other capability.
+const METADATA_HELPER_UNIT: &str = "[Unit]\n\
+Description=glidex metadata relay (169.254.169.254 over vsock)\n\
+Before=network-online.target\n\
+\n\
+[Service]\n\
+ExecCondition=/usr/local/sbin/glidex-meta --check\n\
+ExecStartPre=-ip link del glidex-meta0\n\
+ExecStartPre=ip link add glidex-meta0 type dummy\n\
+ExecStartPre=ip addr add 169.254.169.254/32 dev glidex-meta0\n\
+ExecStartPre=ip link set glidex-meta0 up\n\
+ExecStart=/usr/local/sbin/glidex-meta\n\
+ExecStopPost=-ip link del glidex-meta0\n\
+Restart=on-failure\n\
+RestartSec=2\n\
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n\
+NoNewPrivileges=yes\n\
+ProtectSystem=strict\n\
+ProtectHome=yes\n\
+PrivateTmp=yes\n\
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK AF_VSOCK\n\
 \n\
 [Install]\n\
 WantedBy=multi-user.target\n";
@@ -89,6 +122,10 @@ impl std::fmt::Debug for SeedConfig {
             .field(
                 "pylon_guest_agent",
                 &self.pylon_guest_agent.as_ref().map(|a| a.len()),
+            )
+            .field(
+                "metadata_helper",
+                &self.metadata_helper.as_ref().map(|a| a.len()),
             )
             .finish()
     }
@@ -117,6 +154,7 @@ impl SeedConfig {
             nic_macs: Vec::new(),
             growpart: false,
             pylon_guest_agent: None,
+            metadata_helper: None,
         }
     }
 
@@ -189,26 +227,41 @@ impl SeedConfig {
                 "growpart:\n  mode: auto\n  devices: [\"/\"]\n  ignore_growroot_disabled: false\n",
             );
         }
-        if let Some(agent) = &self.pylon_guest_agent {
-            // Written and enabled once per instance; the agent then stays on
-            // the guest's disk.
+        // Each service is written and enabled once per instance; it then
+        // stays on the guest's disk.
+        let services: Vec<(&str, &[u8], &str)> = [
+            (
+                "pylon-guest-agent",
+                &self.pylon_guest_agent,
+                PYLON_GUEST_AGENT_UNIT,
+            ),
+            ("glidex-meta", &self.metadata_helper, METADATA_HELPER_UNIT),
+        ]
+        .into_iter()
+        .filter_map(|(name, bin, unit)| bin.as_ref().map(|b| (name, b.as_slice(), unit)))
+        .collect();
+        if !services.is_empty() {
             s.push_str("write_files:\n");
-            s.push_str("  - path: /usr/local/sbin/pylon-guest-agent\n");
-            s.push_str("    permissions: '0755'\n");
-            s.push_str("    encoding: b64\n");
-            s.push_str(&format!(
-                "    content: {}\n",
-                base64::engine::general_purpose::STANDARD.encode(agent.as_slice())
-            ));
-            s.push_str("  - path: /etc/systemd/system/pylon-guest-agent.service\n");
-            s.push_str("    permissions: '0644'\n");
-            s.push_str("    content: |\n");
-            for line in PYLON_GUEST_AGENT_UNIT.lines() {
-                s.push_str(&format!("      {line}\n").replace("      \n", "\n"));
+            for (name, bin, unit) in &services {
+                s.push_str(&format!("  - path: /usr/local/sbin/{name}\n"));
+                s.push_str("    permissions: '0755'\n");
+                s.push_str("    encoding: b64\n");
+                s.push_str(&format!(
+                    "    content: {}\n",
+                    base64::engine::general_purpose::STANDARD.encode(bin)
+                ));
+                s.push_str(&format!("  - path: /etc/systemd/system/{name}.service\n"));
+                s.push_str("    permissions: '0644'\n");
+                s.push_str("    content: |\n");
+                for line in unit.lines() {
+                    s.push_str(&format!("      {line}\n").replace("      \n", "\n"));
+                }
             }
             s.push_str("runcmd:\n");
             s.push_str("  - [systemctl, daemon-reload]\n");
-            s.push_str("  - [systemctl, enable, --now, pylon-guest-agent.service]\n");
+            for (name, _, _) in &services {
+                s.push_str(&format!("  - [systemctl, enable, --now, {name}.service]\n"));
+            }
         }
         s
     }
@@ -444,6 +497,46 @@ mod tests {
         );
         // The bytes stay out of debug output.
         assert!(format!("{seed:?}").contains("pylon_guest_agent: Some(3000)"));
+    }
+
+    #[test]
+    fn user_data_installs_the_metadata_helper_beside_the_agent() {
+        let helper: Vec<u8> = (0..=255u8).rev().cycle().take(2000).collect();
+        let seed = SeedConfig {
+            instance_id: "i".into(),
+            hostname: "h".into(),
+            pylon_guest_agent: Some(Arc::new(vec![1, 2, 3])),
+            metadata_helper: Some(Arc::new(helper.clone())),
+            ..Default::default()
+        };
+        let ud = seed.user_data();
+        // One `write_files` and one `runcmd` for both.
+        assert_eq!(ud.matches("write_files:").count(), 1, "{ud}");
+        assert_eq!(ud.matches("runcmd:").count(), 1, "{ud}");
+        let b64 = ud
+            .lines()
+            .skip_while(|l| *l != "  - path: /usr/local/sbin/glidex-meta")
+            .find_map(|l| l.strip_prefix("    content: "))
+            .expect("the helper's content");
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .unwrap(),
+            helper
+        );
+        assert!(
+            ud.contains("      ExecCondition=/usr/local/sbin/glidex-meta --check\n"),
+            "{ud}"
+        );
+        assert!(
+            ud.contains("      ExecStartPre=ip addr add 169.254.169.254/32 dev glidex-meta0\n"),
+            "{ud}"
+        );
+        assert!(
+            ud.ends_with("runcmd:\n  - [systemctl, daemon-reload]\n  - [systemctl, enable, --now, pylon-guest-agent.service]\n  - [systemctl, enable, --now, glidex-meta.service]\n"),
+            "{ud}"
+        );
+        assert!(format!("{seed:?}").contains("metadata_helper: Some(2000)"));
     }
 
     #[test]

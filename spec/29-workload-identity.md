@@ -310,6 +310,19 @@ network. The VM is known from the device the connection came through.
   network: answers kept by VM, or the leader's answer for a VM placed
   here (WI1b-2's first part). The rate limit is per VM (`vm`) or per
   CID, as per port on the network.
+- **In the guest** (W15, W16): the seed writes `/usr/local/sbin/glidex-meta`
+  and its unit `glidex-meta.service`, and enables it once, at the
+  instance's first boot. The unit starts only when `glidex-meta --check`
+  finds a vsock device (the guest's own CID from `/dev/vsock`); it then
+  makes the dummy interface `glidex-meta0` with `169.254.169.254/32`
+  (iproute2's `ip`), runs the relay, and deletes the interface when it
+  stops, so a guest without the relay running keeps the network
+  endpoint. It runs as root (the address and port 80) with only
+  `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, and relays at most 32
+  connections at once. The host's installer builds the helper static
+  for the host's architecture (the guest's) and puts it in
+  `/usr/local/share/glidex/glidex-meta`, where the control plane reads it
+  for each seed; on a host without it, seeds go without it.
 - **Every VM gets the device**, as it gets an identity (W4). A VM
   without a service account still gets identity tokens and nothing
   more.
@@ -439,7 +452,7 @@ WI1c's tasks, one PR each:
 2. **The host side** *(done)*. The shim's relay (Cloud Hypervisor) and
    metad's relay socket; metad's vsock listener (QEMU); `api::metad`
    looks a VM up by id or CID; the same rules as on the network.
-3. **`glidex-meta`.** The crate, static builds for both architectures,
+3. **`glidex-meta`** *(done)*. The crate, static builds for both architectures,
    the guest unit; its delivery (W16); the installer and packaging.
 4. **Checks and docs.** §10's vsock functional tests on both
    hypervisors, an OVN network on an agent node among them; the user
@@ -572,7 +585,7 @@ networks too, once it handles ARP for `169.254.169.254` and the
 DPDK-port exclusion. It comes after WI1c (W14): with `glidex-meta`,
 vsock already serves OVN guests, and eBPF is for guests without it.
 
-**WI1c** (vsock): tasks 1 and 2 of 4 implemented; designed in §7.2 and W14–W17.
+**WI1c** (vsock): tasks 1 to 3 of 4 implemented; designed in §7.2 and W14–W17.
 
 | Spec | Code |
 |---|---|
@@ -590,7 +603,20 @@ vsock already serves OVN guests, and eBPF is for guests without it.
 | The control plane | `api::metad::Ask` takes one of `peer`, `vm`, `cid`; `vm_id_of`, `vsock_owner` (a running or paused VM with an instance; two claims answer for neither) |
 | Tests | `vsock_relay::tests` (a guest's bytes after the VM's line, the answer back); `glidex_metad::vsock::tests` (over the kernel's loopback vsock: the caller's CID and bytes both ways; skipped where the kernel has none); `glidex_metad` `relayed_vm` and `Caller` routing; `api::metad::tests::a_vsock_caller_is_one_live_instance`; `connector_tests.rs::metad_socket_answers_metad_alone_and_only_for_vm_ports` (unknown `vm`, `cid`; two callers or none refused) |
 
-Not yet: a guest has nothing to use the device with (task 3), so no
-request has come over vsock from a real guest; the functional tests are
-task 4.
+**Task 3**, `glidex-meta`:
+
+| Spec | Code |
+|---|---|
+| The helper (W15) | `crates/glidex-meta` (std and libc only): `--check` (`IOCTL_VM_SOCKETS_GET_LOCAL_CID` on `/dev/vsock`), the relay from `169.254.169.254:80` to CID 2 port 8775, 32 connections at once; `[profile.release.package.glidex-meta]` (`opt-level = "s"`, stripped): about 0.5 MB static on each architecture |
+| The guest unit | `cloud_init::METADATA_HELPER_UNIT`: `ExecCondition=glidex-meta --check`, `glidex-meta0` made before and deleted after, the capabilities above |
+| Delivery (W16) | `SeedConfig.metadata_helper`, written with the Pylon agent's `write_files`/`runcmd`; `VmManager` reads `vsock::GUEST_HELPER` for each seed unless `VmConfig.metadata_helper` is `Some(false)`; `metadata_helper` on `CreateVmRequest` and `Vm`; `gxctl vm create --no-metadata-helper` |
+| Installer and packaging | `glidex-install` builds it for `<arch>-unknown-linux-musl` with `rust-lld` and installs it `0644` in `/usr/local/share/glidex/glidex-meta`, with metad only; a failed build is a note, not a failed install. CI's `guest-helper` job builds both architectures, checks they are static and under 1 MiB, and keeps them and their `SHA256SUMS` as the run's artifact |
+| Tests | `glidex-meta`'s own (over the kernel's loopback vsock: bytes both ways; skipped where the kernel has none); `user_data_installs_the_metadata_helper_beside_the_agent`; `seed_image_holds_the_pylon_guest_agent` (both in one seed image); `the_guest_helper_is_built_static_for_the_hosts_arch`; gxctl's `create_flags` |
+
+Not yet: no guest has run the helper; the functional tests are task 4.
+The release file of W16: CI builds it, but nothing attaches it to a
+GitHub release yet. The web UI has no control for `metadata_helper`.
+cloud-init writes files once per instance id (the VM's id), so the
+helper is installed at a VM's first boot: VMs that booted before it was
+on their host's seeds don't get it.
 

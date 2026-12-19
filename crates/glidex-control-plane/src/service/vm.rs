@@ -229,6 +229,7 @@ pub fn vm_pb_plain(vm: &Vm) -> pb::Vm {
         vfio_devices: config.vfio_devices.clone(),
         credential: config.credential.clone(),
         service_account: config.service_account.clone(),
+        metadata_helper: config.metadata_helper,
         nics: config
             .networks
             .iter()
@@ -1015,6 +1016,7 @@ pub async fn create_vm(call: &Call, mut req: pb::CreateVmRequest) -> ServiceResu
         firmware_image: None,
         kernel_image: None,
         generate_seed: req.generate_seed,
+        metadata_helper: req.metadata_helper,
         kernel_from_disk: req.kernel_from_disk.unwrap_or(false),
         nic_bindings: Vec::new(),
         root_disk: None,

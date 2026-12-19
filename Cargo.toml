@@ -15,6 +15,7 @@ members = [
     "crates/glidex-vm-shim",
     "crates/glidex-e2e",
     "crates/glidex-metad",
+    "crates/glidex-meta",
     "crates/glidex",
 ]
 resolver = "2"
@@ -25,6 +26,11 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/CMKL-APEX/glidex"
 homepage = "https://cmkl-apex.github.io/glidex/docs/"
+
+# The guest helper goes into every VM's seed disk: keep it small.
+[profile.release.package.glidex-meta]
+opt-level = "s"
+strip = true
 
 [workspace.dependencies]
 # Workspace crates a published crate depends on: crates.io needs a
