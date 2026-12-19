@@ -1,6 +1,6 @@
 # Workload identity
 
-Status: **draft**; WI0, WI1a and WI1b-1 implemented (§13, §15). Extends
+Status: **draft**; WI0, WI1a, WI1b-1 and WI1b-2's first part implemented; WI1c (vsock) next (§13, §15). Extends
 [19-tenancy.md](19-tenancy.md) (§7 tokens, §9 workload federation, T6),
 [11-security.md](11-security.md) (§7 Cedar) and [09-networking.md](09-networking.md).
 §11 lists the changes other documents need once this is accepted.
@@ -44,8 +44,8 @@ guests.
   of a user (§8, milestone WI3).
 - **Out:** identities for processes or containers inside a guest (a
   Kubernetes cluster gives its pods their own, which it can federate
-  through T5); a resident guest agent (the vsock helper is a client
-  run on demand); hardware attestation (TPM, SEV-SNP, TDX);
+  through T5); a guest agent the host drives (the vsock helper, W15,
+  only relays the guest's own requests and takes no commands); hardware attestation (TPM, SEV-SNP, TDX);
   secrets storage. User-data is not a secret store, and nothing here
   makes it one.
 
@@ -64,8 +64,12 @@ guests.
 | W9 | Claims | `sub` is a SPIFFE ID, `spiffe://<trust domain>/tenant/<t>/project/<p>/vm/<vm id>` (trust domain: W13); glidex-specific claims sit under one `glidex` object (§4.2). | SPIFFE JWT-SVIDs require a SPIFFE ID as `sub`, so SPIFFE-aware software accepts the token as is (19-tenancy.md §20); one namespace keeps claims from colliding with relying parties' own. |
 | W10 | Delegation (agents) | Tokens and audit records carry an **actor chain** from the start: a token obtained by an agent acting for a user names the user as `sub` and the agent in `act` (RFC 8693 §4.1). Issuing such tokens is milestone WI3 (§8). | Retrofitting "who acted for whom" into a token format and the audit later is a breaking change; carrying the field costs nothing now. |
 | W11 | `glidex-metad` | One **per-node daemon** serves the endpoint for every VM on its node. **netd** steers `169.254.169.254:80` from each VM port to it and tells it which port is which VM (§7.1). It never signs: it asks the control plane, authenticated as its node, to mint for a VM, and the control plane refuses a VM that isn't running **on that node**. | netd already owns every VM port and the node's datapaths, so steering stays where networking is (11-security.md §8) and metad needs no network privileges. One daemon per node, not per VM. A compromised node can mint only for the VMs it runs, which it controls anyway. |
-| W12 | vsock | A **second channel**: the same HTTP API over virtio-vsock, for VMs with no network, or whose networks the guest firewalls off. Every VM gets a vsock device; the guest connects to the host (CID 2) on a fixed port. The VM is known from the device the connection came through, with no address at all (§7.2). Needs a vsock-capable client in the guest (`socat`, or a small `glidex-meta` helper), so the network endpoint stays the default. | Isolated and network-less VMs still get identity, and an identity that depends on no network setting is the strongest binding glidex can offer. |
+| W12 | vsock | A **second channel**: the same HTTP API over virtio-vsock, for VMs with no network, or whose networks the guest firewalls off. Every VM gets a vsock device; the guest connects to the host (CID 2) on a fixed port. The VM is known from the device the connection came through, with no address at all (§7.2). Needs a vsock-capable client in the guest: the `glidex-meta` helper (W15) relays `169.254.169.254` to it, so guest software sees one endpoint. WI1c comes before the OVN datapath (W14). | Isolated and network-less VMs still get identity, and an identity that depends on no network setting is the strongest binding glidex can offer. |
 | W13 | Trust domain | Each directory has a **trust domain**, a SPIFFE name with no path: by default `<directory slug>.<issuer host>` (`local.glidex.example.org`); a directory owner may set one under a domain the organization owns (`acme.com`, `glidex.acme.internal`) when the directory is created. It is **fixed once the first token is issued**. It need not resolve in DNS. A directory whose issuer has no public URL still issues tokens: glidex verifies them itself, and relying parties that can take keys directly (Vault's static JWKS, Kubernetes) are given the JWKS; those that fetch discovery themselves (AWS) need a public issuer. | SPIFFE trust domains carry no path, so hosted directories sharing a host (D27) need distinct names; every `sub` embeds it, so changing it would break every relying party's rules. |
+| W14 | vsock first | **WI1c (vsock) is built before WI1b-2's second part** (the tc/eBPF datapath, §15). With the helper in the guest, every VM gets identity whatever its networks: OVN, isolated, bridged, DPDK or none. The network endpoint stays for guests without the helper (stock images, Windows), and the eBPF datapath follows WI1c to bring those to OVN networks too. *Decided 2026-12-19.* | vsock binds the VM by the device its connection comes through, which no network setting, address or OVS restart changes. It needs no BPF code in netd and no particular host kernel, and it covers vhost-user (DPDK) ports, which eBPF can't. Its cost is a binary in the guest, which W15 keeps small. |
+| W15 | `glidex-meta`, the guest helper | A small static binary (x86_64 and aarch64, musl) run by a systemd unit in the guest. It puts `169.254.169.254/32` on a dummy interface `glidex-meta0`, listens on its port 80 and relays each connection, byte for byte, to the host (CID 2) on vsock port **8775**. It adds no header, holds no token and keeps no state; it takes no connection from the host. If the VM has no vsock device it exits and the network endpoint (§7.1) answers as before. | Unchanged guest software (`curl`, cloud SDKs, Vault Agent) keeps using `http://169.254.169.254`. The address is local in the guest, so the guest's routes and firewalls don't matter. A pure relay leaves every rule of the endpoint (the header, `Forwarded` refused, the rate limit) to metad, in one place. |
+| W16 | Delivering `glidex-meta` | glidex puts the helper (the guest's architecture, about 1 MiB) on the **cloud-init seed it generates**, with a unit that installs and starts it at first boot. **On by default** wherever glidex generates the seed; a VM field `metadata_helper: false` leaves it out. It is also published as a release file for images built elsewhere. *Decided 2026-12-19.* | Stock cloud images get it with no network and no package repository; a VM whose owner doesn't want it says so once. |
+| W17 | `/dev/vhost-vsock` for QEMU | The installer adds a **udev rule** giving `/dev/vhost-vsock` to the `glidex` group, as `/dev/kvm` is, and loads `vhost_vsock` at boot. *Decided 2026-12-19.* | The kernel's vhost-vsock needs no extra process per VM (unlike `vhost-device-vsock`, §7.2). |
 
 ## 3. Relation to tenancy (T5, T6, T7)
 
@@ -271,15 +275,42 @@ When directory and cluster are apart:
 
 ### 7.2 The vsock channel
 
-- Each VM gets a virtio-vsock device with a CID unique on its node.
-  Cloud Hypervisor (`--vsock cid=…,socket=…`): a guest connection to the
-  host on the metadata port reaches a Unix socket in the VM's runtime
-  directory, which the VM's shim relays to metad naming the VM. QEMU
-  (`vhost-vsock-pci,guest-cid=…`): metad listens on the host's vsock
-  port and maps the peer CID to the VM.
-- The same API, as HTTP/1.1 over the stream. The port number, the
-  devices each hypervisor needs in its unit (`/dev/vhost-vsock` for
-  QEMU) and the guest helper are settled in WI1c.
+The guest connects to the host (CID 2) on vsock port 8775, usually
+through `glidex-meta` (W15), and speaks the same HTTP/1.1 API as on the
+network. The VM is known from the device the connection came through.
+
+- **Cloud Hypervisor** (`--vsock cid=<cid>,socket=<VM dir>/vsock.sock`):
+  Cloud Hypervisor's vsock is hybrid: a guest connection to port 8775
+  becomes a connection to the Unix socket `<VM dir>/vsock.sock_8775`.
+  The VM's shim listens there and relays each connection to metad's
+  relay socket, after one line naming the VM. metad accepts that
+  socket only from the shim's user (`SO_PEERCRED`). A guest connection
+  to any other port finds no socket and is refused.
+- **QEMU** (`-device vhost-vsock-pci,guest-cid=<cid>`): metad listens on
+  the host's vsock port 8775 and reads the caller's CID from `accept`.
+  The control plane maps the CID to the running VM on its node that
+  holds it.
+- **CIDs.** One per VM, unique on its node, from 3 upward; given at
+  start and kept in the VM's instance status (`vsock_cid`), freed when
+  the instance ends. Answers are kept by VM, never by CID (as by index
+  on the network, §15), so a CID given to the next VM carries nothing of
+  the last one's.
+- **Asking.** metad sends the control plane the VM (Cloud Hypervisor)
+  or the CID (QEMU) in place of the peer address; the rest is as on the
+  network: a running VM on this node, or the leader's answer for a VM
+  placed here (WI1b-2's first part).
+- **Every VM gets the device**, as it gets an identity (W4). A VM
+  without a service account still gets identity tokens and nothing
+  more.
+- **Live migration** (32-live-migration.md): the destination gives the
+  VM a CID of its own; the guest learns it from the device's transport
+  reset. Cloud Hypervisor's socket is the destination VM directory's.
+  Checked in WI1c.
+- Not used: `vhost-device-vsock` (rust-vmm's vhost-user vsock) for
+  QEMU, which would give QEMU Cloud Hypervisor's per-VM socket at the
+  cost of one more process per VM; reconsidered if §9's note on host
+  vsock listeners becomes a problem. virtio-serial, which has no
+  connections, only one stream per channel.
 
 ## 8. Agents (WI3)
 
@@ -307,7 +338,13 @@ W10 keeps the token and audit formats ready for this; the grants
 - **Port identity.** On node networks metad learns the port a request
   came in on; on OVN networks address port security makes (network,
   source address) name one port (§7.1); over vsock the device names the
-  VM. A spoofed source address reaches nothing it could use; a request
+  VM (§7.2).
+- **Host vsock listeners.** Under QEMU's `vhost-vsock` a guest can
+  connect to every vsock listener on its host, not only metad's. glidex
+  opens no other; the installer's preflight warns when the host has
+  other vsock listeners. Cloud Hypervisor's guests reach only the
+  sockets in their own VM directory. Neither lets a guest reach another
+  guest. A spoofed source address reaches nothing it could use; a request
   from a port or device that belongs to no running VM gets `403`.
 - **metad** holds no signing key and can only ask for the VMs running
   on its node (W11); netd remains the only process that changes the
@@ -339,6 +376,10 @@ W10 keeps the token and audit formats ready for this; the grants
   identity token with `curl`, verify it against the JWKS, get a glidex
   token and list their own project; a request on another VM's port
   can't get the first VM's token.
+- Functional over vsock (WI1c): on each hypervisor, a VM with no network
+  and one on an OVN network on an agent node get an identity token
+  through `glidex-meta`; a VM that started after another stopped and
+  took its CID gets only its own tokens.
 - Interop checks (spec/20-idp-checks.md style): AWS `AssumeRoleWithWebIdentity`
   and Vault's JWT auth accept an identity token.
 
@@ -359,9 +400,10 @@ W10 keeps the token and audit formats ready for this; the grants
 | Question | Answer |
 |---|---|
 | Where the endpoint is served | A per-node `glidex-metad` fed by netd (W11, §7.1). |
-| vsock | A second channel beside the network one (W12, §7.2), milestone WI1c. |
-| Trust domain naming | Per directory, `<slug>.<issuer host>` by default or the organization's own name, fixed at the first token; no public URL needed except for relying parties that fetch discovery (W13). |
-| Default lifetimes | 15 min for identity and glidex tokens, refreshed at 80% (W8, §4.4). |
+| vsock | A second channel beside the network one (W12, §7.2), milestone WI1c, built before the OVN datapath (W14), with the `glidex-meta` relay in the guest (W15). |
+
+| How `glidex-meta` reaches a guest | On the generated seed, on by default (W16). |
+| QEMU's access to `/dev/vhost-vsock` | A udev rule for the `glidex` group (W17). |
 
 ## 13. Milestones
 
@@ -370,12 +412,27 @@ W10 keeps the token and audit formats ready for this; the grants
 | **WI0** issuer *(done)* | Directory signing keys, rotation, discovery and JWKS (built as 19-tenancy.md T6 task 2, D52–D53); minting identity tokens in the control plane | Unit tests; an outside verifier (a JWT library) accepts a token against the published JWKS. |
 | **WI1a** VMs' service accounts *(done)* | `service_account` on VMs; `useServiceAccount`; glidex tokens (W6); exchange (§5); audit; UI and gxctl | §10 API tests. |
 | **WI1b-1** the endpoint on NAT networks *(done)* | `glidex-metad`, the control plane's `metad.sock`, netd's steering on node NAT networks (§7.1); installer; user guide | The e2e test from inside a guest (§15). |
-| **WI1b-2** OVN networks and clusters | The per-network local port on OVN networks, address port security on OVN ports; on a node that isn't the leader, metad's asks forwarded to the leader as that node | A guest on an OVN network, on an agent node. |
-| **WI1b-3** isolated, bridged and DPDK node networks | The endpoint where the bridge has no host address, or the datapath is userspace | Their own designs. |
-| **WI1c** vsock | vsock devices on both hypervisors, the shim relay (Cloud Hypervisor) and metad's vsock listener (QEMU), the guest helper | The functional test over vsock on a VM with no network. |
+| **WI1b-2** OVN networks and clusters | First part *(done)*: on a node that isn't the leader, metad's asks forwarded to the leader as that node. Second part, **after WI1c** (W14): the tc/eBPF datapath (§15) on OVN networks, for guests without `glidex-meta` | A guest without the helper on an OVN network, on an agent node. |
+| **WI1b-3** isolated and bridged node networks | The eBPF datapath there too; DPDK ports are served by vsock only | With WI1b-2's second part. |
+| **WI1c** vsock *(next, W14)* | The tasks below | The functional tests over vsock (§10). |
 | **WI2** outside | Docs and checks for AWS, Vault, Google and Kubernetes as relying parties; per-VM metering of tokens | The interop checks of §10. |
 | **WI3** delegation | Agent grants, the actor exchange, `auth.actor` in Cedar, audit | Design review, then its own tests. |
 | **WI4** T6 | Delegated cluster keys (§6) | Lands with T6: tokens minted on a cluster apart from its directory verify against the directory's JWKS; a withdrawn cluster key stops verifying. |
+
+WI1c's tasks, one PR each:
+
+1. **The device.** CIDs per node (§7.2), `vsock_cid` in the instance
+   status; the vsock device on Cloud Hypervisor and QEMU; access to
+   `/dev/vhost-vsock` (W17); live migration's CID on the destination.
+2. **The host side.** The shim's relay (Cloud Hypervisor) and metad's
+   relay socket; metad's vsock listener (QEMU); `api::metad` looks a VM
+   up by id or CID; the same rules as on the network.
+3. **`glidex-meta`.** The crate, static builds for both architectures,
+   the guest unit; its delivery (W16); the installer and packaging.
+4. **Checks and docs.** §10's vsock functional tests on both
+   hypervisors, an OVN network on an agent node among them; the user
+   guide's page on workload identity; 09-networking.md and
+   11-security.md (§11).
 
 ## 14. References
 
@@ -500,5 +557,8 @@ can't catch them. Two designs:
 
 Recommendation: tc/eBPF, replacing the OpenFlow mark on node NAT
 networks too, once it handles ARP for `169.254.169.254` and the
-DPDK-port exclusion.
+DPDK-port exclusion. It comes after WI1c (W14): with `glidex-meta`,
+vsock already serves OVN guests, and eBPF is for guests without it.
+
+**WI1c** (vsock): not started; designed in §7.2 and W14–W17.
 
