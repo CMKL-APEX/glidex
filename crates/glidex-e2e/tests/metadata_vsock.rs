@@ -10,8 +10,8 @@
 //!    VM has a vsock CID (3 under Cloud Hypervisor).
 //! 3. With the guest's NIC down: `/v1/instance` names the VM and an
 //!    identity token says who it is, so they came over vsock.
-//! 4. The VM is deleted and another made: under QEMU it gets the same CID
-//!    (the lowest free), and either way only its own identity.
+//! 4. The VM is deleted and another made: it gets only its own identity,
+//!    and under QEMU the same CID (the lowest free).
 //!
 //! Ignored by default: it needs a glidex on this host whose API socket the
 //! user can use, KVM, the image and the firmware, and a few minutes:
@@ -21,12 +21,22 @@
 //! GLIDEX_E2E_HYPERVISOR=qemu GLIDEX_E2E_FIRMWARE=ovmf cargo test -p glidex-e2e --test metadata_vsock -- --ignored --nocapture
 //! ```
 //!
-//! `GLIDEX_E2E_HYPERVISOR` (`ch`, the default, or `qemu`),
-//! `GLIDEX_E2E_FIRMWARE` (default `cloudhv-edk2`), `GLIDEX_E2E_NODE` (a
-//! node to place the VMs on, such as an agent node, for an OVN network),
-//! `GLIDEX_E2E_NETWORK` (default `default`; one this host reaches the
-//! guests on), `GLIDEX_E2E_PROJECT`, `GLIDEX_E2E_IMAGE` and
-//! `GLIDEX_E2E_KEEP=1` as in `metadata.rs`.
+//! `GLIDEX_E2E_NETWORK` names the VMs' network (default `default`, which
+//! a cluster may not have). `GLIDEX_E2E_HYPERVISOR` (`ch`, the default, or
+//! `qemu`), `GLIDEX_E2E_FIRMWARE` (default `cloudhv-edk2`),
+//! `GLIDEX_E2E_NODE` (a node to place the VMs on, such as an agent node),
+//! `GLIDEX_E2E_PROJECT`, `GLIDEX_E2E_IMAGE` and `GLIDEX_E2E_KEEP=1` as in
+//! `metadata.rs`.
+//!
+//! No host reaches a guest on an OVN network. For one, set
+//! `GLIDEX_E2E_VIA` to a network this host does reach: the test then makes
+//! a jump VM with a NIC on each and reaches the VMs through it, as for an
+//! agent node:
+//!
+//! ```text
+//! GLIDEX_E2E_NODE=<agent> GLIDEX_E2E_NETWORK=<ovn net> GLIDEX_E2E_VIA=<local net> \
+//!   cargo test -p glidex-e2e --test metadata_vsock -- --ignored --nocapture
+//! ```
 
 use glidex_e2e::*;
 use serde_json::{Value, json};
@@ -44,6 +54,7 @@ fn step(what: &str) {
 struct Made {
     api: Api<'static>,
     vm: Option<String>,
+    jump: Option<String>,
     credential: String,
     token: Option<String>,
     keydir: std::path::PathBuf,
@@ -56,7 +67,7 @@ impl Drop for Made {
             eprintln!("GLIDEX_E2E_KEEP set: leaving VM {:?}", self.vm);
             return;
         }
-        if let Some(id) = &self.vm {
+        for id in self.vm.iter().chain(&self.jump) {
             delete_vm(&self.api, id);
         }
         if let Some(t) = &self.token {
@@ -147,6 +158,7 @@ fn a_guest_gets_its_identity_over_vsock() {
     let mut made = Made {
         api: Api::Local(API_SOCKET.into()),
         vm: None,
+        jump: None,
         credential: credential.clone(),
         token: None,
         keydir,
@@ -172,7 +184,32 @@ fn a_guest_gets_its_identity_over_vsock() {
         .expect("a service account")
         .to_string();
     made.token = Some(sa_id.clone());
-    let vm = |name: &str| make_vm(&api, name, &credential, &project, &sa_id, &key, qemu);
+    let guest = Guest {
+        api: &api,
+        credential: &credential,
+        project: &project,
+        key: &key,
+    };
+    let jump = std::env::var("GLIDEX_E2E_VIA").ok().map(|via| {
+        step("a jump VM on this host's network and the VMs'");
+        let id = guest.make(
+            &format!("gxmv-{tag}-jump"),
+            json!({ "networks": [{ "network": via }, { "network": env("GLIDEX_E2E_NETWORK", "default") }],
+                    "metadata_helper": false }),
+            None,
+        );
+        made.jump = Some(id.0.clone());
+        id.1.host
+    });
+    let mut spec = json!({
+        "service_account": sa_id,
+        "hypervisor": if qemu { "HYPERVISOR_QEMU" } else { "HYPERVISOR_CLOUD_HYPERVISOR" },
+        "networks": [{ "network": env("GLIDEX_E2E_NETWORK", "default") }],
+    });
+    if let Ok(node) = std::env::var("GLIDEX_E2E_NODE") {
+        spec["node"] = json!(node);
+    }
+    let vm = |name: &str| guest.make(name, spec.clone(), jump.clone());
     let (id, ssh) = vm(&format!("gxmv-{tag}"));
     made.vm = Some(id.clone());
 
@@ -207,14 +244,8 @@ fn a_guest_gets_its_identity_over_vsock() {
     let (id2, ssh2) = vm(&format!("gxmv-{tag}-2"));
     made.vm = Some(id2.clone());
     let cid2 = guest_cid(&ssh2);
-    if qemu {
-        // The lowest free CID: the deleted VM's, unless another QEMU VM
-        // started on this host in between.
-        eprintln!("first VM's CID {cid}, second's {cid2}");
-        assert_eq!(cid2, cid, "the freed CID was not reused");
-    } else {
-        assert_eq!(cid2, 3);
-    }
+    eprintln!("first VM's CID {cid}, second's {cid2}");
+    // The identity first: it matters more than which CID was given.
     let (inst, jwt) = ask_with_the_nic_down(&ssh2);
     assert_eq!(inst["vm_id"], id2.as_str(), "{inst}");
     let c = claims(&jwt);
@@ -222,57 +253,67 @@ fn a_guest_gets_its_identity_over_vsock() {
         c["sub"].as_str().unwrap().ends_with(&format!("/vm/{id2}")),
         "the old VM's identity reached the new one: {c}"
     );
+    if qemu {
+        // The lowest free CID: the deleted VM's, unless another QEMU VM
+        // started on this host in between.
+        assert_eq!(cid2, cid, "the freed CID was not given again");
+    } else {
+        assert_eq!(cid2, 3);
+    }
     drop(made);
 }
 
-/// Make and start a VM with `sa`, and reach it over SSH.
-fn make_vm(
-    api: &Api,
-    name: &str,
-    credential: &str,
-    project: &str,
-    sa: &str,
-    key: &std::path::Path,
-    qemu: bool,
-) -> (String, Ssh) {
-    let mut body = json!({
-        "name": name, "vcpu_count": 1, "mem_size_mib": 1024,
-        "image": env("GLIDEX_E2E_IMAGE", "ubuntu-26.04"),
-        "firmware": env("GLIDEX_E2E_FIRMWARE", "cloudhv-edk2"),
-        "root_disk_size_gib": 10, "credential": credential, "project": project,
-        "hypervisor": if qemu { "HYPERVISOR_QEMU" } else { "HYPERVISOR_CLOUD_HYPERVISOR" },
-        "service_account": sa,
-        "networks": [{ "network": env("GLIDEX_E2E_NETWORK", "default") }],
-        "kernel_image_path": "", "rootfs_path": "",
-    });
-    if let Ok(node) = std::env::var("GLIDEX_E2E_NODE") {
-        body["node"] = json!(node);
+/// What the test's VMs share: their credential, project and key.
+struct Guest<'a> {
+    api: &'a Api<'static>,
+    credential: &'a str,
+    project: &'a str,
+    key: &'a std::path::Path,
+}
+
+impl Guest<'_> {
+    /// Make and start a VM with `spec` over the defaults, and reach it over
+    /// SSH (through `jump` if given) once cloud-init is done.
+    fn make(&self, name: &str, spec: Value, jump: Option<String>) -> (String, Ssh) {
+        let mut body = json!({
+            "name": name, "vcpu_count": 1, "mem_size_mib": 1024,
+            "image": env("GLIDEX_E2E_IMAGE", "ubuntu-26.04"),
+            "firmware": env("GLIDEX_E2E_FIRMWARE", "cloudhv-edk2"),
+            "root_disk_size_gib": 10, "credential": self.credential, "project": self.project,
+            "kernel_image_path": "", "rootfs_path": "",
+        });
+        for (k, v) in spec.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let api = self.api;
+        let vm = api.ok("POST", "/vms", Some(&body));
+        let id = vm["vm"]["id"].as_str().unwrap().to_string();
+        api.ok(
+            "POST",
+            &format!("/vms/{id}/start?wait=120"),
+            Some(&json!({})),
+        );
+        // The first NIC: on the jump VM, the one this host reaches.
+        let ip = wait_for("the VM's address", Duration::from_secs(120), || {
+            let v = api.ok("GET", &format!("/vms/{id}"), None);
+            v["vm"]["nics"][0]["ipv4"].as_str().map(String::from)
+        });
+        let ssh = Ssh {
+            host: ip,
+            user: self.credential.to_string(),
+            key: self.key.to_path_buf(),
+            jump,
+        };
+        wait_for("SSH to the VM", Duration::from_secs(300), || {
+            ssh.reachable().then_some(())
+        });
+        // cloud-init enables the helper at the end of its first boot.
+        wait_for("cloud-init done", Duration::from_secs(300), || {
+            ssh.run("cloud-init status --wait >/dev/null 2>&1; test -e /var/lib/cloud/instance/boot-finished")
+                .status
+                .success()
+                .then_some(())
+        });
+        (id, ssh)
     }
-    let vm = api.ok("POST", "/vms", Some(&body));
-    let id = vm["vm"]["id"].as_str().unwrap().to_string();
-    api.ok(
-        "POST",
-        &format!("/vms/{id}/start?wait=120"),
-        Some(&json!({})),
-    );
-    let ip = wait_for("the VM's address", Duration::from_secs(120), || {
-        let v = api.ok("GET", &format!("/vms/{id}"), None);
-        v["vm"]["nics"][0]["ipv4"].as_str().map(String::from)
-    });
-    let ssh = Ssh {
-        host: ip,
-        user: credential.to_string(),
-        key: key.to_path_buf(),
-    };
-    wait_for("SSH to the VM", Duration::from_secs(300), || {
-        ssh.reachable().then_some(())
-    });
-    // cloud-init enables the helper at the end of its first boot.
-    wait_for("cloud-init done", Duration::from_secs(300), || {
-        ssh.run("cloud-init status --wait >/dev/null 2>&1; test -e /var/lib/cloud/instance/boot-finished")
-            .status
-            .success()
-            .then_some(())
-    });
-    (id, ssh)
 }

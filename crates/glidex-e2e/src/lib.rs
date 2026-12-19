@@ -146,25 +146,41 @@ pub struct Ssh {
     pub host: String,
     pub user: String,
     pub key: PathBuf,
+    /// A guest this host reaches, to reach `host` through (same user and
+    /// key): for a guest on a network no host reaches, such as OVN's.
+    pub jump: Option<String>,
 }
+
+const SSH_OPTIONS: [&str; 10] = [
+    "-o",
+    "StrictHostKeyChecking=no",
+    "-o",
+    "UserKnownHostsFile=/dev/null",
+    "-o",
+    "LogLevel=ERROR",
+    "-o",
+    "ConnectTimeout=5",
+    "-o",
+    "BatchMode=yes",
+];
 
 impl Ssh {
     fn command(&self) -> Command {
         let mut c = Command::new("ssh");
-        c.args(["-i", &self.key.display().to_string()])
-            .args([
-                "-o",
-                "StrictHostKeyChecking=no",
-                "-o",
-                "UserKnownHostsFile=/dev/null",
-                "-o",
-                "LogLevel=ERROR",
-                "-o",
-                "ConnectTimeout=5",
-                "-o",
-                "BatchMode=yes",
-            ])
-            .arg(format!("{}@{}", self.user, self.host));
+        let key = self.key.display().to_string();
+        c.args(["-i", &key]).args(SSH_OPTIONS);
+        if let Some(jump) = &self.jump {
+            // ProxyJump would not take the key along.
+            let proxy: Vec<String> = ["ssh", "-i", &key]
+                .into_iter()
+                .chain(SSH_OPTIONS)
+                .map(shell_quote)
+                .chain(["-W".into(), "%h:%p".into()])
+                .chain([shell_quote(&format!("{}@{jump}", self.user))])
+                .collect();
+            c.args(["-o", &format!("ProxyCommand={}", proxy.join(" "))]);
+        }
+        c.arg(format!("{}@{}", self.user, self.host));
         c
     }
 

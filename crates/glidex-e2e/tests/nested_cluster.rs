@@ -166,6 +166,7 @@ fn make_host(api: &Api, name: &str, credential: &str, key: &std::path::Path) -> 
         host: ip,
         user: credential.to_string(),
         key: key.to_path_buf(),
+        jump: None,
     };
     wait_for(&format!("SSH to {name}"), Duration::from_secs(300), || {
         ssh.reachable().then_some(())
