@@ -297,9 +297,30 @@ curl -s -H "$H" http://169.254.169.254/v1/glidex/token      # needs a service ac
 - Every process in the guest can ask, as on any cloud. Requests through a
   proxy in the guest (`Forwarded`, `X-Forwarded-For`) are refused.
 
-The endpoint serves VMs on single-host NAT networks, on any node of a
-cluster; OVN networks and isolated or bridged networks come later. A NAT
-network's guests reach the host's own API only if the network allows it
+The endpoint answers over two channels, at the same address:
+
+- **Over vsock, through `glidex-meta`.** Every VM has a virtio-vsock
+  device. The seed glidex generates installs `glidex-meta`, a small
+  helper that, in the guest, puts `169.254.169.254` on its own interface
+  (`glidex-meta0`) and passes each request to the host over vsock. The VM
+  is known from its device, so this works on **any network, or none**:
+  OVN, isolated, bridged, DPDK, or no NIC at all, and whatever the
+  guest's firewall does. It is installed at the VM's first boot; to
+  leave it out, create the VM with `"metadata_helper": false` (`gxctl vm
+  create --no-metadata-helper`). In the guest, `systemctl status
+  glidex-meta` shows it; it starts only when the VM has a vsock device.
+- **Over the network**, for guests without the helper (an image whose
+  seed you made yourself, or a VM created with it off): on single-host
+  NAT networks, on any node of a cluster. OVN, isolated and bridged
+  networks need the helper.
+
+A VM whose image you build yourself can run the helper too: the static
+binary is built from `crates/glidex-meta` (CI keeps both architectures
+as an artifact), and it needs only the unit described in
+`spec/29-workload-identity.md` §7.2.
+
+A NAT network's guests reach the host's own API only if the network
+allows it
 ([The host from a NAT network](networks.md#the-host-from-a-nat-network)).
 
 ### Networks

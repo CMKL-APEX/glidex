@@ -401,10 +401,12 @@ W10 keeps the token and audit formats ready for this; the grants
   identity token with `curl`, verify it against the JWKS, get a glidex
   token and list their own project; a request on another VM's port
   can't get the first VM's token.
-- Functional over vsock (WI1c): on each hypervisor, a VM with no network
-  and one on an OVN network on an agent node get an identity token
-  through `glidex-meta`; a VM that started after another stopped and
-  took its CID gets only its own tokens.
+- Functional over vsock (WI1c): on each hypervisor, a VM gets its
+  instance and an identity token through `glidex-meta` with its NIC
+  down, so with no network (the test reaches the guest over SSH before
+  and after); and one on an OVN network on an agent node; a VM that
+  started after another stopped and took its CID gets only its own
+  tokens (`glidex-e2e`'s `metadata_vsock.rs`).
 - Interop checks (spec/20-idp-checks.md style): AWS `AssumeRoleWithWebIdentity`
   and Vault's JWT auth accept an identity token.
 
@@ -454,7 +456,7 @@ WI1c's tasks, one PR each:
    looks a VM up by id or CID; the same rules as on the network.
 3. **`glidex-meta`** *(done)*. The crate, static builds for both architectures,
    the guest unit; its delivery (W16); the installer and packaging.
-4. **Checks and docs.** §10's vsock functional tests on both
+4. **Checks and docs** *(written; the checks not run yet)*. §10's vsock functional tests on both
    hypervisors, an OVN network on an agent node among them; the user
    guide's page on workload identity; 09-networking.md and
    11-security.md (§11).
@@ -613,7 +615,16 @@ vsock already serves OVN guests, and eBPF is for guests without it.
 | Installer and packaging | `glidex-install` builds it for `<arch>-unknown-linux-musl` with `rust-lld` and installs it `0644` in `/usr/local/share/glidex/glidex-meta`, with metad only; a failed build is a note, not a failed install. CI's `guest-helper` job builds both architectures, checks they are static and under 1 MiB, and keeps them and their `SHA256SUMS` as the run's artifact |
 | Tests | `glidex-meta`'s own (over the kernel's loopback vsock: bytes both ways; skipped where the kernel has none); `user_data_installs_the_metadata_helper_beside_the_agent`; `seed_image_holds_the_pylon_guest_agent` (both in one seed image); `the_guest_helper_is_built_static_for_the_hosts_arch`; gxctl's `create_flags` |
 
-Not yet: no guest has run the helper; the functional tests are task 4.
+**Task 4**, checks and docs:
+
+| Spec | Code |
+|---|---|
+| The functional test (§10) | `glidex-e2e/tests/metadata_vsock.rs` (ignored): the helper active, `169.254.169.254/32` on `glidex-meta0` and routed locally, the guest's CID (3 under Cloud Hypervisor); `/v1/instance` and an identity token with the guest's NIC down; a second VM after the first is deleted gets its own identity and, under QEMU, the freed CID. `GLIDEX_E2E_HYPERVISOR`, `GLIDEX_E2E_FIRMWARE` and `GLIDEX_E2E_NODE` pick the hypervisor and the node (an agent, for OVN) |
+| Docs | The user guide's workload identity section (vms.md: the two channels, `metadata_helper`); the operator guide's `glidex-metad` row; organization.md; 11-security.md §3 (how the endpoint knows the VM); 09-networking.md §9 (metadata per network kind) |
+
+Not yet: the functional test has not run on a host (it needs this
+build installed there: not run yet on either hypervisor, nor on an OVN
+network on an agent node).
 The release file of W16: CI builds it, but nothing attaches it to a
 GitHub release yet. The web UI has no control for `metadata_helper`.
 cloud-init writes files once per instance id (the VM's id), so the
