@@ -8,7 +8,7 @@
 //! `vhost-vsock` registers the CID with the host kernel: it must be unique
 //! on the host, so each QEMU instance gets one of its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// The guest's CID under Cloud Hypervisor: the first a guest may have
 /// (0–2 are the hypervisor, local and host).
@@ -50,6 +50,28 @@ pub fn allocate(used: &BTreeSet<u32>) -> Option<u32> {
     (next < u32::MAX).then_some(next)
 }
 
+/// A QEMU CID for `vm`: the lowest held neither by an instance record
+/// (`recorded`: every VM's id and its instance's CID) nor by another
+/// launch in `taken`, the CIDs this node gave out that no record holds yet.
+/// `taken` forgets a VM once it is gone or its record holds the CID, so a
+/// deleted VM's CID is free again.
+pub fn assign(
+    vm: &str,
+    recorded: &HashMap<&str, Option<u32>>,
+    taken: &mut HashMap<String, u32>,
+) -> Option<u32> {
+    taken.retain(|id, _| matches!(recorded.get(id.as_str()), Some(None)));
+    let used: BTreeSet<u32> = recorded
+        .iter()
+        .filter(|(id, _)| **id != vm)
+        .filter_map(|(_, c)| *c)
+        .chain(taken.iter().filter(|(id, _)| *id != vm).map(|(_, c)| *c))
+        .collect();
+    let cid = allocate(&used)?;
+    taken.insert(vm.to_string(), cid);
+    Some(cid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +83,29 @@ mod tests {
         assert_eq!(allocate(&[3, 4, 6].into()), Some(5));
         assert_eq!(allocate(&[3, 4, 5].into()), Some(6));
         assert_eq!(allocate(&[u32::MAX - 1].into()), Some(3));
+    }
+
+    #[test]
+    fn a_deleted_vms_cid_is_given_again() {
+        let mut taken = HashMap::new();
+        let mut recorded: HashMap<&str, Option<u32>> = [("a", None), ("b", None)].into();
+        // Two launches before either record holds its CID.
+        assert_eq!(assign("a", &recorded, &mut taken), Some(3));
+        assert_eq!(assign("b", &recorded, &mut taken), Some(4));
+        // A retried launch of `a` keeps no second CID.
+        assert_eq!(assign("a", &recorded, &mut taken), Some(3));
+        // `a`'s record holds 3; then `a` is deleted.
+        recorded.insert("a", Some(3));
+        recorded.insert("c", None);
+        assert_eq!(assign("c", &recorded, &mut taken), Some(5));
+        assert!(!taken.contains_key("a"));
+        recorded.remove("a");
+        recorded.insert("d", None);
+        assert_eq!(assign("d", &recorded, &mut taken), Some(3));
+        // A VM gone before its record held a CID frees it too.
+        recorded.remove("b");
+        recorded.insert("e", None);
+        assert_eq!(assign("e", &recorded, &mut taken), Some(4));
+        assert_eq!(taken.len(), 3, "{taken:?}");
     }
 }

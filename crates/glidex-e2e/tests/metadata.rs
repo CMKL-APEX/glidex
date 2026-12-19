@@ -324,6 +324,7 @@ fn make_vm(
         host: ip,
         user: credential.to_string(),
         key: key.to_path_buf(),
+        jump: None,
     };
     wait_for("SSH to the VM", Duration::from_secs(300), || {
         ssh.reachable().then_some(())

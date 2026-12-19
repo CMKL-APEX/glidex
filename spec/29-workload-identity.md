@@ -401,10 +401,13 @@ W10 keeps the token and audit formats ready for this; the grants
   identity token with `curl`, verify it against the JWKS, get a glidex
   token and list their own project; a request on another VM's port
   can't get the first VM's token.
-- Functional over vsock (WI1c): on each hypervisor, a VM with no network
-  and one on an OVN network on an agent node get an identity token
-  through `glidex-meta`; a VM that started after another stopped and
-  took its CID gets only its own tokens.
+- Functional over vsock (WI1c): on each hypervisor, a VM gets its
+  instance and an identity token through `glidex-meta` with its NIC
+  down, so with no network (the test reaches the guest over SSH before
+  and after); and one on an OVN network on an agent node (reached through a jump VM,
+  as no host reaches an OVN guest); a VM that
+  started after another stopped and took its CID gets only its own
+  tokens (`glidex-e2e`'s `metadata_vsock.rs`).
 - Interop checks (spec/20-idp-checks.md style): AWS `AssumeRoleWithWebIdentity`
   and Vault's JWT auth accept an identity token.
 
@@ -454,7 +457,8 @@ WI1c's tasks, one PR each:
    looks a VM up by id or CID; the same rules as on the network.
 3. **`glidex-meta`** *(done)*. The crate, static builds for both architectures,
    the guest unit; its delivery (W16); the installer and packaging.
-4. **Checks and docs.** §10's vsock functional tests on both
+4. **Checks and docs** *(done; the host check passed, but for QEMU's CID
+   reuse, which waits for the next rollout: §15)*. §10's vsock functional tests on both
    hypervisors, an OVN network on an agent node among them; the user
    guide's page on workload identity; 09-networking.md and
    11-security.md (§11).
@@ -585,11 +589,11 @@ networks too, once it handles ARP for `169.254.169.254` and the
 DPDK-port exclusion. It comes after WI1c (W14): with `glidex-meta`,
 vsock already serves OVN guests, and eBPF is for guests without it.
 
-**WI1c** (vsock): tasks 1 to 3 of 4 implemented; designed in §7.2 and W14–W17.
+**WI1c** (vsock): tasks 1 to 4 implemented; designed in §7.2 and W14–W17.
 
 | Spec | Code |
 |---|---|
-| The device and CIDs (§7.2) | `crate::vsock` (`HYBRID_GUEST_CID`, `METADATA_PORT`, `allocate`); `VmConfig.vsock` (`VsockBinding`, never persisted), filled by `VmManager::vsock_binding` at launch; `--vsock cid=3,socket=<VM dir>/vsock.sock` (`cloud_hypervisor::args`, so Pylon too) and `-device vhost-vsock-pci,guest-cid=<cid>` (`qemu.rs`); `InstanceRef.vsock_cid` and `LaunchFile.vsock_cid` (QEMU's only), read back by `adopted_ref`; `LaunchFile.vsock_socket`, which the shim clears before and after the hypervisor |
+| The device and CIDs (§7.2) | `crate::vsock` (`HYBRID_GUEST_CID`, `METADATA_PORT`, `allocate`, `assign`: a launch's CID is held until its instance record holds it or its VM is gone); `VmConfig.vsock` (`VsockBinding`, never persisted), filled by `VmManager::vsock_binding` at launch; `--vsock cid=3,socket=<VM dir>/vsock.sock` (`cloud_hypervisor::args`, so Pylon too) and `-device vhost-vsock-pci,guest-cid=<cid>` (`qemu.rs`); `InstanceRef.vsock_cid` and `LaunchFile.vsock_cid` (QEMU's only), read back by `adopted_ref`; `LaunchFile.vsock_socket`, which the shim clears before and after the hypervisor |
 | Access (W17) | `DeviceAllow=/dev/vhost-vsock rw` in `glidex-vm@.service`; `devaccess::vm_can_open` decides whether a QEMU VM gets the device |
 | Forks | `ForkMapping.vsock`, rewritten in `fork_dir::rewrite` |
 | Tests | `vsock::tests`, `the_vsock_device_is_on_the_command_line` (Cloud Hypervisor), `the_vsock_device_has_the_instances_cid` (QEMU), `cloud_hypervisor_parses_the_full_command_line` (with the device), `the_vsock_socket_is_the_forks` |
@@ -613,7 +617,30 @@ vsock already serves OVN guests, and eBPF is for guests without it.
 | Installer and packaging | `glidex-install` builds it for `<arch>-unknown-linux-musl` with `rust-lld` and installs it `0644` in `/usr/local/share/glidex/glidex-meta`, with metad only; a failed build is a note, not a failed install. CI's `guest-helper` job builds both architectures, checks they are static and under 1 MiB, and keeps them and their `SHA256SUMS` as the run's artifact |
 | Tests | `glidex-meta`'s own (over the kernel's loopback vsock: bytes both ways; skipped where the kernel has none); `user_data_installs_the_metadata_helper_beside_the_agent`; `seed_image_holds_the_pylon_guest_agent` (both in one seed image); `the_guest_helper_is_built_static_for_the_hosts_arch`; gxctl's `create_flags` |
 
-Not yet: no guest has run the helper; the functional tests are task 4.
+**Task 4**, checks and docs:
+
+| Spec | Code |
+|---|---|
+| The functional test (§10) | `glidex-e2e/tests/metadata_vsock.rs` (ignored): the helper active, `169.254.169.254/32` on `glidex-meta0` and routed locally, the guest's CID (3 under Cloud Hypervisor); `/v1/instance` and an identity token with the guest's NIC down; a second VM after the first is deleted gets its own identity and, under QEMU, the freed CID. `GLIDEX_E2E_HYPERVISOR`, `GLIDEX_E2E_FIRMWARE`, `GLIDEX_E2E_NODE` and `GLIDEX_E2E_NETWORK` pick the hypervisor, the node and the network; with `GLIDEX_E2E_VIA` (a network this host reaches) it makes a jump VM on both networks and reaches the VMs through it (`Ssh.jump` in `glidex-e2e`), since no host reaches a guest on an OVN network |
+| A deleted VM's CID given again | The host check found a QEMU launch's CID held in `VmManager.vsock_cids` until the control plane restarted, so a new VM never got a deleted one's; `vsock::assign` now forgets it. Tested by `vsock::tests::a_deleted_vms_cid_is_given_again` |
+| Docs | The user guide's workload identity section (vms.md: the two channels, `metadata_helper`); the operator guide's `glidex-metad` row; organization.md; 11-security.md §3 (how the endpoint knows the VM); 09-networking.md §9 (metadata per network kind) |
+
+### Host check (WI1c task 4)
+
+2026-12-19, 21:19–22:48 +07, glidex `9102dd0e` (main at #912) on the
+three-server test cluster with one agent, run from one of the servers
+with `metadata_vsock.rs` at #913's head (the test, not the control plane,
+changed since). Each run made its own credential, service account and
+VMs (`ubuntu-26.04`, project `default`) and deleted them. The full logs
+are in glidex-apex.
+
+| # | Run | Result |
+|---|---|---|
+| V1 | Cloud Hypervisor, on a node NAT network of the server | **Pass:** helper active, `169.254.169.254/32` on `glidex-meta0` and routed locally, CID 3; `/v1/instance` and an identity token for the VM and its service account with the NIC down; a second VM after the first was deleted got only its own identity, CID 3. (A first attempt didn't start: the cluster has no network named `default`, the test's default then.) |
+| V2 | QEMU (OVMF), same network | **Pass but for CID reuse:** CID 3, the instance and identity with the NIC down; the second VM got its own identity (checked in a rerun, after the test was changed to check the identity before the CID), but CID 4 (and 6 after 5 in the rerun), not the freed one: fixed in #913 (`vsock::assign`). Reuse on a host is not shown yet: it needs the fix installed. |
+| V3 | Cloud Hypervisor on the agent node, on an OVN network, reached through a jump VM on the server | **Pass:** as V1, the guest on the agent node, CID 3 both times. (A first attempt without the jump VM timed out on SSH: no host reaches an OVN guest.) |
+
+Not yet: V2's CID reuse on a host, after the next rollout.
 The release file of W16: CI builds it, but nothing attaches it to a
 GitHub release yet. The web UI has no control for `metadata_helper`.
 cloud-init writes files once per instance id (the VM's id), so the
