@@ -203,20 +203,17 @@ mod tests {
         ok.then_some((fd, addr.svm_port))
     }
 
-    #[test]
-    fn a_connection_is_relayed_to_vsock_both_ways() {
-        let Some((server, port)) = vsock_listener() else {
-            eprintln!("no vsock here; skipped");
-            return;
+    /// The next connection on `server`, failing the test after 10 s
+    /// rather than hanging it.
+    fn accept(server: &OwnedFd) -> File {
+        let mut pfd = libc::pollfd {
+            fd: server.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
         };
-        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = tcp.local_addr().unwrap();
-        std::thread::spawn(move || serve(tcp, libc::VMADDR_CID_LOCAL, port));
-
-        let mut client = TcpStream::connect(addr).unwrap();
-        client.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
-        client.shutdown(Shutdown::Write).unwrap();
-
+        // SAFETY: one valid pollfd for the call.
+        let ready = unsafe { libc::poll(&mut pfd, 1, 10_000) };
+        assert_eq!(ready, 1, "no vsock connection within 10 s");
         // SAFETY: accept on the listening descriptor; the result is owned.
         let conn = unsafe {
             libc::accept(
@@ -227,7 +224,39 @@ mod tests {
         };
         assert!(conn >= 0, "accept: {}", std::io::Error::last_os_error());
         // SAFETY: fresh descriptor from accept.
-        let mut conn = File::from(unsafe { OwnedFd::from_raw_fd(conn) });
+        File::from(unsafe { OwnedFd::from_raw_fd(conn) })
+    }
+
+    #[test]
+    fn a_connection_is_relayed_to_vsock_both_ways() {
+        let Some((server, port)) = vsock_listener() else {
+            eprintln!("no vsock here; skipped");
+            return;
+        };
+        // A kernel may bind vsock without a loopback transport to reach
+        // it (GitHub's arm runners): skip there rather than wait.
+        match connect(libc::VMADDR_CID_LOCAL, port) {
+            Ok(probe) => {
+                drop(probe);
+                drop(accept(&server));
+            }
+            Err(e) => {
+                eprintln!("no loopback vsock here ({e}); skipped");
+                return;
+            }
+        }
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap();
+        std::thread::spawn(move || serve(tcp, libc::VMADDR_CID_LOCAL, port));
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+
+        let mut conn = accept(&server);
         let mut got = Vec::new();
         conn.read_to_end(&mut got).unwrap();
         assert_eq!(got, b"GET / HTTP/1.1\r\n\r\n");
