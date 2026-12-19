@@ -808,8 +808,11 @@ fn merge3(
             for (k, ev) in e {
                 let v = match (r.get(&k), s.remove(&k)) {
                     (Some(rv), Some(sv)) => merge3(sv, rv, ev),
+                    // One the store has since removed and the writer left as
+                    // it read it stays removed (#914).
+                    (Some(rv), None) if *rv == ev => continue,
                     // A key the writer added, or one the store has since
-                    // removed: the writer's.
+                    // removed and the writer changed: the writer's.
                     _ => ev,
                 };
                 s.insert(k, v);
@@ -1189,6 +1192,16 @@ mod tests {
         );
         // A writer that changed nothing writes the stored record.
         assert_eq!(merge3(stored.clone(), &read, read.clone()), stored);
+        // #914: a key the store has since removed stays removed unless the
+        // writer changed it; brought back, a migration target's write of
+        // its step differed from the leader's record in more than the step.
+        let read = json!({"s": {"op": "evacuate", "m": {"phase": 1}, "gone": 1}});
+        let stored = json!({"s": {"m": {"phase": 1}}});
+        let edited = json!({"s": {"op": "evacuate", "m": {"phase": 2}, "gone": 2}});
+        assert_eq!(
+            merge3(stored, &read, edited),
+            json!({"s": {"m": {"phase": 2}, "gone": 2}})
+        );
     }
 
     /// A commit reserves a NIC's address only for a MAC no other VM's NIC
