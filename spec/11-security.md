@@ -100,6 +100,21 @@ compromised control plane can do:
 The shim's `shim.sock` is `0600` in the VM's `0700` directory and checks
 `SO_PEERCRED`.
 
+**The metadata endpoint** (29-workload-identity.md §7) answers a guest
+for the VM it is, which glidex knows from where the request came, never
+from what the guest says: on node NAT networks from the VM port the
+packet entered by, and over vsock from the device. A Cloud Hypervisor
+guest's vsock connection reaches its own shim's socket
+(`vsock.sock_8775`, `0600`), and the shim names the VM to
+`glidex-metad`'s relay socket, which takes only connections from the
+user the shims run as (`SO_PEERCRED`); every Cloud Hypervisor guest has
+CID 3, so the CID says nothing there. A QEMU guest's CID is unique on
+the host while its instance runs, and the control plane answers a CID
+only when exactly one running VM on the node holds it. `glidex-metad`
+holds no key and reaches the control plane only over `metad.sock`,
+which only its user may use. The guest helper `glidex-meta` is a pure
+relay: it adds nothing to a request and holds nothing.
+
 ## 4. Identities and processes
 
 ```

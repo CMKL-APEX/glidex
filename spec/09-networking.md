@@ -930,6 +930,12 @@ for one address to whichever port answered first.
 - `detach_vm_port`: `--if-exists del-port`, `ip link del <tap>`, remove
   the socket. Idempotent.
 
+- **Metadata.** `169.254.169.254` is served on node NAT networks by
+  netd's mark and DNAT to `glidex-metad` (29-workload-identity.md §7.1).
+  On other networks (OVN, isolated, bridged, DPDK) a guest reaches it
+  over vsock through `glidex-meta` (§7.2), which no network rule
+  touches: the address is local in the guest.
+
 ### 9.1 Port security (decisions 18–20)
 
 Task 1 of M10 (§15) is built: the default checks below. netd installs,
