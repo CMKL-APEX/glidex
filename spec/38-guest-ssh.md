@@ -1,7 +1,7 @@
 # SSH to guests over vsock
 
-Status: **draft** (2026-12-19). The person steering asked for this. Open
-questions are in §10. Depends on
+Status: **design settled** (2026-12-19). The person steering asked for this
+and settled §10's questions the same day (D4, D6, D11). Depends on
 [29-workload-identity.md](29-workload-identity.md) WI1c task 1, which
 gives every VM a vsock device (#909). Extends
 [02-console.md](02-console.md) (a second way into a VM, relayed like the
@@ -69,13 +69,14 @@ Non-goals:
 | D1 | **The guest's own `sshd` on vsock port 22.** glidex connects to guest port 22, and only port 22. | A system `sshd` is what guests already run and patch. systemd ≥ 256 binds it to vsock by default (§0 #2). A fixed port means the relay can't be used to reach anything else the guest listens on over vsock. |
 | D2 | **The VM's node opens the guest port.** Cloud Hypervisor and Pylon: connect to `<VM dir>/vsock.sock`, write `CONNECT 22\n`, and read the `OK <port>\n` line before relaying. QEMU: `AF_VSOCK` connect to `(vsock_cid, 22)`. The node's control plane does this, not the shim (§4). | The node is where the socket and the CID are. The protocol is Cloud Hypervisor's documented one, also used by systemd's `vsock-mux`. |
 | D3 | **Relayed like the console.** The client opens a byte stream to any server, which authorizes it and relays it to the VM's node over :8842 with its own certificate (14-clustering.md §8.4, D35). The node accepts only a server certificate. | One path, already reviewed and tested: no new port and no new trust. An agent never takes a client connection. |
-| D4 | **A new action, `openSsh`, in the `vm.console` group.** Whoever may open the console may open SSH, and a site policy can forbid either one alone (11-security.md §7.6). | Both give a login prompt into the guest, and the guest's login still decides. A separate action keeps them apart where a site wants them apart, such as SSH only from the campus range. See §10 Q1. |
+| D4 | **A new action, `openSsh`, in the `vm.console` group.** Whoever may open the console may open SSH, and a site policy can forbid either one alone (11-security.md §7.6). | Both give a login prompt into the guest, and the guest's login still decides. A separate action keeps them apart where a site wants them apart, such as SSH only from the campus range. *Decided 2026-12-19* (§10 Q1). |
 | D5 | **Keys stay where they are.** The guest accepts the keys its `authorized_keys` holds, from the VM's credential (08-credentials.md) or the image. glidex stores no private key and issues no SSH certificate in this spec (§9). | Two independent locks. A glidex permission alone doesn't open a shell, and a stolen key alone doesn't reach a VM on a NAT network. |
-| D6 | **Older guests get a socket unit from glidex's seed.** Where glidex generates the cloud-init seed, it adds `glidex-ssh-vsock.socket` (`ListenStream=vsock::22`, `Accept=yes`) and a per-connection service running `sshd -i`. It is enabled only if the guest's systemd is older than 256 and `sshd` is installed; on systemd ≥ 256 the generator already does this. `vsock_ssh: false` on the VM leaves the unit out. See §10 Q2 and Q3. | Ubuntu 24.04 guests, glidex's most common image today, have systemd 255. A unit that checks the version avoids a second listener where the generator runs. |
+| D6 | **Older guests get a socket unit from glidex's seed.** Where glidex generates the cloud-init seed, it adds `glidex-ssh-vsock.socket` (`ListenStream=vsock::22`, `Accept=yes`) and a per-connection service running `sshd -i`. It is enabled only if the guest's systemd is older than 256 and `sshd` is installed; on systemd ≥ 256 the generator already does this. `vsock_ssh: false` on the VM leaves the unit out. *Decided 2026-12-19* (§10 Q2). | Ubuntu 24.04 guests, glidex's most common image today, have systemd 255. A unit that checks the version avoids a second listener where the generator runs. |
 | D7 | **The client side is `gxctl`.** `gxctl vm ssh <vm> [ssh args…]` runs the user's `ssh` with `ProxyCommand` set to `gxctl vm ssh-proxy <vm id>`, which relays stdin and stdout to the stream. It sets `HostKeyAlias=glidex-vm-<vm id>`, so the guest's host key is remembered per VM, not per address. `gxctl vm ssh-config` prints a `Host` block for a user's `~/.ssh/config`, so plain `ssh`, `scp` and `rsync` work. | The user's own `ssh`: their agent, their keys, their `known_hosts`. A VM's id is stable across moves and nodes, and an address isn't. |
 | D8 | **The stream is a bidi RPC, `VmService.OpenSsh`, plus a WebSocket**, `GET /vms/{id}/ssh/ws`, for clients without gRPC. Raw bytes in both directions, no framing of SSH's own. Between server and node, an upgraded `GET /cluster/v1/vms/{id}/ssh`, as for the console. | The console has both forms (02-console.md), and gxctl already speaks the RPC one. |
 | D9 | **Audited: one record at open** (who, the VM, its node, the source address) **and one at close** (duration, bytes each way, who ended it). No content: it is encrypted end to end. | A console open is audited through its ticket's `POST` (a `GET`, such as the WebSocket, isn't audited by default); SSH has no ticket, so its handlers call `audit_always`. Bytes and duration help spot a large copy out. |
 | D10 | **Limits:** at most 8 open sessions per VM and 256 per server, both settings. A session ends when its VM stops, is deleted, migrates or is placed elsewhere, and the stream says why. | The leader already carries console relays (14-clustering.md §4's scale table). A live migration resets the vsock transport, so a session can't survive it anyway. |
+| D11 | **D6's unit is on by default** wherever glidex generates the seed, as the metadata helper is (29-workload-identity.md W16). `vsock_ssh: false` leaves it out. *Decided 2026-12-19* (§10 Q3). | Guests on systemd ≥ 256 listen by default anyway, so on by default gives every glidex-seeded guest the same behaviour. The guest's key check still decides who logs in. |
 
 ## 3. Guest side
 
@@ -85,7 +86,7 @@ Non-goals:
   the version check fails, so an image upgraded to ≥ 256 later keeps
   working through the generator.
 - **Images glidex doesn't seed:** the docs give the two unit files.
-- **Turning it off:** `vsock_ssh: false` leaves out D6's unit.
+- **Turning it off:** D6's unit is on by default (D11); `vsock_ssh: false` leaves it out.
   `systemd.ssh_auto=no` on the kernel command line, or masking
   `sshd-vsock.socket` in the image, stops the generator's listener.
   glidex can't turn off a guest's own listener; the guest decides
@@ -210,22 +211,17 @@ Non-goals:
 
 ## 10. Open questions
 
-1. **`openSsh` in `vm.console`** (D4), so every role that opens the
-   console opens SSH. Or a group of its own, `vm.ssh`, held by
-   `role.operator` too, so a custom role can hold one without the
-   other.
-2. **D6's unit for systemd < 256.** Is it worth carrying, or should SSH
-   simply need systemd ≥ 256 in the guest? Ubuntu 24.04 is the main
-   case.
-3. **On by default.** Should D6's unit be on by default where glidex
-   seeds (as W16's helper is), or opt-in per VM? The generator on
-   systemd ≥ 256 is on by default regardless.
+None. Settled on 2026-12-19:
+
+1. `openSsh` is in `vm.console`, not a group of its own (D4).
+2. glidex carries D6's unit for guests on systemd < 256 (D6).
+3. D6's unit is on by default where glidex seeds (D11).
 
 ## 11. Milestones
 
 | | What | Shows |
 |---|---|---|
-| **GS0** | This spec, its open questions settled. | |
+| **GS0** | This spec, its open questions settled (2026-12-19). | |
 | **GS1** | The node side: `/cluster/v1/vms/{id}/ssh`, D2's handshake for each backend, limits, and the close reasons. | A cluster test relays bytes to a fake guest socket. |
 | **GS2** | The API: `OpenSsh` and the WebSocket, `openSsh` in Cedar, audit, errors. | API tests for each role, and a site policy. |
 | **GS3** | gxctl: `vm ssh`, `vm ssh-proxy`, `vm ssh-config`. Docs: a user guide page and the operator's policy example. | The functional test on Cloud Hypervisor and QEMU. |
@@ -240,4 +236,4 @@ GS1 needs #909 merged. GS4 is independent of GS1–GS3.
 |---|---|
 | Spec \| Code | Nothing built. |
 | Tests | None yet. |
-| Not yet | GS0–GS5. |
+| Not yet | GS1–GS5 (GS0 is this spec). |
