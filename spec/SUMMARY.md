@@ -21,6 +21,7 @@
 - [Datastores](24-storage.md)
 - [Credentials](08-credentials.md)
 - [Console](02-console.md)
+- [SSH to guests over vsock](38-guest-ssh.md)
 - [Metering](13-metering.md)
 
 # Networking
