@@ -473,6 +473,10 @@ message Vm {
   // A fork not yet restored from its checkpoint: its first launch
   // restores it.
   bool restore_pending = 51 [json_name = "restore_pending"];
+  // False: the generated seed leaves out `glidex-meta`, the guest helper
+  // for the vsock metadata channel (spec/29-workload-identity.md W16).
+  // Unset: it is on the seed.
+  optional bool metadata_helper = 52 [json_name = "metadata_helper"];
 }
 
 // What a fork was made from.
@@ -629,6 +633,10 @@ message CreateVmRequest {
   optional uint32 min_vcpus = 36 [json_name = "min_vcpus"];
   optional uint32 max_vcpus = 37 [json_name = "max_vcpus"];
   optional uint32 cpu_weight = 38 [json_name = "cpu_weight"];
+  // False: leave `glidex-meta`, the guest helper for the vsock metadata
+  // channel, off the generated seed (spec/29-workload-identity.md W16).
+  // Default: on.
+  optional bool metadata_helper = 39 [json_name = "metadata_helper"];
 }
 
 // The answer to a VM write (§12.3).

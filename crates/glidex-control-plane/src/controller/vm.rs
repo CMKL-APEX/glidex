@@ -1381,6 +1381,17 @@ impl VmManager {
                 tracing::warn!(vm_id = %vm.id, path, "no Pylon guest agent on this host; pylond won't see the guest's demand");
             }
         }
+        // On by default; the guest unit starts it only with a vsock device.
+        if config.metadata_helper != Some(false) {
+            let path = crate::vsock::GUEST_HELPER;
+            seed.metadata_helper = blocking(move || std::fs::read(path))
+                .await?
+                .ok()
+                .map(std::sync::Arc::new);
+            if seed.metadata_helper.is_none() {
+                tracing::info!(vm_id = %vm.id, path, "no glidex-meta on this host; the guest's metadata goes over the network only");
+            }
+        }
         if seed.ssh_authorized_keys.is_empty() && seed.passwd_hash.is_none() {
             tracing::info!(vm_id = %vm.id, "VM has no login credential; the guest has no way to log in");
         }

@@ -28,6 +28,10 @@ const PYLON_VERSION: &str = "v0.0.12";
 /// Where the guest agent goes: the control plane puts it in Pylon VMs'
 /// seed disks (spec/30-pylon.md P19).
 const PYLON_GUEST_AGENT: &str = "/usr/local/share/glidex/pylon-guest-agent";
+/// `glidex-meta`, the guest helper, built static for this host's
+/// architecture: the control plane puts it on the seeds it generates
+/// (spec/29-workload-identity.md W16; `glidex_control_plane::vsock::GUEST_HELPER`).
+const GUEST_HELPER: &str = "/usr/local/share/glidex/glidex-meta";
 /// Each Pylon release asset, where it is installed, its mode and its
 /// sha256. x86_64 only.
 const PYLON_ASSETS: [(&str, &str, &str, &str); 3] = [
@@ -213,6 +217,9 @@ fn main() -> Result<()> {
         let bun = install_bun(&platform)?;
         check_kvm();
         build_project(&cargo, &opts)?;
+        if guest_helper_wanted(&opts) {
+            build_guest_helper(&cargo, &platform);
+        }
         build_ui(&bun)?;
     }
 
@@ -225,6 +232,9 @@ fn main() -> Result<()> {
     install_cloud_hypervisor(&platform, opts.assets.as_deref())?;
     install_pylon(&opts, &platform, &mut changed)?;
     install_binaries(&opts, &user_home, &mut changed)?;
+    if guest_helper_wanted(&opts) {
+        install_guest_helper(&platform)?;
+    }
     install_ui_assets()?;
     // Our own home, not SUDO_USER's: a root run mustn't leave root-owned
     // files in the user's ~/.glidex.
@@ -3028,6 +3038,87 @@ fn build_project(cargo: &str, opts: &Options) -> Result<()> {
     section("Building glidex");
     run_in(cargo, &build_args(opts), &workspace_root())?;
     println!("{}", "Build successful".green());
+    Ok(())
+}
+
+/// The guest helper serves metad's vsock channel, so it goes with metad.
+fn guest_helper_wanted(opts: &Options) -> bool {
+    opts.networking && opts.services
+}
+
+/// The static (musl) target the guest helper is built for: guests run on
+/// the host's architecture.
+fn guest_helper_target(platform: &Platform) -> String {
+    format!("{}-unknown-linux-musl", platform.arch)
+}
+
+/// Where cargo puts the guest helper for `platform`.
+fn guest_helper_built(platform: &Platform) -> PathBuf {
+    target_dir()
+        .join(guest_helper_target(platform))
+        .join("release/glidex-meta")
+}
+
+/// Build `glidex-meta` static, linked by Rust's own `rust-lld` so no musl
+/// toolchain is needed. Without it guests' metadata still goes over the
+/// network, so a failure is a note, not the end of the install.
+fn build_guest_helper(cargo: &str, platform: &Platform) {
+    section("Building the guest helper");
+    let target = guest_helper_target(platform);
+    // Beside the cargo `install_rust` found, as that may not be on PATH.
+    let rustup = match Path::new(cargo).parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => {
+            dir.join("rustup").to_string_lossy().into_owned()
+        }
+        _ => "rustup".to_string(),
+    };
+    if (Path::new(&rustup).exists() || command_exists(&rustup))
+        && let Err(e) = run(&rustup, &["target", "add", &target])
+    {
+        println!("{} could not add {}: {:#}", "Note:".yellow(), target, e);
+    }
+    let linker_var = format!(
+        "CARGO_TARGET_{}_LINKER",
+        target.to_uppercase().replace('-', "_")
+    );
+    let status = Command::new(cargo)
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "glidex-meta",
+            "--target",
+            &target,
+        ])
+        .env(linker_var, "rust-lld")
+        .current_dir(workspace_root())
+        .status();
+    match status {
+        Ok(s) if s.success() => println!("{}", "Guest helper built".green()),
+        other => println!(
+            "{} the guest helper did not build ({:?}); guests will reach metadata over the network only",
+            "Note:".yellow(),
+            other
+        ),
+    }
+}
+
+fn install_guest_helper(platform: &Platform) -> Result<()> {
+    let built = guest_helper_built(platform);
+    if !built.exists() {
+        println!(
+            "{} no {}; guests will reach metadata over the network only",
+            "Note:".yellow(),
+            built.display()
+        );
+        return Ok(());
+    }
+    // Read by the control plane, never run on the host.
+    if install_if_changed(&built, GUEST_HELPER, "0644")? {
+        println!("{} {}", "Updated:".green(), GUEST_HELPER);
+    } else {
+        println!("{} {}", "Up to date:".green(), GUEST_HELPER);
+    }
     Ok(())
 }
 
@@ -6513,6 +6604,25 @@ mod tests {
         ] {
             assert!(s.lines().any(|l| l == line), "missing {line:?}");
         }
+    }
+
+    #[test]
+    fn the_guest_helper_is_built_static_for_the_hosts_arch() {
+        let arm = Platform {
+            os: "linux",
+            arch: "aarch64",
+        };
+        assert_eq!(guest_helper_target(&arm), "aarch64-unknown-linux-musl");
+        assert!(
+            guest_helper_built(&arm).ends_with("aarch64-unknown-linux-musl/release/glidex-meta")
+        );
+        // With metad only.
+        assert!(guest_helper_wanted(&Options::default()));
+        let no_services = Options {
+            services: false,
+            ..Options::default()
+        };
+        assert!(!guest_helper_wanted(&no_services));
     }
 
     #[test]

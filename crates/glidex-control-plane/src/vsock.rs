@@ -29,6 +29,11 @@ pub fn relay() -> glidex_vm_shim::launch::VsockRelay {
     }
 }
 
+/// `glidex-meta`, the guest helper, as the installer puts it on a host
+/// (static, the host's architecture, which is the guest's): the control
+/// plane puts it on the seeds it generates (W16).
+pub const GUEST_HELPER: &str = "/usr/local/share/glidex/glidex-meta";
+
 /// The device QEMU's vsock opens.
 pub const VHOST_VSOCK: &str = "/dev/vhost-vsock";
 
