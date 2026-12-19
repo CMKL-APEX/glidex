@@ -968,6 +968,8 @@ impl VmManager {
             volume_locks: Vec::new(),
             receive: None,
             restore: None,
+            vsock_socket: None,
+            vsock_cid: None,
         }
         .write(&paths.launch)
         .map_err(|e| e.to_string())?;

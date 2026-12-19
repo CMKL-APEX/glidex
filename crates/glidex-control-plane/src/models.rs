@@ -230,6 +230,19 @@ pub struct VmConfig {
     /// `start_vm`; never persisted. `None`: found next to the code file.
     #[serde(skip)]
     pub firmware_vars_template: Option<String>,
+    /// The VM's vsock device (spec/29-workload-identity.md §7.2), filled
+    /// in by `start_vm`; never persisted. `None`: no device.
+    #[serde(skip)]
+    pub vsock: Option<VsockBinding>,
+}
+
+/// A VM's vsock device: its guest CID and, under Cloud Hypervisor, the
+/// host's Unix socket for it (`crate::vsock`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VsockBinding {
+    pub cid: u32,
+    /// Cloud Hypervisor's hybrid vsock; `None` under QEMU (`vhost-vsock`).
+    pub socket: Option<String>,
 }
 
 impl VmConfig {
@@ -773,6 +786,11 @@ pub struct InstanceRef {
     /// Host PCI devices it holds.
     #[serde(default)]
     pub vfio_devices: Vec<String>,
+    /// The vsock CID it holds on its host (QEMU's `vhost-vsock`;
+    /// `crate::vsock`). `None` under Cloud Hypervisor, whose CID the host
+    /// never sees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vsock_cid: Option<u32>,
     #[serde(default)]
     pub shim_pid: Option<u32>,
     #[serde(default)]

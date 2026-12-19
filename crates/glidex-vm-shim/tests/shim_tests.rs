@@ -64,6 +64,8 @@ fn launch_file(dir: &Path, argv: Vec<String>) -> LaunchFile {
         cpu_weight: 100,
         receive: None,
         restore: None,
+        vsock_socket: None,
+        vsock_cid: None,
     }
 }
 

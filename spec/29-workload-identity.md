@@ -69,7 +69,7 @@ guests.
 | W14 | vsock first | **WI1c (vsock) is built before WI1b-2's second part** (the tc/eBPF datapath, §15). With the helper in the guest, every VM gets identity whatever its networks: OVN, isolated, bridged, DPDK or none. The network endpoint stays for guests without the helper (stock images, Windows), and the eBPF datapath follows WI1c to bring those to OVN networks too. *Decided 2026-12-19.* | vsock binds the VM by the device its connection comes through, which no network setting, address or OVS restart changes. It needs no BPF code in netd and no particular host kernel, and it covers vhost-user (DPDK) ports, which eBPF can't. Its cost is a binary in the guest, which W15 keeps small. |
 | W15 | `glidex-meta`, the guest helper | A small static binary (x86_64 and aarch64, musl) run by a systemd unit in the guest. It puts `169.254.169.254/32` on a dummy interface `glidex-meta0`, listens on its port 80 and relays each connection, byte for byte, to the host (CID 2) on vsock port **8775**. It adds no header, holds no token and keeps no state; it takes no connection from the host. If the VM has no vsock device it exits and the network endpoint (§7.1) answers as before. | Unchanged guest software (`curl`, cloud SDKs, Vault Agent) keeps using `http://169.254.169.254`. The address is local in the guest, so the guest's routes and firewalls don't matter. A pure relay leaves every rule of the endpoint (the header, `Forwarded` refused, the rate limit) to metad, in one place. |
 | W16 | Delivering `glidex-meta` | glidex puts the helper (the guest's architecture, about 1 MiB) on the **cloud-init seed it generates**, with a unit that installs and starts it at first boot. **On by default** wherever glidex generates the seed; a VM field `metadata_helper: false` leaves it out. It is also published as a release file for images built elsewhere. *Decided 2026-12-19.* | Stock cloud images get it with no network and no package repository; a VM whose owner doesn't want it says so once. |
-| W17 | `/dev/vhost-vsock` for QEMU | The installer adds a **udev rule** giving `/dev/vhost-vsock` to the `glidex` group, as `/dev/kvm` is, and loads `vhost_vsock` at boot. *Decided 2026-12-19.* | The kernel's vhost-vsock needs no extra process per VM (unlike `vhost-device-vsock`, §7.2). |
+| W17 | `/dev/vhost-vsock` for QEMU | The kernel's own device, opened through the **`kvm` group**, as `/dev/kvm` is: systemd's udev rules already give `/dev/vhost-vsock` to `kvm` (`0660`), the VM units already have that group, and they gain `DeviceAllow=/dev/vhost-vsock rw`. A host whose VMs can't open it starts QEMU VMs without the device. *Decided 2026-12-19 as a udev rule for the `glidex` group; changed in task 1 once the device turned out to be `kvm`'s already.* | The kernel's vhost-vsock needs no extra process per VM (unlike `vhost-device-vsock`, §7.2), and no rule of glidex's own. |
 
 ## 3. Relation to tenancy (T5, T6, T7)
 
@@ -290,11 +290,17 @@ network. The VM is known from the device the connection came through.
   the host's vsock port 8775 and reads the caller's CID from `accept`.
   The control plane maps the CID to the running VM on its node that
   holds it.
-- **CIDs.** One per VM, unique on its node, from 3 upward; given at
-  start and kept in the VM's instance status (`vsock_cid`), freed when
-  the instance ends. Answers are kept by VM, never by CID (as by index
-  on the network, §15), so a CID given to the next VM carries nothing of
-  the last one's.
+- **CIDs.** Cloud Hypervisor's vsock never registers the guest's CID
+  with the host kernel, so **every Cloud Hypervisor (and Pylon) VM has
+  CID 3**, and a live migration or a fork's restore, which carry the
+  VM's devices unchanged, keep it. Only **QEMU**'s `vhost-vsock` holds a
+  CID on the host: each QEMU instance gets the lowest one, from 3, that
+  no other recorded instance and no launch in progress holds, kept in
+  its instance record (`vsock_cid`) and its launch file (for adoption),
+  and free again when the instance ends. QEMU has neither live
+  migration nor forks in glidex. Answers are kept by VM, never by CID
+  (as by index on the network, §15), so a CID given to the next VM
+  carries nothing of the last one's.
 - **Asking.** metad sends the control plane the VM (Cloud Hypervisor)
   or the CID (QEMU) in place of the peer address; the rest is as on the
   network: a running VM on this node, or the leader's answer for a VM
@@ -302,10 +308,11 @@ network. The VM is known from the device the connection came through.
 - **Every VM gets the device**, as it gets an identity (W4). A VM
   without a service account still gets identity tokens and nothing
   more.
-- **Live migration** (32-live-migration.md): the destination gives the
-  VM a CID of its own; the guest learns it from the device's transport
-  reset. Cloud Hypervisor's socket is the destination VM directory's.
-  Checked in WI1c.
+- **Live migration** (32-live-migration.md, Cloud Hypervisor only): the
+  target has the same VM id, so the same socket path, in its own VM
+  directory, and the same CID. **Forks** (33-agent-sandboxes.md D18):
+  the restore directory's `config.json` gets the fork's own socket; a
+  socket the mapping doesn't know refuses the fork.
 - Not used: `vhost-device-vsock` (rust-vmm's vhost-user vsock) for
   QEMU, which would give QEMU Cloud Hypervisor's per-VM socket at the
   cost of one more process per VM; reconsidered if §9's note on host
@@ -403,7 +410,7 @@ W10 keeps the token and audit formats ready for this; the grants
 | vsock | A second channel beside the network one (W12, §7.2), milestone WI1c, built before the OVN datapath (W14), with the `glidex-meta` relay in the guest (W15). |
 
 | How `glidex-meta` reaches a guest | On the generated seed, on by default (W16). |
-| QEMU's access to `/dev/vhost-vsock` | A udev rule for the `glidex` group (W17). |
+| QEMU's access to `/dev/vhost-vsock` | Through the `kvm` group, as `/dev/kvm` (W17). |
 
 ## 13. Milestones
 
@@ -421,9 +428,9 @@ W10 keeps the token and audit formats ready for this; the grants
 
 WI1c's tasks, one PR each:
 
-1. **The device.** CIDs per node (§7.2), `vsock_cid` in the instance
-   status; the vsock device on Cloud Hypervisor and QEMU; access to
-   `/dev/vhost-vsock` (W17); live migration's CID on the destination.
+1. **The device** *(done)*. CIDs (§7.2), `vsock_cid` in the instance
+   record; the vsock device on Cloud Hypervisor, Pylon and QEMU; access
+   to `/dev/vhost-vsock` (W17); a fork's socket.
 2. **The host side.** The shim's relay (Cloud Hypervisor) and metad's
    relay socket; metad's vsock listener (QEMU); `api::metad` looks a VM
    up by id or CID; the same rules as on the network.
@@ -560,5 +567,15 @@ networks too, once it handles ARP for `169.254.169.254` and the
 DPDK-port exclusion. It comes after WI1c (W14): with `glidex-meta`,
 vsock already serves OVN guests, and eBPF is for guests without it.
 
-**WI1c** (vsock): not started; designed in §7.2 and W14–W17.
+**WI1c** (vsock): task 1 of 4 implemented; designed in §7.2 and W14–W17.
+
+| Spec | Code |
+|---|---|
+| The device and CIDs (§7.2) | `crate::vsock` (`HYBRID_GUEST_CID`, `METADATA_PORT`, `allocate`); `VmConfig.vsock` (`VsockBinding`, never persisted), filled by `VmManager::vsock_binding` at launch; `--vsock cid=3,socket=<VM dir>/vsock.sock` (`cloud_hypervisor::args`, so Pylon too) and `-device vhost-vsock-pci,guest-cid=<cid>` (`qemu.rs`); `InstanceRef.vsock_cid` and `LaunchFile.vsock_cid` (QEMU's only), read back by `adopted_ref`; `LaunchFile.vsock_socket`, which the shim clears before and after the hypervisor |
+| Access (W17) | `DeviceAllow=/dev/vhost-vsock rw` in `glidex-vm@.service`; `devaccess::vm_can_open` decides whether a QEMU VM gets the device |
+| Forks | `ForkMapping.vsock`, rewritten in `fork_dir::rewrite` |
+| Tests | `vsock::tests`, `the_vsock_device_is_on_the_command_line` (Cloud Hypervisor), `the_vsock_device_has_the_instances_cid` (QEMU), `cloud_hypervisor_parses_the_full_command_line` (with the device), `the_vsock_socket_is_the_forks` |
+
+Not yet: nothing listens on the host's side (task 2); a guest sees the
+device but has nothing to use it with (task 3).
 

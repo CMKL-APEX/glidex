@@ -734,6 +734,7 @@ impl VmManager {
                 .cloned()
                 .collect(),
             vfio_devices: c.vfio_devices.clone(),
+            vsock_cid: launched.as_ref().and_then(|l| l.vsock_cid),
             shim_pid: Some(f.shim_pid),
             shim_starttime: Some(f.shim_starttime),
             hypervisor_pid: f.hypervisor_pid,
@@ -1525,6 +1526,8 @@ impl VmManager {
             }
         };
 
+        config.vsock = self.vsock_binding(vm).await;
+
         // 5.3 launch.json
         let instance_id = uuid::Uuid::new_v4().to_string();
         let d = driver(vm.hypervisor());
@@ -1604,6 +1607,8 @@ impl VmManager {
             job: false,
             receive: None,
             restore,
+            vsock_socket: config.vsock.as_ref().and_then(|v| v.socket.clone()),
+            vsock_cid: host_cid(&config),
         };
         launch
             .write(&paths.launch)
@@ -1641,6 +1646,7 @@ impl VmManager {
                 .cloned()
                 .collect(),
             vfio_devices: config.vfio_devices.clone(),
+            vsock_cid: host_cid(&config),
             shim_pid: None,
             shim_starttime: None,
             hypervisor_pid: None,
@@ -2719,6 +2725,16 @@ fn disk_on_vm_delete(
     } else {
         DiskOnDelete::Put
     }
+}
+
+/// The vsock CID `config`'s launch holds on the host: QEMU's, never Cloud
+/// Hypervisor's (`crate::vsock`).
+fn host_cid(config: &crate::models::VmConfig) -> Option<u32> {
+    config
+        .vsock
+        .as_ref()
+        .filter(|v| v.socket.is_none())
+        .map(|v| v.cid)
 }
 
 #[cfg(test)]

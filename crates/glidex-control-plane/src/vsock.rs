@@ -1,0 +1,48 @@
+//! Each VM's virtio-vsock device, the metadata endpoint's second channel
+//! (spec/29-workload-identity.md W12, §7.2).
+//!
+//! Cloud Hypervisor's vsock is hybrid: the host side is a Unix socket in
+//! the VM's directory, and the guest's CID is never registered with the
+//! host kernel, so every Cloud Hypervisor (and Pylon) VM has the same CID
+//! and keeps it through a live migration or a fork's restore. QEMU's
+//! `vhost-vsock` registers the CID with the host kernel: it must be unique
+//! on the host, so each QEMU instance gets one of its own.
+
+use std::collections::BTreeSet;
+
+/// The guest's CID under Cloud Hypervisor: the first a guest may have
+/// (0–2 are the hypervisor, local and host).
+pub const HYBRID_GUEST_CID: u32 = 3;
+
+/// The vsock port metad answers on, on the host's side (W15).
+pub const METADATA_PORT: u32 = 8775;
+
+/// The device QEMU's vsock opens.
+pub const VHOST_VSOCK: &str = "/dev/vhost-vsock";
+
+/// The lowest CID not in `used`, from 3; `u32::MAX` (`VMADDR_CID_ANY`) is
+/// never given.
+pub fn allocate(used: &BTreeSet<u32>) -> Option<u32> {
+    let mut next = HYBRID_GUEST_CID;
+    for &c in used.range(HYBRID_GUEST_CID..) {
+        if c != next {
+            break;
+        }
+        next = next.checked_add(1)?;
+    }
+    (next < u32::MAX).then_some(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cid_is_the_lowest_free_one_from_3() {
+        assert_eq!(allocate(&BTreeSet::new()), Some(3));
+        assert_eq!(allocate(&[0, 1, 2].into()), Some(3));
+        assert_eq!(allocate(&[3, 4, 6].into()), Some(5));
+        assert_eq!(allocate(&[3, 4, 5].into()), Some(6));
+        assert_eq!(allocate(&[u32::MAX - 1].into()), Some(3));
+    }
+}

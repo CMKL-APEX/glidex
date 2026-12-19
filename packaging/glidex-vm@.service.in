@@ -46,8 +46,9 @@ LimitMEMLOCK=infinity
 # anything implying it for a non-root unit: cloud-hypervisor's cap_net_admin
 # file capability (tap devices) would be ignored.
 #  - /dev is closed except for what VMs use: KVM, VFIO passthrough (the
-#    container and the per-group devices), tap (/dev/net/tun) and QEMU's
-#    vhost-net. Hugepage memory is memfd-backed.
+#    container and the per-group devices), tap (/dev/net/tun), and QEMU's
+#    vhost-net and vhost-vsock (the kvm group's, as /dev/kvm). Hugepage
+#    memory is memfd-backed.
 #  - A private /tmp: paths given to the API must not be under /tmp.
 PrivateTmp=yes
 ProtectSystem=strict
@@ -64,3 +65,4 @@ DeviceAllow=/dev/vfio/vfio rw
 DeviceAllow=char-vfio rw
 DeviceAllow=/dev/net/tun rw
 DeviceAllow=/dev/vhost-net rw
+DeviceAllow=/dev/vhost-vsock rw

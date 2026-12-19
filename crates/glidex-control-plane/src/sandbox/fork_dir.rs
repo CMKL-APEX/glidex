@@ -26,6 +26,9 @@ pub struct ForkMapping {
     pub seed: Option<(String, String)>,
     /// Each NIC, by its id in the snapshot (`net0`…).
     pub nics: BTreeMap<String, ForkNic>,
+    /// The parent's vsock socket and the fork's (spec/29-workload-identity.md
+    /// §7.2). The guest's CID is the same for every Cloud Hypervisor VM.
+    pub vsock: Option<(String, String)>,
 }
 
 /// A fork's NIC: its own backend, and its own MAC (D14).
@@ -173,6 +176,19 @@ pub fn rewrite(config: &mut Value, state: &mut Value, m: &ForkMapping) -> Result
             nic_ids.push(id);
         }
     }
+    // The vsock device: the fork's own socket, or metad would take the
+    // fork's requests for its parent's.
+    if let Some(v) = config.get_mut("vsock").filter(|v| v.is_object()) {
+        let sock = v.get("socket").and_then(Value::as_str).unwrap_or("");
+        match &m.vsock {
+            Some((parent, fork)) if sock == parent => v["socket"] = Value::from(fork.clone()),
+            _ => {
+                return Err(refused(format!(
+                    "the vsock socket {sock} has no copy for the fork"
+                )));
+            }
+        }
+    }
     // A Pylon VM names itself to pylond (D16) by the number its VM id
     // gives at boot; kept, pylond would refuse the fork next to its parent.
     if let Some(p) = config.get_mut("pylon").filter(|p| p.is_object()) {
@@ -309,6 +325,10 @@ mod tests {
                 },
             )]
             .into(),
+            vsock: Some((
+                format!("/run/glidex-cp/vms/{PARENT}/vsock.sock"),
+                format!("/run/glidex-cp/vms/{FORK}/vsock.sock"),
+            )),
         }
     }
 
@@ -400,6 +420,38 @@ mod tests {
         let (mut c, mut s) = fixture();
         c["payload"]["kernel"] = Value::from(format!("/run/glidex-cp/vms/{PARENT}/vmlinuz"));
         refused(&mut c, &mut s, &mapping(), "still names its parent");
+    }
+
+    /// The vsock device gets the fork's socket and keeps its CID; a socket
+    /// the mapping doesn't know refuses the fork.
+    #[test]
+    fn the_vsock_socket_is_the_forks() {
+        let vsock =
+            |socket: String| serde_json::json!({ "cid": 3, "socket": socket, "id": "_vsock0" });
+        let (mut c, mut s) = fixture();
+        c["vsock"] = vsock(format!("/run/glidex-cp/vms/{PARENT}/vsock.sock"));
+        rewrite(&mut c, &mut s, &mapping()).unwrap();
+        assert_eq!(
+            c["vsock"],
+            vsock(format!("/run/glidex-cp/vms/{FORK}/vsock.sock"))
+        );
+        for m in [
+            None,
+            Some(("/elsewhere.sock".to_string(), "/x.sock".to_string())),
+        ] {
+            let (mut c, mut s) = fixture();
+            c["vsock"] = vsock(format!("/run/glidex-cp/vms/{PARENT}/vsock.sock"));
+            let e = rewrite(
+                &mut c,
+                &mut s,
+                &ForkMapping {
+                    vsock: m,
+                    ..mapping()
+                },
+            )
+            .unwrap_err();
+            assert!(e.to_string().contains("vsock socket"), "{e}");
+        }
     }
 
     /// A vhost-user NIC gets the fork's socket; a Pylon VM's `vm_id` the

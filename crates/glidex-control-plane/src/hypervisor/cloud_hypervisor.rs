@@ -14,7 +14,7 @@ use super::{
     needs_shared_memory, resolve_binary, vfio_device_id, vfio_nics, vm_disks,
 };
 use crate::images::qemu_img::ImageType;
-use crate::models::VmConfig;
+use crate::models::{VmConfig, VsockBinding};
 use glidex_hv_client::{Observed, ch::ChClient};
 use glidex_ovs::vm_port::VmPortBinding;
 use std::path::Path;
@@ -361,6 +361,14 @@ pub(crate) fn args(config: &VmConfig, api_socket: &str) -> Vec<String> {
         a.extend(nic_devices.iter().map(|(id, bdf)| {
             format!("path={},id={id}", q(&format!("/sys/bus/pci/devices/{bdf}")))
         }));
+    }
+    if let Some(VsockBinding {
+        cid,
+        socket: Some(socket),
+    }) = &config.vsock
+    {
+        a.push("--vsock".into());
+        a.push(format!("cid={cid},socket={}", q(socket)));
     }
     a.extend([
         "--console".into(),
@@ -776,7 +784,32 @@ mod tests {
             (values(&a, "--console"), values(&a, "--serial")),
             (vec!["tty"], vec!["off"])
         );
-        assert!(!a.iter().any(|x| x == "--net" || x == "--device"));
+        assert!(
+            !a.iter()
+                .any(|x| x == "--net" || x == "--device" || x == "--vsock")
+        );
+    }
+
+    /// The vsock device: the fixed CID and the VM directory's socket
+    /// (spec/29-workload-identity.md §7.2); a binding with no socket
+    /// (QEMU's kind) gives none.
+    #[test]
+    fn the_vsock_device_is_on_the_command_line() {
+        let mut c = config(serde_json::json!({}));
+        c.vsock = Some(VsockBinding {
+            cid: 3,
+            socket: Some("/run/glidex-cp/vms/x/vsock.sock".into()),
+        });
+        let a = args(&c, "/run/glidex-cp/vms/x/api.sock");
+        assert_eq!(
+            values(&a, "--vsock"),
+            ["cid=3,socket=/run/glidex-cp/vms/x/vsock.sock"]
+        );
+        c.vsock = Some(VsockBinding {
+            cid: 7,
+            socket: None,
+        });
+        assert!(!args(&c, "/x/api.sock").iter().any(|x| x == "--vsock"));
     }
 
     #[test]
@@ -1292,6 +1325,10 @@ mod tests {
             queue_pairs: 2,
             mtu: Some(1500),
         }];
+        c.vsock = Some(VsockBinding {
+            cid: crate::vsock::HYBRID_GUEST_CID,
+            socket: Some(dir.path().join("vsock.sock").to_string_lossy().into_owned()),
+        });
         let api = dir.path().join("api.sock");
         // The kernel extractor's command line parses too (§10.2).
         let x = extractor_args(
