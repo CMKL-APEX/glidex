@@ -2,10 +2,15 @@
 //! `169.254.169.254:80` (spec/29-workload-identity.md W3, W11, §7).
 //!
 //! netd's rules bring a guest's request here (`glidex_ovs::metadata`), from
-//! its VM port's own peer address. metad checks the request, then asks the
-//! control plane over `metad.sock`, saying only which peer asked; the
-//! control plane finds the VM and signs. metad holds no key, runs
-//! unprivileged, and parses guests' HTTP outside the control plane.
+//! its VM port's own peer address. Over vsock (§7.2) a request comes
+//! either from a Cloud Hypervisor VM's shim, through the relay socket,
+//! naming its VM, or straight from a QEMU guest, known by its CID. metad
+//! checks the request, then asks the control plane over `metad.sock`,
+//! saying only who asked (`Caller`); the control plane finds the VM and
+//! signs. metad holds no key, runs unprivileged, and parses guests' HTTP
+//! outside the control plane.
+
+pub mod vsock;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -27,8 +32,53 @@ const RATE: f64 = 10.0;
 
 pub struct Config {
     pub listen: SocketAddr,
-    /// The control plane's `metad.sock`.
+    /// The control plane's `metad.sock`. Its owner is the control plane's
+    /// user, which the VMs' shims run as: the relay takes only that user.
     pub control_plane: PathBuf,
+}
+
+/// Where VM shims relay their guests' vsock connections (§7.2).
+pub const RELAY_SOCKET: &str = "/run/glidex-metad/relay.sock";
+
+/// The vsock port metad answers on (W15).
+pub const VSOCK_PORT: u32 = 8775;
+
+/// Who a request comes from, as metad can tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    /// A VM port's peer address, over the network (§7.1).
+    Port(SocketAddr),
+    /// A VM its shim named, over the relay (Cloud Hypervisor's vsock).
+    Vm(String),
+    /// A guest CID, over the host's vsock (QEMU).
+    Cid(u32),
+}
+
+impl Caller {
+    /// Its rate-limit bucket.
+    fn key(&self) -> String {
+        match self {
+            Caller::Port(p) => format!("ip:{}", p.ip()),
+            Caller::Vm(v) => format!("vm:{v}"),
+            Caller::Cid(c) => format!("cid:{c}"),
+        }
+    }
+
+    /// How the control plane is told.
+    fn ask(&self) -> Value {
+        match self {
+            Caller::Port(p) => json!({ "peer": p.ip().to_string() }),
+            Caller::Vm(v) => json!({ "vm": v }),
+            Caller::Cid(c) => json!({ "cid": c }),
+        }
+    }
+}
+
+/// The VM a relayed connection's first line names: `vm <id>`.
+pub fn relayed_vm(line: &str) -> Option<String> {
+    let id = line.strip_suffix('\n')?.strip_prefix("vm ")?;
+    (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .then(|| id.to_string())
 }
 
 /// What a request asks for.
@@ -85,24 +135,24 @@ pub fn route(
     }
 }
 
-/// Per-port token buckets.
+/// Per-caller token buckets.
 #[derive(Default)]
 pub struct Limiter {
-    buckets: Mutex<HashMap<IpAddr, (Instant, f64)>>,
+    buckets: Mutex<HashMap<String, (Instant, f64)>>,
 }
 
 impl Limiter {
-    /// Whether `peer` may make one more request now.
-    pub fn take(&self, peer: IpAddr) -> bool {
-        self.take_at(peer, Instant::now())
+    /// Whether `caller` may make one more request now.
+    pub fn take(&self, caller: &str) -> bool {
+        self.take_at(caller, Instant::now())
     }
 
-    fn take_at(&self, peer: IpAddr, now: Instant) -> bool {
+    fn take_at(&self, caller: &str, now: Instant) -> bool {
         let mut b = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         if b.len() > 65_536 {
             b.clear();
         }
-        let (last, tokens) = b.entry(peer).or_insert((now, RATE));
+        let (last, tokens) = b.entry(caller.to_string()).or_insert((now, RATE));
         let refill = now.duration_since(*last).as_secs_f64() * RATE;
         *tokens = (*tokens + refill).min(RATE);
         *last = now;
@@ -160,22 +210,25 @@ pub async fn ask_control_plane(
     Ok((status, bytes))
 }
 
-/// Answer one guest request from `peer`.
+/// Answer one guest request from `caller`.
 pub async fn handle<B>(
     cfg: &Config,
     limiter: &Limiter,
-    peer: SocketAddr,
+    caller: &Caller,
     req: Request<B>,
 ) -> Response<Full<Bytes>> {
-    // Only from a VM port's own peer address: netd's SNAT (§7.1).
-    let from_port = match peer.ip() {
-        IpAddr::V4(a) => glidex_ovs::metadata::index_of(a).is_some(),
-        IpAddr::V6(_) => false,
-    };
-    if !from_port {
-        return error(StatusCode::FORBIDDEN, "not from a VM port");
+    // Over the network, only from a VM port's own peer address: netd's
+    // SNAT (§7.1).
+    if let Caller::Port(peer) = caller {
+        let from_port = match peer.ip() {
+            IpAddr::V4(a) => glidex_ovs::metadata::index_of(a).is_some(),
+            IpAddr::V6(_) => false,
+        };
+        if !from_port {
+            return error(StatusCode::FORBIDDEN, "not from a VM port");
+        }
     }
-    if !limiter.take(peer.ip()) {
+    if !limiter.take(&caller.key()) {
         return error(StatusCode::TOO_MANY_REQUESTS, "slow down");
     }
     let route = match route(
@@ -188,7 +241,7 @@ pub async fn handle<B>(
         Err((s, m)) => return error(s, m),
     };
     let ask = |extra: Value| {
-        let mut v = json!({ "peer": peer.ip().to_string() });
+        let mut v = caller.ask();
         if let (Value::Object(m), Value::Object(e)) = (&mut v, extra) {
             m.extend(e);
         }
@@ -310,10 +363,7 @@ mod tests {
     #[test]
     fn ten_a_second_per_port() {
         let l = Limiter::default();
-        let (a, b): (IpAddr, IpAddr) = (
-            "169.254.192.1".parse().unwrap(),
-            "169.254.192.2".parse().unwrap(),
-        );
+        let (a, b) = ("ip:169.254.192.1", "ip:169.254.192.2");
         let t = Instant::now();
         for _ in 0..10 {
             assert!(l.take_at(a, t));
@@ -338,7 +388,12 @@ mod tests {
                             let path = req.uri().path().to_string();
                             let body = req.into_body().collect().await.unwrap().to_bytes();
                             let asked: Value = serde_json::from_slice(&body).unwrap();
-                            assert_eq!(asked["peer"], "169.254.192.3");
+                            assert!(
+                                asked["peer"] == "169.254.192.3"
+                                    || asked["vm"] == "v1"
+                                    || asked["cid"] == 7,
+                                "{asked}"
+                            );
                             let out = match path.as_str() {
                                 "/v1/identity" => {
                                     json!({ "token": format!("jwt-for-{}", asked["audience"].as_str().unwrap()) })
@@ -368,7 +423,13 @@ mod tests {
                 .unwrap()
         };
         let port: SocketAddr = "169.254.192.3:40000".parse().unwrap();
-        let r = handle(&cfg, &limiter, port, get("/v1/identity?audience=vault")).await;
+        let r = handle(
+            &cfg,
+            &limiter,
+            &Caller::Port(port),
+            get("/v1/identity?audience=vault"),
+        )
+        .await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(r.headers()[CONTENT_TYPE], "application/jwt");
         let body = r.into_body().collect().await.unwrap().to_bytes();
@@ -379,8 +440,29 @@ mod tests {
             "169.254.169.254:40000",
             "127.0.0.1:40000",
         ] {
-            let r = handle(&cfg, &limiter, peer.parse().unwrap(), get("/v1/instance")).await;
+            let caller = Caller::Port(peer.parse().unwrap());
+            let r = handle(&cfg, &limiter, &caller, get("/v1/instance")).await;
             assert_eq!(r.status(), StatusCode::FORBIDDEN, "{peer}");
+        }
+        // Over vsock: the VM its shim named, or the guest's CID.
+        for caller in [Caller::Vm("v1".into()), Caller::Cid(7)] {
+            let r = handle(&cfg, &limiter, &caller, get("/v1/instance")).await;
+            assert_eq!(r.status(), StatusCode::OK, "{caller:?}");
+        }
+    }
+
+    #[test]
+    fn a_relayed_connection_names_one_vm() {
+        let id = "0f0f0f0f-1111-2222-3333-444455556666";
+        assert_eq!(relayed_vm(&format!("vm {id}\n")), Some(id.into()));
+        for bad in [
+            format!("vm {id}"),
+            "vm \n".into(),
+            "cid 3\n".into(),
+            "vm ../x\n".into(),
+            format!("vm {}\n", "a".repeat(65)),
+        ] {
+            assert_eq!(relayed_vm(&bad), None, "{bad:?}");
         }
     }
 }

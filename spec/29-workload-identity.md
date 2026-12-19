@@ -1,6 +1,6 @@
 # Workload identity
 
-Status: **draft**; WI0, WI1a, WI1b-1 and WI1b-2's first part implemented; WI1c (vsock) next (§13, §15). Extends
+Status: **draft**; WI0, WI1a, WI1b-1 and WI1b-2's first part implemented; WI1c (vsock) in progress (§13, §15). Extends
 [19-tenancy.md](19-tenancy.md) (§7 tokens, §9 workload federation, T6),
 [11-security.md](11-security.md) (§7 Cedar) and [09-networking.md](09-networking.md).
 §11 lists the changes other documents need once this is accepted.
@@ -283,9 +283,11 @@ network. The VM is known from the device the connection came through.
   Cloud Hypervisor's vsock is hybrid: a guest connection to port 8775
   becomes a connection to the Unix socket `<VM dir>/vsock.sock_8775`.
   The VM's shim listens there and relays each connection to metad's
-  relay socket, after one line naming the VM. metad accepts that
-  socket only from the shim's user (`SO_PEERCRED`). A guest connection
-  to any other port finds no socket and is refused.
+  relay socket (`/run/glidex-metad/relay.sock`), after one line naming
+  the VM (`vm <id>`). metad answers that socket only for the owner of
+  the control plane's `metad.sock` (`SO_PEERCRED`), the user the VMs'
+  shims run as. A guest connection to any other port finds no socket
+  and is refused. A shim relays at most 16 connections at once.
 - **QEMU** (`-device vhost-vsock-pci,guest-cid=<cid>`): metad listens on
   the host's vsock port 8775 and reads the caller's CID from `accept`.
   The control plane maps the CID to the running VM on its node that
@@ -301,10 +303,13 @@ network. The VM is known from the device the connection came through.
   migration nor forks in glidex. Answers are kept by VM, never by CID
   (as by index on the network, §15), so a CID given to the next VM
   carries nothing of the last one's.
-- **Asking.** metad sends the control plane the VM (Cloud Hypervisor)
-  or the CID (QEMU) in place of the peer address; the rest is as on the
-  network: a running VM on this node, or the leader's answer for a VM
-  placed here (WI1b-2's first part).
+- **Asking.** metad sends the control plane `vm` (Cloud Hypervisor)
+  or `cid` (QEMU) in place of `peer`; the control plane takes exactly
+  one. The VM must be running or paused on this node with an instance,
+  and a CID must name exactly one such VM. The rest is as on the
+  network: answers kept by VM, or the leader's answer for a VM placed
+  here (WI1b-2's first part). The rate limit is per VM (`vm`) or per
+  CID, as per port on the network.
 - **Every VM gets the device**, as it gets an identity (W4). A VM
   without a service account still gets identity tokens and nothing
   more.
@@ -431,9 +436,9 @@ WI1c's tasks, one PR each:
 1. **The device** *(done)*. CIDs (§7.2), `vsock_cid` in the instance
    record; the vsock device on Cloud Hypervisor, Pylon and QEMU; access
    to `/dev/vhost-vsock` (W17); a fork's socket.
-2. **The host side.** The shim's relay (Cloud Hypervisor) and metad's
-   relay socket; metad's vsock listener (QEMU); `api::metad` looks a VM
-   up by id or CID; the same rules as on the network.
+2. **The host side** *(done)*. The shim's relay (Cloud Hypervisor) and
+   metad's relay socket; metad's vsock listener (QEMU); `api::metad`
+   looks a VM up by id or CID; the same rules as on the network.
 3. **`glidex-meta`.** The crate, static builds for both architectures,
    the guest unit; its delivery (W16); the installer and packaging.
 4. **Checks and docs.** §10's vsock functional tests on both
@@ -567,7 +572,7 @@ networks too, once it handles ARP for `169.254.169.254` and the
 DPDK-port exclusion. It comes after WI1c (W14): with `glidex-meta`,
 vsock already serves OVN guests, and eBPF is for guests without it.
 
-**WI1c** (vsock): task 1 of 4 implemented; designed in §7.2 and W14–W17.
+**WI1c** (vsock): tasks 1 and 2 of 4 implemented; designed in §7.2 and W14–W17.
 
 | Spec | Code |
 |---|---|
@@ -576,6 +581,16 @@ vsock already serves OVN guests, and eBPF is for guests without it.
 | Forks | `ForkMapping.vsock`, rewritten in `fork_dir::rewrite` |
 | Tests | `vsock::tests`, `the_vsock_device_is_on_the_command_line` (Cloud Hypervisor), `the_vsock_device_has_the_instances_cid` (QEMU), `cloud_hypervisor_parses_the_full_command_line` (with the device), `the_vsock_socket_is_the_forks` |
 
-Not yet: nothing listens on the host's side (task 2); a guest sees the
-device but has nothing to use it with (task 3).
+**Task 2**, the host's side:
+
+| Spec | Code |
+|---|---|
+| The shim's relay | `glidex-vm-shim`'s `vsock_relay` (`spawn`, `port_socket`): `<VM dir>/vsock.sock_8775`, `0600`, the `vm <id>` line, 16 connections at once; `LaunchFile.vsock_relay` (`crate::vsock::relay`), on a launch with Cloud Hypervisor's socket and on a migration's target |
+| metad | `Caller` (`Port`, `Vm`, `Cid`) in `glidex_metad::handle`, sent as `peer`, `vm` or `cid`; the relay socket (`RELAY_SOCKET`, `relayed_vm`; answered only for `metad.sock`'s owner, by `SO_PEERCRED`); the vsock listener (`glidex_metad::vsock`, any CID, port 8775, over `socket2` and tokio's `AsyncFd`); rate limits per caller; `--relay`, `--vsock-port` (0: none); the unit's `RuntimeDirectory=glidex-metad` and `AF_VSOCK` |
+| The control plane | `api::metad::Ask` takes one of `peer`, `vm`, `cid`; `vm_id_of`, `vsock_owner` (a running or paused VM with an instance; two claims answer for neither) |
+| Tests | `vsock_relay::tests` (a guest's bytes after the VM's line, the answer back); `glidex_metad::vsock::tests` (over the kernel's loopback vsock: the caller's CID and bytes both ways; skipped where the kernel has none); `glidex_metad` `relayed_vm` and `Caller` routing; `api::metad::tests::a_vsock_caller_is_one_live_instance`; `connector_tests.rs::metad_socket_answers_metad_alone_and_only_for_vm_ports` (unknown `vm`, `cid`; two callers or none refused) |
+
+Not yet: a guest has nothing to use the device with (task 3), so no
+request has come over vsock from a real guest; the functional tests are
+task 4.
 

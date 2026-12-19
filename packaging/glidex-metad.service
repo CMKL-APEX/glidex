@@ -12,8 +12,12 @@ Type=simple
 User=glidex-metad
 Group=glidex-metad
 # 169.254.169.254:8775, where netd's rules bring guests' requests; bound
-# before netd has put the address on the loopback (IP_FREEBIND).
+# before netd has put the address on the loopback (IP_FREEBIND). Over vsock
+# (spec/29-workload-identity.md §7.2): QEMU guests on the host's vsock port
+# 8775, and Cloud Hypervisor guests through their shims, on relay.sock here.
 ExecStart=/usr/local/bin/glidex-metad
+RuntimeDirectory=glidex-metad
+RuntimeDirectoryMode=0755
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -23,7 +27,7 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 CapabilityBoundingSet=
-RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictAddressFamilies=AF_UNIX AF_INET AF_VSOCK
 # netd's socket, the control plane's data and authd's socket are not its
 # business; /run/glidex-cp stays reachable for metad.sock.
 InaccessiblePaths=-/run/glidex -/var/lib/glidex-control-plane -/run/glidex-authd

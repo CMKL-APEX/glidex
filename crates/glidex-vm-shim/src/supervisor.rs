@@ -287,6 +287,12 @@ impl Supervisor {
             rfc3339(now())
         ));
 
+        // The guest's metadata over vsock: failing it costs only that.
+        if let (Some(sock), Some(relay)) = (&self.launch.vsock_socket, &self.launch.vsock_relay)
+            && let Err(e) = crate::vsock_relay::spawn(&self.launch.vm_id, sock, relay)
+        {
+            eprintln!("glidex-vm-shim: the vsock relay: {e}");
+        }
         self.launch_hypervisor();
 
         let listener = match bind_shim_socket(Path::new(&self.launch.shim_socket)) {
@@ -964,6 +970,9 @@ impl Supervisor {
         .chain(&self.launch.vsock_socket)
         {
             let _ = std::fs::remove_file(path);
+        }
+        if let (Some(sock), Some(relay)) = (&self.launch.vsock_socket, &self.launch.vsock_relay) {
+            let _ = std::fs::remove_file(crate::vsock_relay::port_socket(sock, relay.port));
         }
     }
 }

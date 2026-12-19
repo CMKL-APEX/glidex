@@ -1,9 +1,11 @@
 //! The control plane's side of the metadata endpoint
 //! (spec/29-workload-identity.md W11, §7): `metad.sock`, which only
-//! glidex-metad's Unix user may use. metad says which peer address a guest
-//! request came from (`glidex_ovs::metadata::peer_address` of a VM port,
-//! W3); this finds the running VM on this node behind it and answers for
-//! it. metad holds no key and can't name a VM of its own choosing.
+//! glidex-metad's Unix user may use. metad says where a guest request came
+//! from: the peer address of a VM port (`glidex_ovs::metadata::peer_address`,
+//! W3), the VM a Cloud Hypervisor VM's shim named over the relay, or a QEMU
+//! guest's vsock CID (§7.2). This finds the running VM on this node behind
+//! it and answers for it. metad holds no key; a VM it names must be running
+//! here, as the shim that named it is.
 
 use super::issuer::{self, ResolvedVm};
 use super::{App, AppState, PeerUid, err};
@@ -21,11 +23,16 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::sync::Mutex;
 
-/// What metad asks: the peer address a guest's request came from, and for
-/// an identity token its audience and lifetime.
+/// What metad asks: where a guest's request came from (one of `peer`,
+/// `vm`, `cid`), and for an identity token its audience and lifetime.
 #[derive(Debug, Deserialize)]
 pub struct Ask {
-    pub peer: String,
+    #[serde(default)]
+    pub peer: Option<String>,
+    #[serde(default)]
+    pub vm: Option<String>,
+    #[serde(default)]
+    pub cid: Option<u32>,
     #[serde(default)]
     pub audience: Option<String>,
     #[serde(default)]
@@ -63,10 +70,66 @@ async fn only_metad(State(app): State<AppState>, req: Request, next: Next) -> Re
     next.run(req).await
 }
 
-/// The VM on this node whose NIC has the port behind `peer`: its id. Who
-/// it is (project, tenant) is resolved where the answer is made, since an
+/// The running VM on this node `ask` points at: its id. Who it is
+/// (project, tenant) is resolved where the answer is made, since an
 /// agent's cache holds only its own VMs.
-async fn vm_id_of(app: &App, peer: &str) -> Result<String, super::ApiErr> {
+async fn vm_id_of(app: &App, ask: &Ask) -> Result<String, super::ApiErr> {
+    let local = || async {
+        app.manager
+            .list_vms()
+            .await
+            .into_iter()
+            .filter(|v| app.manager.is_local(v))
+            .collect::<Vec<_>>()
+    };
+    match (&ask.peer, &ask.vm, ask.cid) {
+        (Some(peer), None, None) => vm_of_port(app, peer).await,
+        (None, Some(vm), None) => {
+            let vms = local().await;
+            vsock_owner(vms.iter().map(|v| (v.id.as_str(), &v.status)), |v, _| {
+                v == vm
+            })
+            .map(str::to_string)
+            .ok_or_else(|| unknown_vm("no running VM on this node has that id"))
+        }
+        (None, None, Some(cid)) => {
+            let vms = local().await;
+            vsock_owner(vms.iter().map(|v| (v.id.as_str(), &v.status)), |_, st| {
+                st.instance.as_ref().and_then(|i| i.vsock_cid) == Some(cid)
+            })
+            .map(str::to_string)
+            .ok_or_else(|| unknown_vm("no running VM on this node has that vsock CID"))
+        }
+        _ => Err(err(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "name one of peer, vm and cid",
+        )),
+    }
+}
+
+fn unknown_vm(m: &str) -> super::ApiErr {
+    err(StatusCode::NOT_FOUND, "unknown_vm", m)
+}
+
+/// The one live VM (running or paused, with an instance) that `is` picks.
+/// Two that match answer for neither.
+fn vsock_owner<'a>(
+    vms: impl Iterator<Item = (&'a str, &'a crate::models::VmStatus)>,
+    is: impl Fn(&str, &crate::models::VmStatus) -> bool,
+) -> Option<&'a str> {
+    use crate::models::VmPhase;
+    let mut found = vms.filter(|(id, st)| {
+        matches!(st.phase, VmPhase::Running | VmPhase::Paused)
+            && st.instance.is_some()
+            && is(id, st)
+    });
+    let (id, _) = found.next()?;
+    found.next().is_none().then_some(id)
+}
+
+/// The VM on this node whose NIC has the port behind `peer`.
+async fn vm_of_port(app: &App, peer: &str) -> Result<String, super::ApiErr> {
     let unknown = || {
         err(
             StatusCode::NOT_FOUND,
@@ -263,7 +326,7 @@ pub async fn leader_answer(app: &App, node: &str, q: &Question) -> Result<Value,
 /// Answer `kind` for the guest behind `peer`.
 async fn answer(app: &App, ask: &Ask, kind: Kind) -> Result<Value, super::ApiErr> {
     let q = Question {
-        vm_id: vm_id_of(app, &ask.peer).await?,
+        vm_id: vm_id_of(app, ask).await?,
         kind,
         audience: ask.audience.clone(),
         ttl: ask.ttl,
@@ -350,6 +413,57 @@ mod tests {
         let twin = status(Running, 3, true);
         let both = [("live", &live), ("twin", &twin)];
         assert_eq!(owner_of(both.into_iter(), 3), None, "two claims: neither");
+    }
+
+    /// Over vsock: a live VM with an instance, by its id or its CID; a
+    /// stopped VM's stale CID, or two claims to one, answer for none.
+    #[test]
+    fn a_vsock_caller_is_one_live_instance() {
+        use crate::models::VmPhase::*;
+        let with = |phase, cid: Option<u32>| {
+            let mut st = status(phase, 1, true);
+            st.instance = Some(
+                serde_json::from_value(json!({
+                    "instance_id": "i", "runner": { "kind": "detached" }, "boot_id": "b",
+                    "launched_generation": 1, "launched_at": 0, "vsock_cid": cid,
+                }))
+                .unwrap(),
+            );
+            st
+        };
+        let (live, stale, ch, paused) = (
+            with(Running, Some(3)),
+            with(Stopped, Some(4)),
+            with(Running, None),
+            with(Paused, Some(5)),
+        );
+        let mut none = status(Running, 2, true);
+        none.instance = None;
+        let vms = || {
+            [
+                ("live", &live),
+                ("stale", &stale),
+                ("ch", &ch),
+                ("paused", &paused),
+                ("none", &none),
+            ]
+            .into_iter()
+        };
+        let cid = |c: u32| {
+            move |_: &str, st: &crate::models::VmStatus| {
+                st.instance.as_ref().and_then(|i| i.vsock_cid) == Some(c)
+            }
+        };
+        assert_eq!(vsock_owner(vms(), cid(3)), Some("live"));
+        assert_eq!(vsock_owner(vms(), cid(4)), None, "stopped");
+        assert_eq!(vsock_owner(vms(), cid(5)), Some("paused"));
+        let id = |want: &'static str| move |v: &str, _: &crate::models::VmStatus| v == want;
+        assert_eq!(vsock_owner(vms(), id("ch")), Some("ch"));
+        assert_eq!(vsock_owner(vms(), id("stale")), None);
+        assert_eq!(vsock_owner(vms(), id("none")), None, "no instance");
+        let twin = with(Running, Some(3));
+        let both = [("live", &live), ("twin", &twin)];
+        assert_eq!(vsock_owner(both.into_iter(), cid(3)), None);
     }
 
     #[test]

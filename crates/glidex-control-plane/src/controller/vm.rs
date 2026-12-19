@@ -1609,6 +1609,11 @@ impl VmManager {
             restore,
             vsock_socket: config.vsock.as_ref().and_then(|v| v.socket.clone()),
             vsock_cid: host_cid(&config),
+            vsock_relay: config
+                .vsock
+                .as_ref()
+                .is_some_and(|v| v.socket.is_some())
+                .then(crate::vsock::relay),
         };
         launch
             .write(&paths.launch)

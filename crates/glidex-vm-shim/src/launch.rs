@@ -107,6 +107,19 @@ pub struct LaunchFile {
     /// the instance knows it. The shim ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vsock_cid: Option<u32>,
+    /// Cloud Hypervisor only: relay the guest's vsock connections to this
+    /// port on to glidex-metad (`crate::vsock_relay`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vsock_relay: Option<VsockRelay>,
+}
+
+/// Where a Cloud Hypervisor guest's metadata connections go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VsockRelay {
+    /// The guest's port on the host.
+    pub port: u32,
+    /// glidex-metad's relay socket.
+    pub to: String,
 }
 
 /// Where and how a VM is restored (`LaunchFile::restore`).
@@ -357,6 +370,7 @@ mod tests {
             restore: None,
             vsock_socket: None,
             vsock_cid: None,
+            vsock_relay: None,
         }
     }
 

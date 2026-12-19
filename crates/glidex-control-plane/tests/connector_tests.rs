@@ -6169,4 +6169,22 @@ async fn metad_socket_answers_metad_alone_and_only_for_vm_ports() {
     );
     let (s, _) = ask(uid, json!({"peer": "nope"})).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+    // Over vsock (spec/29-workload-identity.md §7.2): a VM or a CID no
+    // running VM here has.
+    for body in [
+        json!({"vm": "0f0f0f0f-0000-0000-0000-000000000000"}),
+        json!({"cid": 3}),
+    ] {
+        let (s, v) = ask(uid, body).await;
+        assert_eq!(
+            (s, v["error"].as_str()),
+            (StatusCode::NOT_FOUND, Some("unknown_vm")),
+            "{v}"
+        );
+    }
+    // One caller, never two or none.
+    for body in [json!({"peer": "169.254.192.1", "cid": 3}), json!({})] {
+        let (s, _) = ask(uid, body).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
 }

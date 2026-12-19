@@ -385,6 +385,7 @@ impl VmManager {
             // The VM received keeps its vsock socket here: clear a stale one.
             vsock_socket: Some(paths.vsock_socket.clone()),
             vsock_cid: None,
+            vsock_relay: Some(crate::vsock::relay()),
         };
         launch
             .write(&paths.launch)
