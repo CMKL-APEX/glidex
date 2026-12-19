@@ -19,6 +19,7 @@ pub mod sd;
 pub mod state;
 pub mod supervisor;
 pub mod util;
+pub mod vsock_relay;
 
 pub use launch::{Fallback, HypervisorKind, LaunchFile};
 pub use state::{ExitCause, ExitInfo, InstanceFile, Phase, StopInfo};

@@ -17,6 +17,18 @@ pub const HYBRID_GUEST_CID: u32 = 3;
 /// The vsock port metad answers on, on the host's side (W15).
 pub const METADATA_PORT: u32 = 8775;
 
+/// glidex-metad's relay socket, where Cloud Hypervisor VMs' shims pass
+/// their guests' connections (`glidex_metad::RELAY_SOCKET`).
+pub const METAD_RELAY: &str = "/run/glidex-metad/relay.sock";
+
+/// The relay a Cloud Hypervisor VM's shim runs.
+pub fn relay() -> glidex_vm_shim::launch::VsockRelay {
+    glidex_vm_shim::launch::VsockRelay {
+        port: METADATA_PORT,
+        to: METAD_RELAY.into(),
+    }
+}
+
 /// The device QEMU's vsock opens.
 pub const VHOST_VSOCK: &str = "/dev/vhost-vsock";
 

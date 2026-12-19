@@ -970,6 +970,7 @@ impl VmManager {
             restore: None,
             vsock_socket: None,
             vsock_cid: None,
+            vsock_relay: None,
         }
         .write(&paths.launch)
         .map_err(|e| e.to_string())?;

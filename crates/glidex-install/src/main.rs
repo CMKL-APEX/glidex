@@ -6507,6 +6507,9 @@ mod tests {
             "CapabilityBoundingSet=",
             "ProtectSystem=strict",
             "InaccessiblePaths=-/run/glidex -/var/lib/glidex-control-plane -/run/glidex-authd",
+            // The vsock channel (spec/29-workload-identity.md §7.2).
+            "RuntimeDirectory=glidex-metad",
+            "RestrictAddressFamilies=AF_UNIX AF_INET AF_VSOCK",
         ] {
             assert!(s.lines().any(|l| l == line), "missing {line:?}");
         }
