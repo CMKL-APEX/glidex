@@ -295,6 +295,14 @@ export default function VmDetail() {
                 </div>
               )}
               <VmServiceAccount vm={vm} onChanged={fetchVm} editable={may("updateVm")} />
+              <div data-testid="vm-metadata-helper">
+                <h3 className="text-sm font-medium text-gray-500">Metadata Helper</h3>
+                <p className="text-sm text-gray-700">
+                  {vm.metadata_helper === false
+                    ? "Off: left out of the seed"
+                    : "On the seed glidex generates (installed at first boot)"}
+                </p>
+              </div>
               <VmDisks vm={vm} onChanged={fetchVm} canAttach={may("attachDisk")} canDetach={may("detachDisk")} />
               {vm.restart_policy && (
                 <div>
