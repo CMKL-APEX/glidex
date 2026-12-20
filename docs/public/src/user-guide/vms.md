@@ -51,6 +51,7 @@ fields come in this order:
 | **Image**, **Root disk (GiB)** | For a new disk from an image: a linked disk is created for this VM, its root partition extended, and deleted with the VM. |
 | **Login Credential** | A credential of the project, provisioned by cloud-init on first boot; or none. |
 | **Service Account (optional)** | Shown when the project has service accounts: the identity software in the VM gets glidex tokens for. See [Workload identity](#workload-identity). |
+| **Metadata helper** | Shown when glidex generates the VM's seed: ticked, the seed installs `glidex-meta`, which reaches the metadata endpoint over vsock on any network. See [Workload identity](#workload-identity). |
 | **Networks** | One NIC per ticked network, in that order. A network named `default`, or else the project's only network, is ticked for you. |
 | **Device Pools (optional)** | How many devices to take from each pool other than GPU pools (NICs, NVMe…) your project may use. |
 | **Placement** | Clusters only: **Automatic**, or a node. See [Placement on a cluster](#placement-on-a-cluster). |
@@ -300,7 +301,8 @@ curl -s -H "$H" http://169.254.169.254/v1/glidex/token      # needs a service ac
 The endpoint answers over two channels, at the same address:
 
 - **Over vsock, through `glidex-meta`.** Every VM has a virtio-vsock
-  device. The seed glidex generates installs `glidex-meta`, a small
+  device (except a QEMU VM on a host whose VM units can't open
+  `/dev/vhost-vsock`, which starts without one). The seed glidex generates installs `glidex-meta`, a small
   helper that, in the guest, puts `169.254.169.254` on its own interface
   (`glidex-meta0`) and passes each request to the host over vsock. The VM
   is known from its device, so this works on **any network, or none**:

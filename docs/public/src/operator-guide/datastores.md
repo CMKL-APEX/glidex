@@ -830,8 +830,12 @@ operators can bring it back until its grace period ends. A volume left
 by a disk or image that failed to be made holds no one's data: Glidex
 deletes it for good (purging it from the trash), so that a retry can
 make it again. A clone there
-still needs its image's volume, so when the image is deleted that
-volume stays until the clone is purged; the leader then removes it,
+still needs its image's volume. When the image is deleted, glidex first
+purges from the trash the clones of the linked disks made from it, so
+those deleted disks can no longer be restored, and then deletes the
+volume. A linked disk made and deleted between two of the leader's
+rounds (a few seconds) isn't recorded: its clone keeps the volume until
+hyperstor's grace period ends, and the leader then removes the volume
 within a minute. Deleting the datastore removes Glidex's sealed key; it
 needs no disks on it, and leaves the identity's certificate to expire
 (revoke it with `hsctl cert revoke`).
@@ -848,7 +852,8 @@ the image.
 
 The **Images** page lists these copies apart from the node copies (*in
 1 shared datastore*). They have no **Remove** button: they go when the
-image is deleted, which isn't possible while a linked disk uses it.
+image is deleted, which isn't possible while a linked disk uses it, or,
+for the images' home, when the home is cleared or moved.
 
 ### The images' home
 

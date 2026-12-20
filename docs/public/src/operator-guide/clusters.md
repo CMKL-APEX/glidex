@@ -323,7 +323,11 @@ least each feature the VM has, SVE on both or neither with the VM's
 vector lengths among the target's, and a PMU and nested virtualization
 where the VM has them. The check names the
 first register or field that doesn't fit. A VM started before its node
-recorded these is refused until it restarts.
+recorded these is refused until it restarts. No move between aarch64 hosts
+has run on real hosts yet: on the hosts tried, KVM gives each host its
+own MIDR (another CPU part or revision), so each refuses the other's
+VMs, and the check says so before anything moves. Two aarch64 hosts can
+take each other's VMs only when their KVMs report the same MIDR.
 
 A guest may keep writing to its hyperstor disks while it moves: the
 guest resumes on the target a moment before its disks are handed over
@@ -969,6 +973,21 @@ cluster runs at the lowest feature level any server reports, and uses
 new formats only once every server has them. Keep servers within one
 release of each other while you upgrade, and finish the round before
 starting the next.
+
+Releases and their feature levels:
+
+| Release | Feature level | What waits for every server to have it |
+|---|---|---|
+| v0.0.9 | 2 | |
+| v0.0.10 | 7 | Long operations (level 3–6): image pulls, disk moves and migrations followed as operations, and `evacuate`, `detach` and `rotate-ca` as operations. Checkpoints and forks (level 7; the VM's own node needs it too). |
+
+While you upgrade from v0.0.9, the cluster runs at level 2: pulls,
+disk moves and migrations run as before, without an operation (a
+migration already running when the last server upgrades finishes
+without one); `POST /nodes/{id}/evacuate` answers `503`, a detach has
+no operation to follow, and checkpoints are refused. All of these work
+once every server runs v0.0.10. See also
+[Upgrading from v0.0.9](installation.md#upgrading-from-v009).
 
 <!-- TODO(verify): the "servers at N, agents at N or N-1" rule is not enforced in code; confirm the supported version skew. -->
 

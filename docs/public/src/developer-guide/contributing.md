@@ -230,17 +230,19 @@ cargo test -p glidex-e2e --test metadata -- --ignored --nocapture
 ## CI
 
 Two workflows run on every pull request to `main` and every push to
-`main`.
+`main`, and a third when a manifest or a crate changes. GitHub's
+CodeQL analysis runs on them too.
 
 [`rust.yml`](https://github.com/CMKL-APEX/glidex/blob/main/.github/workflows/rust.yml):
 
 | Job | Checks |
 |---|---|
-| `build` | `scripts/lint-store-writes.sh`; `cargo build`; `GLIDEX_CHECK_WRITE_SETS=1 cargo test`. Times out after 45 minutes. |
+| `build` | `scripts/lint-store-writes.sh`; `cargo build`; `GLIDEX_CHECK_WRITE_SETS=1 cargo test`. Runs on the project's self-hosted runner, except for pull requests from forks, which run on GitHub's runners (a fork's code must not run on the runner's host). Times out after 45 minutes. |
+| `build-aarch64` | The same build and tests on GitHub's aarch64 runner, so an x86_64 assumption in code or a test shows up. Times out after 60 minutes. |
 | `fmt` | `cargo fmt --all --check` |
 | `audit` | `cargo audit`: `Cargo.lock` against the RustSec advisories. The ones accepted are in `.cargo/audit.toml`, each with its reason. A new advisory fails it on any pull request. |
 | `guest-helper` | `scripts/build-guest-helper.sh`: `glidex-meta` static for x86_64 and aarch64, each under 1 MiB, kept with its unit and `SHA256SUMS` as the run's artifact. |
-| `proto` | In `crates/glidex-api`: `buf lint`, `buf format --exit-code`; `buf generate` leaves `crates/glidex-ui/ui/src/gen` unchanged; `buf breaking` against `origin/main`. |
+| `proto` | In `crates/glidex-api`: `buf lint`, `buf format --exit-code`; `scripts/ui-kit-sync.sh --check` (the UI kit is glidex-commons' at the pinned tag); `buf generate` leaves `crates/glidex-ui/ui/src/gen` unchanged; `buf breaking` against `origin/main`. |
 
 [`docs.yml`](https://github.com/CMKL-APEX/glidex/blob/main/.github/workflows/docs.yml):
 
@@ -249,6 +251,15 @@ Two workflows run on every pull request to `main` and every push to
 | `public` | `mdbook build docs/public`, assembled with `docs/site` into the site artifact. |
 | `deploy` | On pushes to `main` only: publishes the site to the `gh-pages` branch. |
 | `internal` | `mdbook build docs/internal` (the specs); `cargo doc --workspace --no-deps --document-private-items` with rustdoc warnings as errors. |
+
+[`publish.yml`](https://github.com/CMKL-APEX/glidex/blob/main/.github/workflows/publish.yml),
+on pull requests and pushes that change `Cargo.toml`, `Cargo.lock` or a
+crate:
+
+| Job | Checks |
+|---|---|
+| `package` | `cargo publish --workspace --dry-run --locked`: each publishable crate packaged and built as crates.io would, uploading nothing. |
+| `publish` | Run by hand only (see [Publishing to crates.io](#publishing-to-cratesio)); skipped on pull requests. |
 
 CI does not run clippy, the ignored tests or the UI e2e suite: run the
 ones your change touches before you push.

@@ -701,8 +701,10 @@ renewed. Identity for Glidex's own VMs (a metadata endpoint and SPIFFE
 IDs) is a separate spec,
 [29-workload-identity.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/29-workload-identity.md),
 built in part: identity tokens, VMs' service accounts and the endpoint
-on node NAT networks (`glidex-metad`); the other network kinds, vsock
-and agents are not built yet. See [Workload federation](../operator-guide/workload-federation.md).
+(`glidex-metad`), reached on node NAT networks by the guest's address
+and on any network over vsock through the guest helper `glidex-meta`,
+on servers and agents alike. Recognising guests without the helper on
+other network kinds is not built yet. See [Workload federation](../operator-guide/workload-federation.md).
 
 ## Networking
 

@@ -1,13 +1,15 @@
 # Images and disks
 
 - An **image** is a read-only base: a distro cloud image that VMs'
-  disks are made from, or the UEFI **firmware** VMs boot through. Images
-  are a library shared by every project.
+  disks are made from, or the UEFI **firmware** VMs boot through. The
+  cluster's images are a library shared by every project; a project can
+  also have [images of its own](#project-images).
 - A **disk** is a writable volume in a project: a VM's root disk or an
   extra data disk. A disk can start blank or as a copy of an image.
 
-Pulling and deleting images needs the host-wide `image-admin` role;
-everyone can see and use the library. Creating, resizing and deleting
+Pulling and deleting the library's images needs the host-wide
+`image-admin` role; everyone can see and use the library. A project's
+own images are its editors' to upload, share and delete. Creating, resizing and deleting
 disks needs the `editor` role in the disk's project.
 
 ## The catalog

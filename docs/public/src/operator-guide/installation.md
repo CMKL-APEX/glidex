@@ -125,7 +125,7 @@ cargo run -p glidex-install -- --no-qemu --ovs-profile dpdk
 | `--sriov PF=N` | Give physical function `PF` `N` SR-IOV VFs at every boot, before the binding. Repeatable or comma-separated; the last count for a PF wins. |
 | `--no-vfio-devices` | Stop both at boot, and remove the unit and its files (what is bound now stays so until the next boot). |
 | `--now` | Apply `--vfio-devices` and `--sriov` now as well, not only at the next boot. Never touches a device on `vfio-pci`, nor the VF count of a PF with a VF on `vfio-pci`. Not saved. |
-| `--prebuilt` | Install the binaries already in `target/release` (or `$CARGO_TARGET_DIR/release`) and the built UI in `crates/glidex-ui/ui/dist` (built on another host with the same OS) instead of installing Rust and Bun and building. Refused, naming what is missing, unless every binary and the UI are there. Not saved. Installing one build on several servers keeps their UI files the same, which a load balancer needs (see [Behind a load balancer or tunnel](clusters.md#behind-a-load-balancer-or-tunnel)). |
+| `--prebuilt` | Install the binaries already in `target/release` (or `$CARGO_TARGET_DIR/release`) and the built UI in `crates/glidex-ui/ui/dist` (built on another host with the same OS) instead of installing Rust and Bun and building. Refused, naming what is missing, unless every binary and the UI are there. Not saved. Installing one build on several servers keeps their UI files the same, which a load balancer needs (see [Behind a load balancer or tunnel](clusters.md#behind-a-load-balancer-or-tunnel)). The guest helper is not checked: without `target/<arch>-unknown-linux-musl/release/glidex-meta` the installer only prints a note, and guests reach metadata over the network only (see [the guest helper](#the-guest-helper-with---prebuilt)). |
 | `--no-packages` | Install and upgrade no system packages, for a host whose packages a provisioning tool manages. Every dependency is checked first; if one is missing, the run stops before changing anything and names each missing package and how it was checked. Open vSwitch is started but not installed, and an OVN older than the cluster's is reported, not upgraded. Saved; `--packages` undoes it. See [Hosts managed by a provisioning tool](#hosts-managed-by-a-provisioning-tool). |
 | `--assets DIR` | Take Cloud Hypervisor, its UEFI firmware and the Pylon release from `DIR` instead of downloading them. Each file has its release name and is checked against the pinned SHA-256; a missing or different file stops the run before anything changes. Not saved. |
 | `-h`, `--help` | Show the options. |
@@ -212,6 +212,24 @@ say what it needs and leave the installing to the tool:
    `--prebuilt` no build tools are needed (`clang`, `pkg-config`, the
    OpenSSL headers, `unzip`), and the installer needs no internet access.
 
+#### The guest helper with `--prebuilt`
+
+The installer builds the guest metadata helper (`glidex-meta`) as a
+static musl binary only when it builds glidex itself. With `--prebuilt`,
+build it on the build host as well, or the installed host's VMs reach
+metadata over the network only, and VMs on OVN, isolated and bridged
+networks get none:
+
+```bash
+scripts/build-guest-helper.sh out   # glidex-meta-x86_64, glidex-meta-aarch64, ...
+```
+
+Then copy `out/glidex-meta-<arch>` to
+`target/<arch>-unknown-linux-musl/release/glidex-meta` beside the
+`target/release` the installer takes (`$CARGO_TARGET_DIR` if set). Each
+release from v0.0.10 on also has these files attached, with their
+`SHA256SUMS`.
+
 ## What gets installed
 
 | Path | What |
@@ -227,11 +245,12 @@ say what it needs and leave the installing to the tool:
 | `/usr/local/bin/glidex-metad` | The metadata endpoint for guests (unless `--no-networking` or `--no-services`). |
 | `/usr/local/bin/cloud-hypervisor` | The pinned Cloud Hypervisor. |
 | `/usr/local/bin/pylon`, `/usr/local/bin/pylond` | Pylon and its core arbiter, with `--with-pylon`. |
+| `/usr/local/share/glidex/glidex-meta` | The guest metadata helper, which glidex puts on the seed disk of VMs with `metadata_helper` on (unless `--no-networking` or `--no-services`). Read by the control plane, never run on the host. |
 | `/usr/local/share/glidex/pylon-guest-agent` | Pylon's guest agent, with `--with-pylon`, for Pylon VMs' seed disks. |
 | `/usr/local/share/glidex/ui/` | The built web UI. After an update, its `assets/` also holds the previous build's files, for pages opened before the update (see [Updating](#updating)). |
 | `/etc/systemd/system/glidex-*.service`, `glidex-authd.socket`, `glidex-vm@.service`, `glidex-vms.slice` | The systemd units (see [Operator guide](README.md#components)). |
 | `/etc/systemd/system/glidex-ui.service.d/50-tailscale-cert.conf`, `/etc/systemd/system/tailscaled.service.d/50-glidex-cert.conf` | With `--tailscale-cert`: the drop-ins that turn the UI's Tailscale certificate on and let `glidex-ui` fetch it. |
-| `/etc/polkit-1/rules.d/50-glidex-vm.rules` | Lets the `glidex` user start and stop its own `glidex-vm@` units. |
+| `/etc/polkit-1/rules.d/50-glidex-vm.rules` | Lets the `glidex` user start, stop and kill its own `glidex-vm@` units and `glidex-image-check@` units, and nothing else. |
 | `/etc/glidex/control-plane.json.example` | Every control plane setting with its default. The installer never writes `control-plane.json` itself. |
 | `/etc/glidex/authd.json` | `glidex-authd` settings, written once and then left alone. |
 | `/etc/glidex/gxctl.json` | gxctl's default server for a bare `gxctl auth login` (`default_url`), mode 0644. Written only with `--gxctl-default-url`. |
@@ -428,6 +447,23 @@ keep DPDK, save the profile once with `--ovs-profile dpdk`.
 
 On a cluster member, a re-run also brings OVN up to the cluster's
 `ovn-northd` (see [OVN on cluster members](#ovn-on-cluster-members)).
+
+### Upgrading from v0.0.9
+
+- A cluster gets checkpoints and long operations only once every server
+  runs v0.0.10 (see [Rolling upgrades](clusters.md#rolling-upgrades)).
+- VMs started before the upgrade have no vsock device, so the guest
+  metadata helper can't reach glidex from them. Stop and start a VM
+  (a reboot from inside the guest is not enough) to give it one.
+- Downloads and uploads of images are checked in the confined
+  `glidex-image-check@` unit, which works in
+  `<data dir>/images/check`. If you set `GLIDEX_IMAGE_DIR` to another
+  directory, every download fails with *the image check unit works in
+  …*; see [Configuration](configuration.md#environment-variables).
+- A server that joined or rejoined a cluster while OVN was off, under
+  an earlier release, may keep a stale mark that makes it act as if its
+  OVN join were still pending. Before turning OVN on, delete
+  `<data dir>/cluster/ovn-join-pending` on such a server.
 
 If something else listens on port 8841 or 5173 (a control plane or UI you
 started by hand), the installer leaves the service stopped and tells you
