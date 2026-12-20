@@ -1,6 +1,6 @@
 # Workload identity
 
-Status: **draft**; WI0, WI1a, WI1b-1, WI1b-2's first part and WI1c (vsock) implemented, WI1c's follow-ups (W18) next (§13, §15). Extends
+Status: **draft**; WI0, WI1a, WI1b-1, WI1b-2's first part and WI1c (vsock) implemented (§13, §15). Extends
 [19-tenancy.md](19-tenancy.md) (§7 tokens, §9 workload federation, T6),
 [11-security.md](11-security.md) (§7 Cedar) and [09-networking.md](09-networking.md).
 §11 lists the changes other documents need once this is accepted.
@@ -443,7 +443,7 @@ W10 keeps the token and audit formats ready for this; the grants
 | **WI1b-1** the endpoint on NAT networks *(done)* | `glidex-metad`, the control plane's `metad.sock`, netd's steering on node NAT networks (§7.1); installer; user guide | The e2e test from inside a guest (§15). |
 | **WI1b-2** OVN networks and clusters | First part *(done)*: on a node that isn't the leader, metad's asks forwarded to the leader as that node. Second part, **after WI1c** (W14): the tc/eBPF datapath (§15) on OVN networks, for guests without `glidex-meta` | A guest without the helper on an OVN network, on an agent node. |
 | **WI1b-3** isolated and bridged node networks | The eBPF datapath there too; DPDK ports are served by vsock only | With WI1b-2's second part. |
-| **WI1c** vsock *(tasks 1–5 done, W14, W18; 6 next)* | The tasks below | The functional tests over vsock (§10). |
+| **WI1c** vsock *(done, W14, W18)* | The tasks below | The functional tests over vsock (§10). |
 | **WI2** outside | Docs and checks for AWS, Vault, Google and Kubernetes as relying parties; per-VM metering of tokens | The interop checks of §10. |
 | **WI3** delegation | Agent grants, the actor exchange, `auth.actor` in Cedar, audit | Design review, then its own tests. |
 | **WI4** T6 | Delegated cluster keys (§6) | Lands with T6: tokens minted on a cluster apart from its directory verify against the directory's JWKS; a withdrawn cluster key stops verifying. |
@@ -465,7 +465,7 @@ WI1c's tasks, one PR each:
 5. **The release file** *(done)* (W18). The unit in its own file; a workflow
    that attaches the helper, the unit and their checksums to a
    published release; the user guide's procedure for a guest without it.
-6. **The UI control** (W18). `metadata_helper` on the create-VM form,
+6. **The UI control** *(done)* (W18). `metadata_helper` on the create-VM form,
    and on the VM's page.
 
 ## 14. References
@@ -656,6 +656,14 @@ are in glidex-apex.
 | By hand | The user guide's procedure (vms.md, "Workload identity"): download, check, install, enable; a stop and a start first for a VM that has run since before its host had vsock |
 | Tests | `user_data_installs_the_metadata_helper_beside_the_agent` (the seed's unit, now from the file); the script run locally; the workflow runs at the next release (not run yet) |
 
-Not yet: task 6 (W18), the web UI's control for `metadata_helper`.
-`release.yml` has not run yet: it runs at the next published release.
+**Task 6**, the UI control (W18):
+
+| Spec | Code |
+|---|---|
+| The create form | `CreateVmForm`: **Metadata helper**, ticked, shown where glidex generates the seed; unticked sends `metadata_helper: false`, ticked leaves it out (the server's default) |
+| The VM's page | `VmDetail`: *Metadata Helper*, on the seed or left out |
+| Tests | UI e2e `vm-identity.spec.ts`: `the create form leaves the metadata helper on unless unticked`, `the VM page says whether the seed has the metadata helper` |
+
+Not yet: `release.yml` has not run: it runs at the next published
+release.
 

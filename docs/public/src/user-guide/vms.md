@@ -307,7 +307,8 @@ The endpoint answers over two channels, at the same address:
   OVN, isolated, bridged, DPDK, or no NIC at all, and whatever the
   guest's firewall does. It is installed at the VM's first boot; to
   leave it out, create the VM with `"metadata_helper": false` (`gxctl vm
-  create --no-metadata-helper`). In the guest, `systemctl status
+  create --no-metadata-helper`, or untick **Metadata helper** on the
+  create form; the VM's page says which). In the guest, `systemctl status
   glidex-meta` shows it; it starts only when the VM has a vsock device.
 - **Over the network**, for guests without the helper (an image whose
   seed you made yourself, or a VM created with it off): on single-host

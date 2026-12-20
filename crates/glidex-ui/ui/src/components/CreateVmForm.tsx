@@ -51,6 +51,8 @@ export default function CreateVmForm({ onSubmit, onCancel }: CreateVmFormProps) 
   // Workload identity (spec/29-workload-identity.md W5).
   const [serviceAccount, setServiceAccount] = useState("");
   const [serviceAccounts, setServiceAccounts] = useState<ApiToken[]>([]);
+  // glidex-meta on the generated seed (W16, W18): on unless unticked.
+  const [metadataHelper, setMetadataHelper] = useState(true);
   const [networks, setNetworks] = useState<Network[]>([]);
   const [selectedNetworks, setSelectedNetworks] = useState<string[]>([]);
   /** Selected networks whose NIC gets no port security (decision 19). */
@@ -294,6 +296,7 @@ export default function CreateVmForm({ onSubmit, onCancel }: CreateVmFormProps) 
         firmware: firmware ? firmwareImage : undefined,
         credential: seeded && credential ? credential : undefined,
         service_account: serviceAccount || undefined,
+        metadata_helper: seeded && !metadataHelper ? false : undefined,
         networks:
           selectedNetworks.length > 0
             ? selectedNetworks.map((network) =>
@@ -644,6 +647,23 @@ export default function CreateVmForm({ onSubmit, onCancel }: CreateVmFormProps) 
           </select>
           <p className="mt-1 text-xs text-gray-500">
             Software in the VM gets short-lived glidex tokens acting as it, from its metadata endpoint, with no secret stored in the guest.
+          </p>
+        </div>
+      )}
+
+      {seeded && (
+        <div>
+          <label className="flex items-center gap-2 text-sm text-gray-700">
+            <input
+              type="checkbox"
+              checked={metadataHelper}
+              onChange={(e) => setMetadataHelper(e.target.checked)}
+              data-testid="metadata-helper"
+            />
+            Metadata helper
+          </label>
+          <p className="mt-1 text-xs text-gray-500">
+            Installs glidex-meta at first boot, so the guest reaches its metadata endpoint (identity tokens, its instance) over vsock, on any network or none. Without it, only node NAT networks answer.
           </p>
         </div>
       )}

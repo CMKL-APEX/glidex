@@ -107,6 +107,8 @@ export interface VmResponse {
   credential?: string;
   /** Its service account (a token id), for workload identity (spec/29-workload-identity.md W5). */
   service_account?: string;
+  /** `false`: the seed glidex generates leaves out `glidex-meta` (spec/29-workload-identity.md W16). */
+  metadata_helper?: boolean;
   nics?: NicState[];
   /** Firmware image id the VM boots through. */
   firmware?: string;
@@ -357,6 +359,8 @@ export interface CreateVmRequest {
   credential?: string;
   /** A service account (token id) for its workload identity (spec/29-workload-identity.md W5). */
   service_account?: string;
+  /** `false` leaves `glidex-meta` off the generated seed; unset puts it on (W16). */
+  metadata_helper?: boolean;
   /** `port_security: false` needs `setPortSecurity` (spec/09-networking.md decision 19). */
   networks?: { network: string; port_security?: boolean; allowed_addresses?: string[] }[];
   rootfs_path?: string;
