@@ -13,6 +13,7 @@ use crate::node::{Node, NodeRole, NodeSpec, NodeStore};
 use crate::state::VmManager;
 use crate::store::{Db, Origin, TableId};
 use bytes::Bytes;
+use glidex_raftstore::openraft::async_runtime::WatchReceiver;
 use redb::ReadableTable;
 use serde_json::{Value, json};
 use std::net::{IpAddr, SocketAddr};
@@ -816,7 +817,7 @@ pub fn status_of(c: &Cluster) -> Value {
             .map(|a| a.to_string())
     };
     let raft = c.node.as_ref().map(|n| {
-        let m = n.raft.metrics().borrow().clone();
+        let m = n.raft.metrics().borrow_watched().clone();
         let member = |id: u64| json!({ "raft_id": id, "name": name_of(id), "address": addr_of(id) });
         json!({
             "id": n.id,

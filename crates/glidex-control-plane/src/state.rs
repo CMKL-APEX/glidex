@@ -2085,6 +2085,12 @@ impl VmManager {
     /// follower's cache changes when the leader's write reaches it).
     async fn cache_sync(self: Arc<Self>) {
         let mut rx = self.store.database().subscribe();
+        // What was applied before this subscribed went unheard: a joining
+        // server's snapshot can be installed while it joins, before the
+        // runtime is attached. Read it all once, as after a re-list.
+        self.apply_ovn_settings();
+        self.apply_pci_settings();
+        self.reload_vms().await;
         loop {
             match rx.recv().await {
                 // A cache re-list replaces everything: no keys to say which.

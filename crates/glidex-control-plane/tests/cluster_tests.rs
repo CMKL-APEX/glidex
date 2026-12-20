@@ -16,6 +16,7 @@ use glidex_control_plane::cluster::manage::{self, InitOptions, JoinOptions};
 use glidex_control_plane::config::Config;
 use glidex_control_plane::node::{NodePhase, NodeRole};
 use glidex_control_plane::state::VmManager;
+use glidex_raftstore::openraft::async_runtime::WatchReceiver;
 use http_body_util::BodyExt;
 use redb::ReadableTable as _;
 use serde_json::{Value, json};
@@ -368,7 +369,7 @@ async fn three_control_planes_survive_losing_the_leader() {
             .unwrap()
             .raft
             .metrics()
-            .borrow()
+            .borrow_watched()
             .clone();
         eprintln!(
             "cp{} snapshot={:?} purged={:?} applied={:?} last_log={:?}",
@@ -11502,7 +11503,7 @@ async fn a_server_joining_from_a_snapshot_follows_the_ovn_setting() {
     // The log so far becomes a snapshot and is purged: a server joining now
     // gets the setting only in the snapshot.
     let raft = cluster(&first).node.as_ref().unwrap().raft.clone();
-    let applied = raft.metrics().borrow().last_applied.unwrap().index;
+    let applied = raft.metrics().borrow_watched().last_applied.unwrap().index;
     raft.trigger().snapshot().await.unwrap();
     raft.wait(Some(Duration::from_secs(30)))
         .metrics(

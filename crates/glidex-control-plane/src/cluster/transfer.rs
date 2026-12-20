@@ -12,6 +12,7 @@ use super::raft::{ClusterNode, RaftId};
 use super::runtime::{Cluster, ClusterError};
 use crate::node::NodeStore;
 use bytes::Bytes;
+use glidex_raftstore::openraft::async_runtime::WatchReceiver;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -135,7 +136,7 @@ async fn hand_over(
     // The target must hold everything the leader has, or its votes fail.
     let deadline = Instant::now() + lease;
     let target = loop {
-        let m = node.raft.metrics().borrow().clone();
+        let m = node.raft.metrics().borrow_watched().clone();
         if m.current_leader != Some(node.id) {
             return Err(other("this server stopped leading before the transfer"));
         }
@@ -161,7 +162,7 @@ async fn hand_over(
     let addr = node
         .raft
         .metrics()
-        .borrow()
+        .borrow_watched()
         .membership_config
         .nodes()
         .find(|(id, _)| **id == target)

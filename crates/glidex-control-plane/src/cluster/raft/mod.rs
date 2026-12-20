@@ -6,11 +6,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use glidex_raftstore::raft::{
-    LogId, RaftId, RaftSettings, Rpc, SnapshotHeader, SnapshotMeta, StorageError, Transport,
-    TransportError, Vote, io_err,
+    LeaderId, LogId, RaftId, RaftSettings, Rpc, SnapshotHeader, SnapshotMeta, StorageError,
+    Transport, TransportError, Vote, io_err,
 };
 
 pub type TypeConfig = glidex_raftstore::raft::TypeConfig<Glidex>;
+pub type Entry = glidex_raftstore::raft::Entry<Glidex>;
+pub type EntryPayload = glidex_raftstore::raft::EntryPayload<Glidex>;
 pub type GxRaft = glidex_raftstore::raft::Raft<Glidex>;
 pub type ClusterNode = glidex_raftstore::raft::ClusterNode<Glidex>;
 pub type RaftService = glidex_raftstore::raft::RaftService<Glidex>;
