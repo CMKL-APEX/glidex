@@ -239,6 +239,7 @@ Two workflows run on every pull request to `main` and every push to
 | `build` | `scripts/lint-store-writes.sh`; `cargo build`; `GLIDEX_CHECK_WRITE_SETS=1 cargo test`. Times out after 45 minutes. |
 | `fmt` | `cargo fmt --all --check` |
 | `audit` | `cargo audit`: `Cargo.lock` against the RustSec advisories. The ones accepted are in `.cargo/audit.toml`, each with its reason. A new advisory fails it on any pull request. |
+| `guest-helper` | `scripts/build-guest-helper.sh`: `glidex-meta` static for x86_64 and aarch64, each under 1 MiB, kept with its unit and `SHA256SUMS` as the run's artifact. |
 | `proto` | In `crates/glidex-api`: `buf lint`, `buf format --exit-code`; `buf generate` leaves `crates/glidex-ui/ui/src/gen` unchanged; `buf breaking` against `origin/main`. |
 
 [`docs.yml`](https://github.com/CMKL-APEX/glidex/blob/main/.github/workflows/docs.yml):
@@ -644,7 +645,10 @@ To make a release:
    (`sed -i 's/"0.0.8-dev"/"0.0.8"/' Cargo.toml`), and commits the
    updated `Cargo.lock`.
 2. When it has merged, tag that commit `v<version>` (`v0.0.8`) and
-   publish the release notes. Then publish the library crates from that
+   publish the release notes. Publishing the release runs
+   `release.yml`, which builds `glidex-meta` from the tag and attaches
+   it, its unit and `SHA256SUMS` to the release (run it by hand with the
+   tag to attach them again). Then publish the library crates from that
    tag (see [Publishing to crates.io](#publishing-to-cratesio); a crate's
    first upload is by hand).
 3. Open a pull request that moves `main` to the next release, `-dev`

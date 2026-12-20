@@ -44,7 +44,7 @@ Every crate is in `crates/` and listed in the workspace
 | `glidex-netd` | lib + bin | Root network helper daemon wrapping `glidex-ovs`; the library is its wire protocol and client. | `proto.rs`, `client.rs`, `server.rs`, `store.rs` (its own state), `supervisor.rs` (dnsmasq), `boot.rs` | Control plane (client), installer |
 | `glidex-stord` | lib + bin | Root storage helper for LVM-thin datastores; protocol and client in the library. | `proto.rs`, `client.rs`, `server.rs`, `lvm.rs`, `devices.rs` (per-VM `DeviceAllow=`) | Control plane |
 | `glidex-metad` | lib + bin | The metadata endpoint guests reach at `169.254.169.254`: checks each request, then asks the control plane over `metad.sock`, naming only the VM port's peer address. Holds no key. | `lib.rs` (routes, rate limit), `main.rs` | Run as a service, fed by netd's rules |
-| `glidex-meta` | bin | The guest helper: in a VM, relays `169.254.169.254:80` to the host over vsock (port 8775), where `glidex-metad` answers for the VM the device belongs to. Only std and libc, built static (musl) for x86_64 and aarch64; the control plane puts it on the seeds it generates. | `main.rs` | Runs in guests, not on the host |
+| `glidex-meta` | bin | The guest helper: in a VM, relays `169.254.169.254:80` to the host over vsock (port 8775), where `glidex-metad` answers for the VM the device belongs to. Only std and libc, built static (musl) for x86_64 and aarch64 (`scripts/build-guest-helper.sh`); the control plane puts it on the seeds it generates, with its unit `glidex-meta.service`, and each release carries both. | `main.rs`, `glidex-meta.service` | Runs in guests, not on the host |
 | `glidex` | lib | The crates.io umbrella: re-exports the library crates above, each behind a feature of its name (`api` by default, `client`, `full`). Holds no code of its own. | `lib.rs` | Users of the libraries from crates.io |
 | `glidex-ui` | bin + web app | The Rust binary serves the built UI and proxies `/api` to the control plane; `ui/` is the Vite + React app; `kit/` a copy of glidex-commons' `@glidex/ui-kit` at the pinned tag (`scripts/ui-kit-sync.sh`); `e2e/` its Playwright suite. | `src/main.rs`, `src/home.rs`, `src/tailscale.rs` | Run as a service |
 | `glidex-install` | bin | Installer and uninstaller: packages, hypervisors (Pylon with `--with-pylon`), firmware, OVS, users and groups, units, the UI build. | `main.rs`, `uninstall.rs`, `sysconfig.rs`, `tailscale.rs`, `ovn_match.rs` | Run by hand |
@@ -103,7 +103,7 @@ one first, point Cargo at a local checkout with an uncommitted `[patch]`
 | `glidex-stord` | root | `glidex-stord.service` | Socket under `/run/glidex-stord`; idle until a volume group is allowed. |
 | `glidex-authd` | root | `glidex-authd.socket` (socket activation) | `/run/glidex-authd/auth.sock`, group `glidex`. |
 | `glidex-metad` | `glidex-metad` | `glidex-metad.service` | Listens on `169.254.169.254:8775`, where netd's rules bring guests' requests; asks the control plane over `/run/glidex-cp/metad.sock`, which only its user may use. Also answers the vsock channel: shims' connections on `/run/glidex-metad/relay.sock`, and QEMU guests' on the host's vsock port 8775. |
-| `glidex-meta` | root, in the guest | its unit in the guest, written by the generated cloud-init seed | Not on the host: the installer builds it static and puts it in `/usr/local/share/glidex/glidex-meta`, and the control plane copies it into seeds. |
+| `glidex-meta` | root, in the guest | `glidex-meta.service` in the guest, written by the generated cloud-init seed or installed by hand from a release | Not on the host: the installer builds it static and puts it in `/usr/local/share/glidex/glidex-meta`, and the control plane copies it into seeds. |
 | `pylond` | root | `glidex-pylond.service`, only with `glidex-install --with-pylon` | Pylon's core arbiter, from the separate Pylon project, not this workspace. `/run/pylon/pylond.sock`: Pylon VMs register with it; the control plane reads their statistics and sends live policy updates. |
 | `gxctl` | you | you | `api.sock` on the host; HTTPS with a token elsewhere. |
 | `glidex-install` | you, with `sudo` | `cargo run -p glidex-install` | Fills in the `.in` units (service user, binary paths) and installs them. |
@@ -288,6 +288,7 @@ holds what the installer puts on a host:
 | Script | What |
 |---|---|
 | `scripts/lint-store-writes.sh` | CI lint: database writes in the control plane go through the store (see [Contributing](contributing.md#conventions)). |
+| `scripts/build-guest-helper.sh` | Build `glidex-meta` static for both architectures, with its unit and `SHA256SUMS` (CI's `guest-helper` job, `release.yml`). |
 | `scripts/dev/ui-e2e.sh` | Run the UI e2e suite against a throwaway control plane. |
 | `scripts/dev/ui-e2e-full.sh` | The same with nothing skipped (needs an image, KVM and `glidex-netd`). |
 | `scripts/dev/fake-lan-setup.sh`, `fake-lan-teardown.sh` | A fake LAN in a network namespace for the uplink tests (root). |

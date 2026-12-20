@@ -314,10 +314,33 @@ The endpoint answers over two channels, at the same address:
   NAT networks, on any node of a cluster. OVN, isolated and bridged
   networks need the helper.
 
-A VM whose image you build yourself can run the helper too: the static
-binary is built from `crates/glidex-meta` (CI keeps both architectures
-as an artifact), and it needs only the unit described in
-`spec/29-workload-identity.md` §7.2.
+The seed installs the helper only at a VM's first boot. A VM that first
+booted before its host had the helper, or whose image or seed you made
+yourself, can have it installed by hand. Each
+[release](https://github.com/CMKL-APEX/glidex/releases) from v0.0.10 on
+carries it:
+`glidex-meta-x86_64`, `glidex-meta-aarch64` (static, for any Linux
+guest of that architecture), the unit `glidex-meta.service` and
+`SHA256SUMS`. In the guest, as root:
+
+```bash
+v=v0.0.10   # the release your hosts run
+a=$(uname -m)
+base=https://github.com/CMKL-APEX/glidex/releases/download/$v
+curl -fsSLO "$base/glidex-meta-$a" -O "$base/glidex-meta.service" -O "$base/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+install -m 0755 "glidex-meta-$a" /usr/local/sbin/glidex-meta
+install -m 0644 glidex-meta.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now glidex-meta
+```
+
+The guest needs `ip` (iproute2) and systemd. The VM gets its vsock
+device when it starts on a host with this release, so a VM that has run
+since before then needs a stop and a start first; until it has one,
+`glidex-meta --check` fails and the unit doesn't start. glidex doesn't
+update a helper installed this way, or one its seed installed: install a
+newer one the same way.
 
 A NAT network's guests reach the host's own API only if the network
 allows it

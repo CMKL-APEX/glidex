@@ -84,29 +84,8 @@ WantedBy=multi-user.target\n";
 /// (`--check`); otherwise `169.254.169.254` stays the network endpoint's.
 /// The address is the dummy interface's while the relay runs, and goes
 /// with it. Root for the address and port 80, with no other capability.
-const METADATA_HELPER_UNIT: &str = "[Unit]\n\
-Description=glidex metadata relay (169.254.169.254 over vsock)\n\
-Before=network-online.target\n\
-\n\
-[Service]\n\
-ExecCondition=/usr/local/sbin/glidex-meta --check\n\
-ExecStartPre=-ip link del glidex-meta0\n\
-ExecStartPre=ip link add glidex-meta0 type dummy\n\
-ExecStartPre=ip addr add 169.254.169.254/32 dev glidex-meta0\n\
-ExecStartPre=ip link set glidex-meta0 up\n\
-ExecStart=/usr/local/sbin/glidex-meta\n\
-ExecStopPost=-ip link del glidex-meta0\n\
-Restart=on-failure\n\
-RestartSec=2\n\
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n\
-NoNewPrivileges=yes\n\
-ProtectSystem=strict\n\
-ProtectHome=yes\n\
-PrivateTmp=yes\n\
-RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK AF_VSOCK\n\
-\n\
-[Install]\n\
-WantedBy=multi-user.target\n";
+/// One file, also attached to each release (W18).
+const METADATA_HELPER_UNIT: &str = include_str!("../../glidex-meta/glidex-meta.service");
 
 impl std::fmt::Debug for SeedConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
