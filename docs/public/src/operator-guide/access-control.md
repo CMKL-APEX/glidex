@@ -95,9 +95,9 @@ Given on one project. Each includes the one above it.
 
 | Role | May |
 |---|---|
-| `viewer` | See the project, its VMs, disks and usage. |
+| `viewer` | See the project, its VMs, disks, images and usage. |
 | `operator` | Also start, stop and pause VMs, open their consoles, and checkpoint and fork them. |
-| `editor` | Also create, change and delete VMs and disks, manage credentials, and attach networks. |
+| `editor` | Also create, change and delete VMs and disks, upload, share and delete the project's images, manage credentials, and attach networks. |
 | `owner` | Also manage the project's bindings and service-account tokens, give a VM one of its service accounts, manage its networks and network sharing, turn a NIC's port security off, and read its audit log. |
 
 ### Host roles
@@ -504,7 +504,7 @@ the validation errors name what is wrong. The **Directory** page's
 their full text, as a reference.
 <!-- TODO(verify): no public list of Cedar action names yet; link to the API reference once it lists them. -->
 
-### Datastore, device and directory sync actions
+### Datastore, image, device and directory sync actions
 
 Actions of these features, and who has them out of the box:
 
@@ -518,6 +518,14 @@ Actions of these features, and who has them out of the box:
 | `placeVm` | `Glidex::Vm` | `system-admin`. |
 | `checkpointVm` | `Glidex::Vm` | `operator` of the VM's project (so `editor` and `owner` too): taking and deleting the VM's checkpoints ([REST](../api/rest.md)). Reading them takes `readVm`. |
 | `forkCheckpoint` | `Glidex::Vm` (the checkpoint's VM) | `operator` of the VM's project, as `checkpointVm`. The forks are new VMs in that project, made without `createVm`; project quotas still apply. |
+| `readImage` | `Glidex::Image` (a cluster image) | Everyone (base policy `base.read-cluster-images`). |
+| `pullImage`, `deleteImage` | `Glidex::Image` (a cluster image) | `image-admin`. |
+| `publishImage` | `Glidex::Image` (a project image) | `image-admin`, who must also be able to read the image. |
+| `configureImages` | `Glidex::Cluster` | `image-admin`: the [images' home](datastores.md#the-images-home). |
+| `readProjectImage` | `Glidex::Image` (a project image) | `viewer` of the image's project. |
+| `createImage` | `Glidex::Project` | `editor`: uploading an image into the project. |
+| `shareImage`, `deleteProjectImage` | `Glidex::Image` (a project image) | `editor` of the image's project. |
+| `useImage` | `Glidex::Image`, with `context.project` the project of the new VM or disk | Everyone (base policy `base.image-use-permit`), for a cluster image, the project's own image or one shared with it; any other is forbidden (`base.image-use`), which no role can widen. Checked when a VM or disk is made from the image, after `createVm` or `createDisk`. Forbid it to keep an image from some projects. |
 | `readHostTopology`, `listPciPools` | the host | `auditor`, `net-admin`. |
 | `readMetrics` | the host | `auditor`, `monitoring`. |
 | `prepareDevice`, `releaseDevice`, `cordonDevice` (also uncordons), `setSriovVfs` | the host | `net-admin`, on the cluster or that host. |

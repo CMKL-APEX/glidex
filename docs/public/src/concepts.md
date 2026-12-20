@@ -161,9 +161,13 @@ you change the count of a running VM within the range. See
 
 ## Images and firmware images
 
-An **image** is a read-only file disks are made from. Images belong to
-the host (or cluster), not to a project: everyone can use them, and
-administrators with the image role pull and delete them.
+An **image** is a read-only file disks are made from. A **cluster
+image** belongs to the host (or cluster): everyone can use it, and
+administrators with the image role pull and delete it. A **project
+image** belongs to one project: its editors upload it and may share it
+with other projects of the tenant, and an image administrator can
+publish a copy of it as a cluster image. See
+[Project images](user-guide/images-and-disks.md#project-images).
 
 - A **cloud image** is a bootable distribution disk image (qcow2 or
   raw). Pull one from the built-in **catalog** by key (for example
@@ -182,7 +186,7 @@ administrators with the image role pull and delete them.
   VM's own disk is a **VM-owned kernel image**, deleted once no VM uses
   it.
 
-An image is **downloading**, **verifying**, **extracting** (a kernel
+An image is **uploading** (a project image), **downloading**, **verifying**, **extracting** (a kernel
 image), **ready**, **failed** or **missing** (its file is gone). See
 [Images and disks](user-guide/images-and-disks.md) and
 [Kernel boot](user-guide/kernel-boot.md#kernel-images).

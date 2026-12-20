@@ -312,6 +312,11 @@ same ids and names.
 |  | `AddImageCopy` | `POST /images/{id}/copies` |
 |  | `RemoveImageCopy` | `DELETE /images/{id}/copies/{node}` |
 |  | `ListImageEvents` | `GET /images/{id}/events` |
+|  | `ShareImage` | `PATCH /images/{id}` |
+|  | `PublishImage` | `POST /images/{id}/publish` |
+|  | `CreateImageUpload` | `POST /projects/{project}/images/uploads` |
+|  | `GetImageUpload` | `GET /images/uploads/{id}` |
+|  | `FinishImageUpload` | `POST /images/uploads/{id}/finish` (the bytes themselves go over REST only, `PUT /images/uploads/{id}`) |
 | `DiskService` | `ListDisks` | `GET /disks` |
 |  | `GetDisk` | `GET /disks/{id}` |
 |  | `CreateDisk` | `POST /disks` |

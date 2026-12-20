@@ -18,7 +18,9 @@ A VM can be checkpointed when:
   been started on a Pylon that can snapshot (Pylon v0.0.12 or later);
 - it has no PCI devices passed through to it (no GPUs);
 - all its disks are on a `hyperstor` datastore;
-- in a cluster, every server runs a version that supports checkpoints.
+- in a cluster, every server runs v0.0.10 or later (feature level 7),
+  and so does the VM's own node: an agent on an older release is sent no
+  checkpoints.
 
 Otherwise taking one is refused (`409`), saying why. A Pylon VM started
 on an older Pylon isn't refused up front: its checkpoint fails without

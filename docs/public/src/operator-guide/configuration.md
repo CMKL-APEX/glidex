@@ -327,7 +327,7 @@ control plane makes these outbound HTTPS connections:
 | `GLIDEX_CONFIG` | `/etc/glidex/control-plane.json` | The configuration file. |
 | `GLIDEX_LISTEN` | `listen` from the file | Comma-separated `addr:port` list; replaces `listen`. |
 | `GLIDEX_RUN_DIR` | `$XDG_RUNTIME_DIR/glidex`, else `/tmp/glidex-<uid>` | Run directory. Under systemd it is `/run/glidex-cp` (`RuntimeDirectory=`), which wins. |
-| `GLIDEX_IMAGE_DIR` | `<data dir>/images` | Where downloaded images are kept. |
+| `GLIDEX_IMAGE_DIR` | `<data dir>/images` | Where downloaded images are kept. On an installed host, leave it unset: the `glidex-image-check@` unit works in the fixed `<data dir>/images/check`, so with another directory every download and upload fails with *the image check unit works in …, but images are in …*. `GLIDEX_IMAGE_CHECK_DIR`, which that message names, changes only where the control plane looks, not where the unit works; to keep another directory, set `GLIDEX_IMAGE_CHECK=in-process` (the check then runs unconfined). |
 | `GLIDEX_DISK_DIR` | `<data dir>/disks` | Where disks are kept. |
 | `GLIDEX_MAX_IMAGE_SIZE` | `64G` | Largest image download, with a `K`, `M`, `G` or `T` suffix (binary units). |
 | `GLIDEX_IMAGE_CHECK` | `unit` when the control plane runs as its service | `unit` checks downloaded images in the confined `glidex-image-check@` unit; `in-process` checks them in the control plane's own process, as dev runs and tests do. Leave it unset on an installed host. |
