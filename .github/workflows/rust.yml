@@ -60,8 +60,8 @@ jobs:
 
   # glidex-meta, the guest helper, as guests get it: static (musl) for
   # both architectures, linked by Rust's rust-lld, under 1 MiB each
-  # (spec/29-workload-identity.md W15, W16). The builds are kept as the
-  # run's artifact.
+  # (spec/29-workload-identity.md W15, W16). The builds and the unit are
+  # kept as the run's artifact; release.yml attaches the same to a release.
   guest-helper:
 
     runs-on: ubuntu-26.04
@@ -70,19 +70,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - name: Build static for x86_64 and aarch64
-      run: |
-        rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-        for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-          v="CARGO_TARGET_$(echo "$t" | tr 'a-z-' 'A-Z_')_LINKER"
-          env "$v=rust-lld" cargo build --release --locked -p glidex-meta --target "$t"
-          b="target/$t/release/glidex-meta"
-          file "$b"
-          file "$b" | grep -Eq 'statically linked|static-pie linked' || { echo "$b is not static"; exit 1; }
-          size=$(stat -c %s "$b")
-          [ "$size" -lt 1048576 ] || { echo "$b is $size bytes"; exit 1; }
-          mkdir -p out && cp "$b" "out/glidex-meta-${t%%-*}"
-        done
-        (cd out && sha256sum glidex-meta-* | tee SHA256SUMS)
+      run: scripts/build-guest-helper.sh out
     - uses: actions/upload-artifact@v7
       with:
         name: glidex-meta
