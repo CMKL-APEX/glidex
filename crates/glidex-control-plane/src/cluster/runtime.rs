@@ -511,10 +511,10 @@ impl Cluster {
                     if node.is_leader() {
                         let (read, _) = node
                             .raft
-                            .get_read_log_id()
+                            .get_read_log_id(glidex_raftstore::openraft::ReadPolicy::ReadIndex)
                             .await
                             .map_err(|e| e.to_string())?;
-                        return Ok(read.map(|l| l.index).unwrap_or(0));
+                        return Ok(read.log_id().index);
                     }
                     let mut addr = node.leader_addr();
                     for _ in 0..30 {

@@ -242,6 +242,7 @@ impl rs::Schema for Glidex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cluster::raft::{Entry, EntryPayload, LeaderId, LogId};
 
     #[test]
     fn table_ids_are_stable() {
@@ -290,17 +291,22 @@ mod tests {
             serde_json::to_string(&ws).unwrap(),
             r#"{"format":1,"origin":"Controller","ops":[{"Put":{"table":2,"key":"dm0vMQ","value":"AP8H"}},{"Delete":{"table":4,"key":"aw"}}]}"#
         );
-        let e: openraft::Entry<crate::cluster::raft::TypeConfig> = openraft::Entry {
-            log_id: openraft::LogId::new(openraft::CommittedLeaderId::new(3, 7), 42),
-            payload: openraft::EntryPayload::Normal(ws),
+        let e: Entry = Entry {
+            log_id: LogId::new(
+                LeaderId {
+                    term: 3,
+                    node_id: 7,
+                },
+                42,
+            ),
+            payload: EntryPayload::Normal(ws),
         };
         let json = serde_json::to_string(&e).unwrap();
         assert_eq!(
             json,
             r#"{"log_id":{"leader_id":{"term":3,"node_id":7},"index":42},"payload":{"Normal":{"format":1,"origin":"Controller","ops":[{"Put":{"table":2,"key":"dm0vMQ","value":"AP8H"}},{"Delete":{"table":4,"key":"aw"}}]}}}"#
         );
-        let back: openraft::Entry<crate::cluster::raft::TypeConfig> =
-            serde_json::from_str(&json).unwrap();
+        let back: Entry = serde_json::from_str(&json).unwrap();
         assert_eq!(back.log_id.index, 42);
 
         let dir = tempfile::tempdir().unwrap();

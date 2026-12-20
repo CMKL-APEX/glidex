@@ -1032,10 +1032,12 @@ async fn read_index(State(c): Ctx, p: Option<Extension<PeerCert>>) -> Response {
     if !node.is_leader() {
         return not_leader(&c);
     }
-    match node.raft.get_read_log_id().await {
-        Ok((read, _)) => {
-            Json(json!({ "index": read.map(|l| l.index).unwrap_or(0) })).into_response()
-        }
+    match node
+        .raft
+        .get_read_log_id(glidex_raftstore::openraft::ReadPolicy::ReadIndex)
+        .await
+    {
+        Ok((read, _)) => Json(json!({ "index": read.log_id().index })).into_response(),
         Err(_) => not_leader(&c),
     }
 }
@@ -1068,7 +1070,7 @@ async fn elect(State(c): Ctx, p: Option<Extension<PeerCert>>) -> Response {
             "this server is not a voter",
         );
     }
-    match node.raft.trigger().elect().await {
+    match node.raft.trigger().elect(false).await {
         Ok(()) => Json(json!({ "standing": true })).into_response(),
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
     }

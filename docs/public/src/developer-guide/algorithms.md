@@ -350,7 +350,7 @@ There are no pid files. A running VM is found again from:
 Applying the replicated log must give the same bytes on every member and on
 every software version.
 
-**Library.** [openraft](https://docs.rs/openraft/0.9.25/openraft/) 0.9.25,
+**Library.** [openraft](https://docs.rs/openraft/0.10.2/openraft/) 0.10.2,
 pinned exactly. It implements [Raft](https://raft.github.io/raft.pdf). The
 store is [redb](https://docs.rs/redb). Code: crate
 [`glidex-raftstore`](https://github.com/CMKL-APEX/glidex-commons/blob/main/crates/glidex-raftstore) in glidex-commons

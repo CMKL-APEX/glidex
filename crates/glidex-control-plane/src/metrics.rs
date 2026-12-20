@@ -7,6 +7,7 @@
 
 use crate::cluster::raft::ClusterNode;
 use crate::state::VmManager;
+use glidex_raftstore::openraft::async_runtime::WatchReceiver;
 use prometheus_client::encoding::text::encode;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
@@ -589,7 +590,7 @@ async fn own_state(m: &VmManager, o: &mut Out) {
 
 /// §3.1's Raft series, and §3.2's on the leader.
 fn raft(c: &crate::cluster::Cluster, node: &ClusterNode, o: &mut Out) {
-    let mt = node.raft.metrics().borrow().clone();
+    let mt = node.raft.metrics().borrow_watched().clone();
     let leader = c.is_leader();
     o.gauge(
         "raft_leader",

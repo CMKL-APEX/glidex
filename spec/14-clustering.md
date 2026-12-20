@@ -2065,7 +2065,7 @@ only tests do).
 
 ### C2 Raft
 
-- `openraft` 0.9.25 with `generic-snapshot-data`. Log in `raft/log.redb`,
+- `openraft` 0.10.2 (glidex-commons v0.3.0; the wire format stays 0.9's, so members upgrade one at a time). Log in `raft/log.redb`,
   state machine = `glidex.db` (`raft_meta` holds `last_applied` and
   `last_membership`, applied in the entry's own transaction).
 - **Snapshots** are not periodic copies. A snapshot is a ReDB read

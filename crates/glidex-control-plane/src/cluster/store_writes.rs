@@ -4,7 +4,7 @@
 //! `raft/log.redb` and reports only table and field names, counts and
 //! sizes: never a key or a value.
 
-use crate::cluster::raft::{LogStore, TypeConfig};
+use crate::cluster::raft::{Entry, EntryPayload, LogStore};
 use crate::store::{Op, TableId};
 use serde::Serialize;
 use serde_json::Value;
@@ -164,15 +164,15 @@ fn note_time(times: &mut Option<(u64, u64)>, table: TableId, key: &[u8], v: &Val
 }
 
 impl Tally {
-    pub fn add(&mut self, index: u64, size: usize, entry: &openraft::Entry<TypeConfig>) {
+    pub fn add(&mut self, index: u64, size: usize, entry: &Entry) {
         self.first.get_or_insert(index);
         self.last = Some(index);
         self.entries += 1;
         self.bytes += size as u64;
         let ws = match &entry.payload {
-            openraft::EntryPayload::Normal(ws) => ws,
-            openraft::EntryPayload::Blank => return self.blank += 1,
-            openraft::EntryPayload::Membership(_) => return self.membership += 1,
+            EntryPayload::Normal(ws) => ws,
+            EntryPayload::Blank => return self.blank += 1,
+            EntryPayload::Membership(_) => return self.membership += 1,
         };
         let o = self
             .origins
@@ -527,6 +527,7 @@ pub fn run(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cluster::raft::{LeaderId, LogId};
     use crate::store::{Origin, WRITE_SET_FORMAT, WriteSet};
     use serde_json::json;
 
@@ -538,10 +539,16 @@ mod tests {
         }
     }
 
-    fn entry(i: u64, origin: Origin, ops: Vec<Op>) -> openraft::Entry<TypeConfig> {
-        openraft::Entry {
-            log_id: openraft::LogId::new(openraft::CommittedLeaderId::new(1, 1), i),
-            payload: openraft::EntryPayload::Normal(WriteSet {
+    fn entry(i: u64, origin: Origin, ops: Vec<Op>) -> Entry {
+        Entry {
+            log_id: LogId::new(
+                LeaderId {
+                    term: 1,
+                    node_id: 1,
+                },
+                i,
+            ),
+            payload: EntryPayload::Normal(WriteSet {
                 format: WRITE_SET_FORMAT,
                 origin,
                 ops,
@@ -574,9 +581,15 @@ mod tests {
             let e = entry(i as u64 + 1, Origin::Controller, ops);
             t.add(i as u64 + 1, serde_json::to_vec(&e).unwrap().len(), &e);
         }
-        let blank = openraft::Entry::<TypeConfig> {
-            log_id: openraft::LogId::new(openraft::CommittedLeaderId::new(2, 1), 7),
-            payload: openraft::EntryPayload::Blank,
+        let blank = Entry {
+            log_id: LogId::new(
+                LeaderId {
+                    term: 2,
+                    node_id: 1,
+                },
+                7,
+            ),
+            payload: EntryPayload::Blank,
         };
         t.add(7, 10, &blank);
         let r = t.report();
