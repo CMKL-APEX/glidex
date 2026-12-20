@@ -1,6 +1,6 @@
 # Workload identity
 
-Status: **draft**; WI0, WI1a, WI1b-1 and WI1b-2's first part implemented; WI1c (vsock) in progress (§13, §15). Extends
+Status: **draft**; WI0, WI1a, WI1b-1, WI1b-2's first part and WI1c (vsock) implemented (§13, §15). Extends
 [19-tenancy.md](19-tenancy.md) (§7 tokens, §9 workload federation, T6),
 [11-security.md](11-security.md) (§7 Cedar) and [09-networking.md](09-networking.md).
 §11 lists the changes other documents need once this is accepted.
@@ -442,7 +442,7 @@ W10 keeps the token and audit formats ready for this; the grants
 | **WI1b-1** the endpoint on NAT networks *(done)* | `glidex-metad`, the control plane's `metad.sock`, netd's steering on node NAT networks (§7.1); installer; user guide | The e2e test from inside a guest (§15). |
 | **WI1b-2** OVN networks and clusters | First part *(done)*: on a node that isn't the leader, metad's asks forwarded to the leader as that node. Second part, **after WI1c** (W14): the tc/eBPF datapath (§15) on OVN networks, for guests without `glidex-meta` | A guest without the helper on an OVN network, on an agent node. |
 | **WI1b-3** isolated and bridged node networks | The eBPF datapath there too; DPDK ports are served by vsock only | With WI1b-2's second part. |
-| **WI1c** vsock *(next, W14)* | The tasks below | The functional tests over vsock (§10). |
+| **WI1c** vsock *(done, W14)* | The tasks below | The functional tests over vsock (§10). |
 | **WI2** outside | Docs and checks for AWS, Vault, Google and Kubernetes as relying parties; per-VM metering of tokens | The interop checks of §10. |
 | **WI3** delegation | Agent grants, the actor exchange, `auth.actor` in Cedar, audit | Design review, then its own tests. |
 | **WI4** T6 | Delegated cluster keys (§6) | Lands with T6: tokens minted on a cluster apart from its directory verify against the directory's JWKS; a withdrawn cluster key stops verifying. |
@@ -457,8 +457,7 @@ WI1c's tasks, one PR each:
    looks a VM up by id or CID; the same rules as on the network.
 3. **`glidex-meta`** *(done)*. The crate, static builds for both architectures,
    the guest unit; its delivery (W16); the installer and packaging.
-4. **Checks and docs** *(done; the host check passed, but for QEMU's CID
-   reuse, which waits for the next rollout: §15)*. §10's vsock functional tests on both
+4. **Checks and docs** *(done; the host check passed, §15)*. §10's vsock functional tests on both
    hypervisors, an OVN network on an agent node among them; the user
    guide's page on workload identity; 09-networking.md and
    11-security.md (§11).
@@ -637,11 +636,11 @@ are in glidex-apex.
 | # | Run | Result |
 |---|---|---|
 | V1 | Cloud Hypervisor, on a node NAT network of the server | **Pass:** helper active, `169.254.169.254/32` on `glidex-meta0` and routed locally, CID 3; `/v1/instance` and an identity token for the VM and its service account with the NIC down; a second VM after the first was deleted got only its own identity, CID 3. (A first attempt didn't start: the cluster has no network named `default`, the test's default then.) |
-| V2 | QEMU (OVMF), same network | **Pass but for CID reuse:** CID 3, the instance and identity with the NIC down; the second VM got its own identity (checked in a rerun, after the test was changed to check the identity before the CID), but CID 4 (and 6 after 5 in the rerun), not the freed one: fixed in #913 (`vsock::assign`). Reuse on a host is not shown yet: it needs the fix installed. |
+| V2 | QEMU (OVMF), same network | **Pass but for CID reuse:** CID 3, the instance and identity with the NIC down; the second VM got its own identity (checked in a rerun, after the test was changed to check the identity before the CID), but CID 4 (and 6 after 5 in the rerun), not the freed one: fixed in #913 (`vsock::assign`). |
+| V4 | QEMU again (V2), 2026-12-20 09:40 +07, glidex `c3ed725b` (main at #913, with the fix) on all four nodes | **Pass:** CID 3 both times; each VM got only its own instance and identity with the NIC down. |
 | V3 | Cloud Hypervisor on the agent node, on an OVN network, reached through a jump VM on the server | **Pass:** as V1, the guest on the agent node, CID 3 both times. (A first attempt without the jump VM timed out on SSH: no host reaches an OVN guest.) |
 
-Not yet: V2's CID reuse on a host, after the next rollout.
-The release file of W16: CI builds it, but nothing attaches it to a
+Not yet: the release file of W16. CI builds it, but nothing attaches it to a
 GitHub release yet. The web UI has no control for `metadata_helper`.
 cloud-init writes files once per instance id (the VM's id), so the
 helper is installed at a VM's first boot: VMs that booted before it was
