@@ -481,7 +481,8 @@ WI2-k8s's tasks, one PR each:
    kubernetes-auth`, and the UI's copy button. Tests: unit tests of the
    document (the issuer, the audience, the mappings' CEL, the rule with
    the trust domain; refused without an issuer URL or an audience), an
-   API test (`readDirectory` needed), a UI e2e of the button.
+   API test (a plain signed-in user may read it; signed out is refused),
+   a UI e2e of the button.
 2. **The docs**. A section in the operator guide (workload federation's
    page, or a page of its own): the API server's flag and file (k3s's
    `--kube-apiserver-arg`), reaching the issuer from the API server and
