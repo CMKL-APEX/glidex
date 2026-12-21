@@ -935,7 +935,7 @@ fn help_text() -> String {
     line!("  {} - Workload federations: CI jobs exchange their OIDC tokens for a service account's", "federation list <tenant> | show <tenant> <id> | add <tenant> <id> --issuer URL --audience A (--match K=V... --service-account TOKEN [--ttl S] | --rules-file F) | enable|disable|remove <tenant> <id>".cyan());
     line!(
         "  {} - Directories this host serves (operator), the token signing keys of yours (rotating needs a fresh login), and its settings: self-service tenants and the web UI's word for a tenant",
-        "directory list | create <id> --admin-email EMAIL [--name T] [--owner SLUG] [--trust-domain NAME] | delete <id> | keys [rotate] | settings [...]".cyan()
+        "directory list | create <id> --admin-email EMAIL [--name T] [--owner SLUG] [--trust-domain NAME] | delete <id> | keys [rotate] | kubernetes-auth --audience AUD [...] | settings [...]".cyan()
     );
     line!(
         "  {} - Projects",
@@ -1373,6 +1373,7 @@ const SUBCOMMANDS: &[(&str, &[&str])] = &[
             "create",
             "delete",
             "keys",
+            "kubernetes-auth",
             "settings",
             "clusters",
             "trust-cluster",

@@ -78,3 +78,59 @@ pub fn rotate_signing_key(
         ..Default::default()
     })
 }
+
+/// `GetKubernetesAuthentication` (spec/29-workload-identity.md W21): what
+/// a Kubernetes API server needs to trust the caller's directory's VM
+/// identity tokens.
+pub fn get_kubernetes_authentication(
+    call: &Call,
+    req: pb::GetKubernetesAuthenticationRequest,
+) -> ServiceResult<pb::GetKubernetesAuthenticationResponse> {
+    call.require(call.directory_ent(), EntitySet::new())?;
+    let d = call
+        .auth()
+        .tenants
+        .get_directory(call.p.directory_id())
+        .map_err(internal)?
+        .ok_or_else(|| {
+            ServiceError::new(StatusCode::NOT_FOUND, "not_found", "no such directory")
+        })?;
+    let no_issuer = || {
+        ServiceError::new(
+            StatusCode::CONFLICT,
+            "no_issuer",
+            "the directory has no issuer URL: the host has no public address (auth.issuer_base)",
+        )
+    };
+    let issuer =
+        crate::api::issuer::issuer_url(call.auth(), call.manager(), &d).ok_or_else(no_issuer)?;
+    let td =
+        crate::api::issuer::trust_domain(call.auth(), call.manager(), &d).ok_or_else(no_issuer)?;
+    let project = match (req.tenant.as_str(), req.project.as_str()) {
+        ("", "") => None,
+        ("", _) | (_, "") => {
+            return Err(ServiceError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid",
+                "tenant and project go together",
+            ));
+        }
+        (t, p) => Some((t, p)),
+    };
+    let ca = Some(req.certificate_authority.as_str()).filter(|c| !c.trim().is_empty());
+    let k = crate::directory::workload::kubernetes_authentication(
+        &issuer,
+        &td,
+        req.audience.trim(),
+        ca,
+        project,
+    )
+    .map_err(|e| ServiceError::new(StatusCode::BAD_REQUEST, "invalid", e))?;
+    Ok(pb::GetKubernetesAuthenticationResponse {
+        issuer,
+        trust_domain: td,
+        authentication_configuration: k.authentication_configuration,
+        role_binding: k.role_binding,
+        ..Default::default()
+    })
+}

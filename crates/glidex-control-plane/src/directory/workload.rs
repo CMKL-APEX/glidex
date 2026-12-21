@@ -117,6 +117,123 @@ pub fn valid_audience(aud: &str) -> bool {
     !aud.is_empty() && aud.len() <= 512 && !aud.chars().any(char::is_control)
 }
 
+/// The prefix of a VM's user name in Kubernetes, and of its groups (W20).
+pub const KUBERNETES_PREFIX: &str = "glidex:";
+
+/// What a Kubernetes API server needs to trust a directory's VM identity
+/// tokens (spec/29-workload-identity.md W19-W21), as YAML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KubernetesAuthentication {
+    /// An `AuthenticationConfiguration` with the directory's `jwt` entry.
+    pub authentication_configuration: String,
+    /// A `RoleBinding` of the project's group to `view`.
+    pub role_binding: String,
+}
+
+/// A slug as tenants and projects have them: what the binding's names may
+/// carry unquoted.
+fn kubernetes_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The authenticator's entry and an example binding for `issuer` with
+/// `trust_domain` (W20, W21). `ca` is the issuer's CA certificate, PEM,
+/// when the API server needs one; `project` is `(tenant, project)` for the
+/// binding, or placeholders.
+pub fn kubernetes_authentication(
+    issuer: &str,
+    trust_domain: &str,
+    audience: &str,
+    ca: Option<&str>,
+    project: Option<(&str, &str)>,
+) -> Result<KubernetesAuthentication, String> {
+    if !valid_audience(audience) {
+        return Err(
+            "audience: give the audience guests ask for, such as the API server's URL".into(),
+        );
+    }
+    if !valid_trust_domain(trust_domain) {
+        return Err(format!(
+            "the directory's trust domain {trust_domain:?} isn't valid"
+        ));
+    }
+    let q = |s: &str| serde_json::to_string(s).expect("a string serializes");
+    let mut issuer_yaml = format!(
+        "  - issuer:\n      url: {}\n      audiences:\n        - {}\n",
+        q(issuer),
+        q(audience)
+    );
+    if let Some(ca) = ca.map(str::trim).filter(|c| !c.is_empty()) {
+        if !ca.starts_with("-----BEGIN CERTIFICATE-----") {
+            return Err("certificate_authority: give the issuer's CA certificate, PEM".into());
+        }
+        issuer_yaml.push_str("      certificateAuthority: |\n");
+        for line in ca.lines() {
+            issuer_yaml.push_str("        ");
+            issuer_yaml.push_str(line.trim_end());
+            issuer_yaml.push('\n');
+        }
+    }
+    let p = KUBERNETES_PREFIX;
+    let authentication_configuration = format!(
+        "apiVersion: apiserver.config.k8s.io/v1\n\
+         kind: AuthenticationConfiguration\n\
+         jwt:\n\
+         {issuer_yaml}\
+         \x20   claimValidationRules:\n\
+         \x20     - expression: {rule}\n\
+         \x20       message: {msg}\n\
+         \x20   claimMappings:\n\
+         \x20     username:\n\
+         \x20       expression: {user}\n\
+         \x20     groups:\n\
+         \x20       expression: {groups}\n\
+         \x20     uid:\n\
+         \x20       expression: \"claims.sub\"\n",
+        rule = q(&format!(
+            "claims.sub.startsWith('spiffe://{trust_domain}/')"
+        )),
+        msg = q("not a VM of this glidex directory"),
+        user = q(&format!("'{p}' + claims.sub")),
+        groups = q(&format!(
+            "['{p}tenant:' + claims.glidex.tenant, '{p}project:' + claims.glidex.tenant + '/' + claims.glidex.project]"
+        )),
+    );
+    let (tenant, proj) = match project {
+        Some((t, pr)) => {
+            if !kubernetes_slug(t) || !kubernetes_slug(pr) {
+                return Err("tenant and project: give their slugs".into());
+            }
+            (t.to_string(), pr.to_string())
+        }
+        None => ("<tenant>".into(), "<project>".into()),
+    };
+    let role_binding = format!(
+        "apiVersion: rbac.authorization.k8s.io/v1\n\
+         kind: RoleBinding\n\
+         metadata:\n\
+         \x20 name: {name}\n\
+         \x20 namespace: <namespace>\n\
+         subjects:\n\
+         \x20 - kind: Group\n\
+         \x20   apiGroup: rbac.authorization.k8s.io\n\
+         \x20   name: {group}\n\
+         roleRef:\n\
+         \x20 kind: ClusterRole\n\
+         \x20 apiGroup: rbac.authorization.k8s.io\n\
+         \x20 name: view\n",
+        name = q(&format!("glidex-{tenant}-{proj}")),
+        group = q(&format!("{p}project:{tenant}/{proj}")),
+    );
+    Ok(KubernetesAuthentication {
+        authentication_configuration,
+        role_binding,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +319,79 @@ mod tests {
         assert!(!valid_audience(""));
         assert!(!valid_audience("a\nb"));
         assert!(!valid_audience(&"a".repeat(513)));
+    }
+
+    /// W20, W21: the entry names the issuer and audience, maps the user
+    /// and groups, and accepts only this trust domain's VMs.
+    #[test]
+    fn the_kubernetes_entry_maps_a_vm_to_its_user_and_groups() {
+        let k = kubernetes_authentication(
+            "https://glidex.example.org/d/local",
+            "local.glidex.example.org",
+            "https://k8s.example.org:6443",
+            None,
+            Some(("acme", "web")),
+        )
+        .unwrap();
+        let c = &k.authentication_configuration;
+        assert!(c.starts_with("apiVersion: apiserver.config.k8s.io/v1\nkind: AuthenticationConfiguration\njwt:\n  - issuer:\n"), "{c}");
+        assert!(
+            c.contains("      url: \"https://glidex.example.org/d/local\"\n"),
+            "{c}"
+        );
+        assert!(
+            c.contains("        - \"https://k8s.example.org:6443\"\n"),
+            "{c}"
+        );
+        assert!(
+            c.contains("claims.sub.startsWith('spiffe://local.glidex.example.org/')"),
+            "{c}"
+        );
+        assert!(c.contains("expression: \"'glidex:' + claims.sub\""), "{c}");
+        assert!(
+            c.contains("'glidex:project:' + claims.glidex.tenant + '/' + claims.glidex.project"),
+            "{c}"
+        );
+        assert!(!c.contains("certificateAuthority"), "{c}");
+        assert!(
+            k.role_binding.contains("name: \"glidex:project:acme/web\""),
+            "{}",
+            k.role_binding
+        );
+        assert!(
+            k.role_binding.contains("name: \"glidex-acme-web\""),
+            "{}",
+            k.role_binding
+        );
+
+        // Placeholders without a project; the CA indented under its key.
+        let ca = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+        let k = kubernetes_authentication(
+            "https://glidex.example.org/d/local",
+            "local.glidex.example.org",
+            "kubernetes",
+            Some(ca),
+            None,
+        )
+        .unwrap();
+        assert!(
+            k.authentication_configuration.contains(
+                "      certificateAuthority: |\n        -----BEGIN CERTIFICATE-----\n        MIIB\n        -----END CERTIFICATE-----\n    claimValidationRules:"
+            ),
+            "{}",
+            k.authentication_configuration
+        );
+        assert!(k.role_binding.contains("glidex:project:<tenant>/<project>"));
+
+        // Refused: no audience, a CA that isn't PEM, a project that isn't a slug.
+        let iss = "https://glidex.example.org/d/local";
+        let td = "local.glidex.example.org";
+        assert!(kubernetes_authentication(iss, td, "", None, None).is_err());
+        assert!(kubernetes_authentication(iss, td, "a", Some("not pem"), None).is_err());
+        assert!(kubernetes_authentication(iss, td, "a", None, Some(("Acme", "web"))).is_err());
+        assert!(kubernetes_authentication(iss, td, "a", None, Some(("acme", "we b"))).is_err());
+        // An audience with quotes stays one YAML string.
+        let k = kubernetes_authentication(iss, td, "a\"b", None, None).unwrap();
+        assert!(k.authentication_configuration.contains("- \"a\\\"b\"\n"));
     }
 }

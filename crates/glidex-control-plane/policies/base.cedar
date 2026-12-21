@@ -123,6 +123,11 @@ unless {
 @id("base.image-use-permit")
 permit (principal, action == Glidex::Action::"useImage", resource);
 
+// The Kubernetes authenticator's entry holds only the directory's public
+// issuer facts (spec/29-workload-identity.md W21).
+@id("base.read-kubernetes-authentication")
+permit (principal, action == Glidex::Action::"readKubernetesAuthentication", resource);
+
 // Every user may put disks on any datastore; a site policy can forbid one
 // to some (spec/24-storage.md §13).
 @id("base.use-datastore")
