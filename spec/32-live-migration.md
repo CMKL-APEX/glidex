@@ -310,6 +310,9 @@ without moving anything. The VM:
 - has a target that is `Ready`, whose CPU fits the VM (§9), with a
   Cloud Hypervisor release the source can send to (decision 10), and
   room for the VM's CPU and memory (hugepages too, when the VM uses them).
+  The target is at feature level 7 or later, which runs each VM's vsock
+  relay (spec/29-workload-identity.md WI1c). Nothing records whether a
+  VM has the vsock device, so every VM is held to it (#928).
 
 ## 6. The relay
 

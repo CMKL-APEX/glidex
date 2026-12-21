@@ -197,6 +197,17 @@ impl VmManager {
                         ) {
                             reasons.push(r);
                         }
+                        // Every Cloud Hypervisor VM launched by this
+                        // release has a vsock device, its guest helper
+                        // holding the metadata address; one launched before
+                        // has none, but nothing records which (#928).
+                        let level = n.status.features.feature_level;
+                        if level < crate::vsock::VSOCK_FEATURE_LEVEL {
+                            reasons.push(format!(
+                                "it runs a release without the vsock relay (feature level {level}, needs {})",
+                                crate::vsock::VSOCK_FEATURE_LEVEL
+                            ));
+                        }
                         if !c.networks.is_empty()
                             && n.status.features.br_int_datapath.as_deref() == Some("netdev")
                         {

@@ -4291,6 +4291,37 @@ async fn a_migration_check_says_why_not_and_moves_nothing() {
     assert_eq!(of(&agent_id), vec![json!("the VM runs there")]);
     // The server: nothing records what the VM booted with.
     assert!(!of(&server.manager.local_node_id()).is_empty(), "{v}");
+    let relay = "it runs a release without the vsock relay (feature level 6, needs 7)";
+    assert!(
+        !of(&server.manager.local_node_id()).contains(&json!(relay)),
+        "{v}"
+    );
+
+    // A target below the vsock relay's level: refused (#928).
+    let server_id = server.manager.local_node_id();
+    set_node_feature_level(&server, &server_id, 6).await;
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{id}/migrate"),
+        Some(json!({ "check": true, "node": server_id })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(
+        v["check"]["targets"][0]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(relay)),
+        "{v}"
+    );
+    set_node_feature_level(
+        &server,
+        &server_id,
+        glidex_control_plane::node::FEATURE_LEVEL,
+    )
+    .await;
 
     // One node asked about, by name: only its answer.
     let (s, v) = call(

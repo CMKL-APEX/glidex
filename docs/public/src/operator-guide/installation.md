@@ -458,9 +458,9 @@ On a cluster member, a re-run also brings OVN up to the cluster's
 - While nodes run both releases, live-migrate (or evacuate) VMs only
   onto nodes already on v0.0.10. A VM started on v0.0.10 has the vsock
   device and the guest helper; moved onto a node still on v0.0.9, it
-  keeps running but gets no metadata or identity tokens there, until it
-  moves to, or restarts on, a node on v0.0.10. The migration check
-  doesn't refuse such a move yet.
+  would get no metadata or identity tokens there. The migration check
+  refuses a target still on v0.0.9, for every VM: *it runs a release
+  without the vsock relay*.
 - Downloads and uploads of images are checked in the confined
   `glidex-image-check@` unit, which works in
   `<data dir>/images/check`. If you set `GLIDEX_IMAGE_DIR` to another

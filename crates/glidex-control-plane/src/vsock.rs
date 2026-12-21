@@ -21,6 +21,12 @@ pub const METADATA_PORT: u32 = 8775;
 /// their guests' connections (`glidex_metad::RELAY_SOCKET`).
 pub const METAD_RELAY: &str = "/run/glidex-metad/relay.sock";
 
+/// The feature level of the release that gives each Cloud Hypervisor VM
+/// a vsock device and runs its relay (spec/29-workload-identity.md WI1c):
+/// a live migration's target below it receives the device but answers
+/// nothing on it (#928).
+pub const VSOCK_FEATURE_LEVEL: u32 = 7;
+
 /// The relay a Cloud Hypervisor VM's shim runs.
 pub fn relay() -> glidex_vm_shim::launch::VsockRelay {
     glidex_vm_shim::launch::VsockRelay {
