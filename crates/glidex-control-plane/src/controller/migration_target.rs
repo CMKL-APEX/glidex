@@ -462,6 +462,7 @@ impl VmManager {
                 .collect(),
             vfio_devices: Vec::new(),
             vsock_cid: None,
+            vsock: false,
             shim_pid: None,
             shim_starttime: None,
             hypervisor_pid: None,

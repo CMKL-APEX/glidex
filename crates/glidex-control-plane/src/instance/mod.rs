@@ -126,6 +126,7 @@ mod tests {
             disks: vec![],
             vfio_devices: vec![],
             vsock_cid: None,
+            vsock: false,
             shim_pid: Some(pid),
             shim_starttime: Some(start),
             hypervisor_pid: None,

@@ -796,6 +796,11 @@ pub struct InstanceRef {
     /// never sees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vsock_cid: Option<u32>,
+    /// The guest has a vsock device (spec/29-workload-identity.md §7.2),
+    /// whose metadata a migration's target must relay (#928). False from a
+    /// release before vsock, whose instances have none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vsock: bool,
     #[serde(default)]
     pub shim_pid: Option<u32>,
     #[serde(default)]

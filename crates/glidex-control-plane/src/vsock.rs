@@ -14,6 +14,12 @@ use std::collections::{BTreeSet, HashMap};
 /// (0–2 are the hypervisor, local and host).
 pub const HYBRID_GUEST_CID: u32 = 3;
 
+/// The feature level of the first release whose nodes relay a received
+/// VM's vsock (v0.0.10): a VM with vsock migrates only to such a node
+/// (#928). Development builds between v0.0.9 and v0.0.10 that report it
+/// without the relay aren't told apart.
+pub const RELAY_FEATURE_LEVEL: u32 = 7;
+
 /// The vsock port metad answers on, on the host's side (W15).
 pub const METADATA_PORT: u32 = 8775;
 

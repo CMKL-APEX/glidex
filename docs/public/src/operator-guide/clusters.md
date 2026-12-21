@@ -346,7 +346,8 @@ the VM's own reasons (not running, not on Cloud Hypervisor, PCI devices,
 DPU or vhost-user NICs, a node network, disks not on hyperstor, a
 `hyperstor-vhost` on its node too old to hand a disk over), then each
 node's (no room, CPU features it lacks, a DPDK `br-int`, an older
-`hyperstor-vhost`). Moving a running VM's hyperstor disks needs
+`hyperstor-vhost`, and for a VM with a vsock device, a release without
+the vsock relay: before v0.0.10). Moving a running VM's hyperstor disks needs
 hyperstor's `hyperstor-vhost` protocol 3 (its `live_migration` feature)
 on both nodes, and `standby_hold` on the target: the datastore's node
 rows (`GET /datastores/<id>`) show both per node. It needs
