@@ -202,6 +202,12 @@ impl VmManager {
                         {
                             reasons.push("its br-int runs DPDK: NICs there are vhost-user".into());
                         }
+                        if let Some(r) = vsock_target_refusal(
+                            vm.status.instance.as_ref(),
+                            n.status.features.feature_level,
+                        ) {
+                            reasons.push(r);
+                        }
                     }
                     None => reasons.push("no such node".into()),
                 }
@@ -232,6 +238,20 @@ fn hyperstor_target_refusal(row: Option<&NodeRow>, datastore: &str) -> Option<St
             "hyperstor-vhost there can't take datastore {datastore}'s disks over"
         )),
     }
+}
+
+/// Why a node at feature level `level` can't receive a VM whose instance
+/// is `inst`, if it can't (#928): a guest with a vsock device moved to a
+/// node of a release without the vsock relay keeps running there with no
+/// metadata, since its helper holds the metadata address and nothing
+/// answers it.
+fn vsock_target_refusal(inst: Option<&crate::models::InstanceRef>, level: u32) -> Option<String> {
+    let need = crate::vsock::RELAY_FEATURE_LEVEL;
+    (inst.is_some_and(|i| i.vsock) && level < need).then(|| {
+        format!(
+            "it runs a release without the vsock relay (feature level {level}, the VM's vsock needs {need}): the guest would get no metadata there"
+        )
+    })
 }
 
 /// The path of a migration's stream from its source to its target (§6).
@@ -1542,5 +1562,29 @@ mod tests {
                 "{p:?}"
             );
         }
+    }
+
+    /// #928: a guest with vsock goes only to a node that relays it; one
+    /// without (an instance from before vsock) goes anywhere.
+    #[test]
+    fn a_vsock_guest_is_refused_a_node_without_the_relay() {
+        let need = crate::vsock::RELAY_FEATURE_LEVEL;
+        let mut inst = received();
+        assert!(!inst.vsock, "an instance recorded before vsock has none");
+        assert_eq!(vsock_target_refusal(Some(&inst), 2), None);
+        assert_eq!(vsock_target_refusal(None, 2), None);
+
+        inst.vsock = true;
+        let why = vsock_target_refusal(Some(&inst), 2).unwrap();
+        assert!(why.contains("without the vsock relay"), "{why}");
+        assert!(why.contains("feature level 2"), "{why}");
+        assert_eq!(vsock_target_refusal(Some(&inst), need), None);
+        assert_eq!(vsock_target_refusal(Some(&inst), need + 1), None);
+
+        // Kept in the record, and left out when false, as older nodes write it.
+        let v = serde_json::to_value(&inst).unwrap();
+        assert_eq!(v["vsock"], true);
+        inst.vsock = false;
+        assert!(serde_json::to_value(&inst).unwrap().get("vsock").is_none());
     }
 }

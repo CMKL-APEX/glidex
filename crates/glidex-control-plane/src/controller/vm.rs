@@ -735,6 +735,11 @@ impl VmManager {
                 .collect(),
             vfio_devices: c.vfio_devices.clone(),
             vsock_cid: launched.as_ref().and_then(|l| l.vsock_cid),
+            // A receive's launch names the socket whether or not the
+            // source's guest has the device: unknown, so none.
+            vsock: launched.as_ref().is_some_and(|l| {
+                l.receive.is_none() && (l.vsock_socket.is_some() || l.vsock_cid.is_some())
+            }),
             shim_pid: Some(f.shim_pid),
             shim_starttime: Some(f.shim_starttime),
             hypervisor_pid: f.hypervisor_pid,
@@ -1663,6 +1668,7 @@ impl VmManager {
                 .collect(),
             vfio_devices: config.vfio_devices.clone(),
             vsock_cid: host_cid(&config),
+            vsock: config.vsock.is_some(),
             shim_pid: None,
             shim_starttime: None,
             hypervisor_pid: None,
