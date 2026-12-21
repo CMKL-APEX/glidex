@@ -383,6 +383,31 @@ fn operation(cp: &Cp, id: &str) -> Op {
         .expect("the operation")
 }
 
+/// [`wait_until`] for an operation: on a timeout it says what the
+/// operation and the CA state last showed, so a failure in CI says why.
+async fn wait_for_op(what: &str, cp: &Cp, id: &str, f: impl Fn(&Op) -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let o = operation(cp, id);
+        if f(&o) {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let ca = cluster(cp).ca_state().map(|s| {
+                format!(
+                    "signing {}, retiring {:?}, started at {}, retire at {:?}, covers {:?}",
+                    s.signing_fp, s.retiring, s.started_at, s.retire_at, s.covers
+                )
+            });
+            panic!(
+                "timed out waiting for {what}: the operation is {:?} {} {}/{} {:?}; the CA state: {ca:?}",
+                o.status.state, o.status.phase, o.status.done, o.status.total, o.status.message
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// A task aborted when this drops.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -1023,10 +1048,12 @@ async fn a_rotation_is_replaced_when_a_server_leaves_mid_rotation() {
         .expect("an operation")
         .to_string();
     let by = operation(&cps[lead], &op).meta.created_by;
-    wait_until("the servers to renew from the first CA", || async {
-        let o = operation(&cps[lead], &op);
-        o.status.phase == "renewing" && o.status.done >= 3
-    })
+    wait_for_op(
+        "the servers to renew from the first CA",
+        &cps[lead],
+        &op,
+        |o| o.status.phase == "renewing" && o.status.done >= 3,
+    )
     .await;
     assert!(operation(&cps[lead], &op).running(), "the agent holds it");
 
@@ -1056,18 +1083,22 @@ async fn a_rotation_is_replaced_when_a_server_leaves_mid_rotation() {
         "the newer rotation covers the server that left"
     );
     // The three servers left renew from it; the agent never does.
-    wait_until("the operation to follow the newer CA", || async {
-        let o = operation(&cps[lead], &op);
-        o.running()
-            && (o.status.done, o.status.total) == (3, 4)
-            && o.status.message.starts_with(&format!(
-                "3 of 4 nodes renewed from CA {}; the old CA is retired at ",
-                &new_fp[..12]
-            ))
-            && o.status
-                .message
-                .ends_with("(started again with a newer CA: a server left)")
-    })
+    wait_for_op(
+        "the operation to follow the newer CA",
+        &cps[lead],
+        &op,
+        |o| {
+            o.running()
+                && (o.status.done, o.status.total) == (3, 4)
+                && o.status.message.starts_with(&format!(
+                    "3 of 4 nodes renewed from CA {}; the old CA is retired at ",
+                    &new_fp[..12]
+                ))
+                && o.status
+                    .message
+                    .ends_with("(started again with a newer CA: a server left)")
+        },
+    )
     .await;
     let rotations = ops_where(&cps[lead], |w| matches!(w, Work::RotateCa { .. }));
     assert_eq!(rotations.len(), 1, "no second operation: {rotations:?}");
