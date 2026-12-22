@@ -284,7 +284,8 @@ curl -s -H "$H" http://169.254.169.254/v1/glidex/token      # needs a service ac
   directory. Their subject is the VM's SPIFFE ID,
   `spiffe://<trust domain>/tenant/<t>/project/<p>/vm/<id>`. Outside
   services that trust your directory's issuer (AWS, Vault, Kubernetes, or
-  glidex itself) can verify them against its published keys.
+  glidex itself) can verify them against its published keys. For
+  Kubernetes, see [Calling Kubernetes](#calling-kubernetes).
 - **Glidex tokens** act as the VM's **service account**, for 15 minutes,
   with that account's roles. Give a VM one in the create form, on its
   page, with `gxctl service-account <vm> --set <account>`, or with
@@ -348,6 +349,29 @@ newer one the same way.
 A NAT network's guests reach the host's own API only if the network
 allows it
 ([The host from a NAT network](networks.md#the-host-from-a-nat-network)).
+
+#### Calling Kubernetes
+
+When a Kubernetes cluster trusts your directory (an operator sets it up:
+[VMs in Kubernetes](../operator-guide/kubernetes.md)), software in the
+VM calls its API with an identity token, with no credential stored in
+the guest. Ask for a token whose audience is the one the cluster names,
+usually its API server's URL:
+
+```bash
+API=https://k8s.example.com:6443
+TOKEN=$(curl -sfG -H 'Metadata-Flavor: Glidex' \
+  --data-urlencode "audience=$API" http://169.254.169.254/v1/identity)
+kubectl --server "$API" --token "$TOKEN" auth whoami
+kubectl --server "$API" --token "$TOKEN" -n web get pods
+```
+
+Add `--certificate-authority <file>` when the API server's certificate
+isn't publicly trusted. `kubectl auth whoami` shows the VM as
+`glidex:spiffe://…`, in the groups `glidex:tenant:<tenant>` and
+`glidex:project:<tenant>/<project>`; what it may do is up to the
+cluster's RBAC. The token lasts 15 minutes: ask for a fresh one each
+time, rather than keeping it.
 
 ### Networks
 

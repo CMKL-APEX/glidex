@@ -65,6 +65,8 @@ journalctl -u glidex-control-plane -b
   quotas, site policies and the audit log.
 - [Workload federation](workload-federation.md): CI jobs and other
   workloads trading their own tokens for Glidex ones.
+- [VMs in Kubernetes](kubernetes.md): a Kubernetes cluster accepting
+  your VMs' identity tokens, and RBAC for them.
 - [Host networking](host-networking.md): Open vSwitch, bridges, uplinks
   and NAT on a host.
 - [PCI passthrough](pci-passthrough.md): giving VMs host devices.
