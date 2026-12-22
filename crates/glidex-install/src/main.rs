@@ -15,6 +15,7 @@ mod uninstall;
 
 /// Cloud Hypervisor release, verified against `cloud_hypervisor_asset`
 /// (the digests GitHub lists for the release's assets). Bump together.
+/// x86_64 only: aarch64 takes `PYLON_VMM_AARCH64`.
 const CLOUD_HYPERVISOR_VERSION: &str = "v55.0";
 /// Release tag of <https://github.com/cloud-hypervisor/edk2/releases> to fetch
 /// the UEFI firmware from. Bump together with the digests in
@@ -28,6 +29,16 @@ const PYLON_VERSION: &str = "v0.0.13";
 /// Where the guest agent goes: the control plane puts it in Pylon VMs'
 /// seed disks (spec/30-pylon.md P19).
 const PYLON_GUEST_AGENT: &str = "/usr/local/share/glidex/pylon-guest-agent";
+/// On aarch64, Cloud Hypervisor VMs run on Pylon's static VMM from
+/// `PYLON_VERSION`, with or without `--with-pylon`: its restore leaves
+/// MIDR, REVIDR and AIDR out, so a VM can move between hosts whose KVMs
+/// took them from different kinds of core (32-live-migration.md decision
+/// 27). The asset's name and its sha256 (GitHub's digest; the release's
+/// SHA256SUMS lists only x86_64 files). Bump with `PYLON_VERSION`.
+const PYLON_VMM_AARCH64: (&str, &str) = (
+    "cloud-hypervisor-static-aarch64",
+    "2c1f1790db03c5e3b9c3b46eab0ccd8fe9da03a1f3922294e945cdeefef74dcf",
+);
 /// `glidex-meta`, the guest helper, built static for this host's
 /// architecture: the control plane puts it on the seeds it generates
 /// (spec/29-workload-identity.md W16; `glidex_control_plane::vsock::GUEST_HELPER`).
@@ -203,7 +214,7 @@ fn main() -> Result<()> {
         platform.os,
         platform.arch
     );
-    print_plan(&opts);
+    print_plan(&opts, &platform);
     check_pylon_arch(&opts, &platform)?;
 
     install_system_packages(&opts, &platform)?;
@@ -1387,7 +1398,7 @@ fn print_help() {
     );
 }
 
-fn print_plan(opts: &Options) {
+fn print_plan(opts: &Options, platform: &Platform) {
     let on = |b: bool| if b { "yes".green() } else { "no".yellow() };
     println!();
     println!("{}", "Installing / updating:".cyan().bold());
@@ -1405,8 +1416,8 @@ fn print_plan(opts: &Options) {
         );
     }
     println!(
-        "  - Cloud-Hypervisor {} and its UEFI firmware ({}) (checksums verified){}",
-        CLOUD_HYPERVISOR_VERSION,
+        "  - Cloud-Hypervisor ({}) and its UEFI firmware ({}) (checksums verified){}",
+        cloud_hypervisor_release(platform),
         EDK2_FIRMWARE_VERSION,
         opts.assets
             .as_ref()
@@ -1604,6 +1615,9 @@ struct PinnedAsset {
 
 fn cloud_hypervisor_pin(platform: &Platform) -> PinnedAsset {
     let (name, sha256) = cloud_hypervisor_asset(platform);
+    if platform.arch != "x86_64" {
+        return pylon_pin(name, sha256);
+    }
     PinnedAsset {
         name,
         url: format!(
@@ -1635,15 +1649,16 @@ fn pylon_pin(name: &'static str, sha256: &'static str) -> PinnedAsset {
 /// The pinned downloads an install with `opts` needs (D1, D4): Cloud
 /// Hypervisor and its firmware, and the Pylon release with `--with-pylon`
 /// (not with `--pylon-from`, a local build).
-/// `--with-pylon` takes Pylon's release, which is x86_64 only: elsewhere
+/// `--with-pylon` takes Pylon's `pylon` and `pylond`, which Glidex installs
+/// on x86_64 only (30-pylon.md P25): elsewhere
 /// both `deps` and an install refuse it up front, so a bundle built from
 /// `deps` can't lack files the install then wants.
 fn check_pylon_arch(opts: &Options, platform: &Platform) -> Result<()> {
     if opts.with_pylon == Some(true) && opts.pylon_from.is_none() && platform.arch != "x86_64" {
         bail!(
-            "--with-pylon: Pylon {} is released for x86_64 only; on {} leave it out, or build Pylon and use --pylon-from DIR",
-            PYLON_VERSION,
-            platform.arch
+            "--with-pylon: Glidex installs Pylon's pylon and pylond on x86_64 only (aarch64 VMs aren't elastic); on {} leave it out, or build Pylon and use --pylon-from DIR. Cloud Hypervisor VMs there run on Pylon {}'s VMM without it",
+            platform.arch,
+            PYLON_VERSION
         );
     }
     Ok(())
@@ -2507,8 +2522,9 @@ fn rustup_url(platform: &Platform) -> String {
     )
 }
 
-/// Cloud Hypervisor's static binary and its sha256 for
-/// `CLOUD_HYPERVISOR_VERSION`.
+/// The static VMM for Cloud Hypervisor VMs and its sha256: Cloud
+/// Hypervisor's `CLOUD_HYPERVISOR_VERSION` on x86_64, Pylon's
+/// `PYLON_VMM_AARCH64` elsewhere.
 fn cloud_hypervisor_asset(platform: &Platform) -> (&'static str, &'static str) {
     if platform.arch == "x86_64" {
         (
@@ -2516,10 +2532,16 @@ fn cloud_hypervisor_asset(platform: &Platform) -> (&'static str, &'static str) {
             "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59",
         )
     } else {
-        (
-            "cloud-hypervisor-static-aarch64",
-            "446de7552dacc83bc86d1137e7ffa7c2d204cdda4850eac4f2d2666d63c0f697",
-        )
+        PYLON_VMM_AARCH64
+    }
+}
+
+/// What `cloud_hypervisor_pin` installs, for messages.
+fn cloud_hypervisor_release(platform: &Platform) -> String {
+    if platform.arch == "x86_64" {
+        CLOUD_HYPERVISOR_VERSION.to_string()
+    } else {
+        format!("Pylon {PYLON_VERSION}")
     }
 }
 
@@ -2726,11 +2748,20 @@ fn install_cloud_hypervisor(platform: &Platform, assets: Option<&Path>) -> Resul
     section("Cloud-Hypervisor");
     let target = format!("{}/cloud-hypervisor", BIN_DIR);
     let current = run_capture(&target, &["--version"]).ok();
-    if current.as_deref().and_then(cloud_hypervisor_version) == Some(CLOUD_HYPERVISOR_VERSION) {
+    let pin = cloud_hypervisor_pin(platform);
+    let release = cloud_hypervisor_release(platform);
+    // Pylon's VMM reports Cloud Hypervisor's version, not Pylon's, so on
+    // aarch64 only the sha256 says which build is installed.
+    let up_to_date = if platform.arch == "x86_64" {
+        current.as_deref().and_then(cloud_hypervisor_version) == Some(CLOUD_HYPERVISOR_VERSION)
+    } else {
+        file_sha256(Path::new(&target)).ok().as_deref() == Some(pin.sha256)
+    };
+    if up_to_date {
         println!(
             "{} {} ({})",
             "Cloud-Hypervisor is up to date:".green(),
-            CLOUD_HYPERVISOR_VERSION,
+            release,
             target
         );
         warn_shadowed("cloud-hypervisor", &target);
@@ -2739,7 +2770,7 @@ fn install_cloud_hypervisor(platform: &Platform, assets: Option<&Path>) -> Resul
 
     let tmp = TempDir::new()?;
     let download_path = tmp.path().join("cloud-hypervisor");
-    fetch_pinned(assets, &cloud_hypervisor_pin(platform), &download_path)?;
+    fetch_pinned(assets, &pin, &download_path)?;
     install_if_changed(&download_path, &target, "0755")?;
     println!(
         "{} {} → {}",
@@ -2748,7 +2779,7 @@ fn install_cloud_hypervisor(platform: &Platform, assets: Option<&Path>) -> Resul
             .as_deref()
             .and_then(cloud_hypervisor_version)
             .unwrap_or("none"),
-        CLOUD_HYPERVISOR_VERSION
+        release
     );
     warn_shadowed("cloud-hypervisor", &target);
     Ok(())
@@ -6960,7 +6991,7 @@ mod tests {
         );
     }
 
-    /// On aarch64, `deps` lists the aarch64 Cloud Hypervisor and firmware
+    /// On aarch64, `deps` lists Pylon's aarch64 VMM and the firmware
     /// (what a bundle built there downloads), and refuses `--with-pylon`
     /// as the install does, rather than leaving Pylon out unsaid.
     #[test]
@@ -6995,7 +7026,20 @@ mod tests {
             assert!(url.ends_with(&format!("/{name}")), "{url}");
             assert_eq!(sha.len(), 64, "{name}");
         }
-        assert!(downloads[0].1.contains(CLOUD_HYPERVISOR_VERSION));
+        // Pylon's VMM, whose restore skips MIDR, REVIDR and AIDR
+        // (32-live-migration.md decision 27), not Cloud Hypervisor's.
+        assert_eq!(
+            downloads[0].1,
+            format!(
+                "https://github.com/CMKL-APEX/pylon/releases/download/{PYLON_VERSION}/cloud-hypervisor-static-aarch64"
+            )
+        );
+        assert_eq!(downloads[0].2, PYLON_VMM_AARCH64.1);
+        assert_eq!(
+            cloud_hypervisor_release(&arm),
+            format!("Pylon {PYLON_VERSION}")
+        );
+        assert_eq!(cloud_hypervisor_release(&x86()), CLOUD_HYPERVISOR_VERSION);
         assert!(downloads[1].1.contains(EDK2_FIRMWARE_VERSION));
 
         let pylon = Options::parse(None, &args(&["--with-pylon", "--prebuilt"])).unwrap();

@@ -9,7 +9,8 @@ changes what is missing or outdated.
 - Linux on x86_64 or aarch64, with KVM enabled (`/dev/kvm`), kernel 6.8
   or later: the pinned Cloud Hypervisor, v55.0, supports no older host
   kernel. QEMU is installed on x86_64 only; on aarch64 VMs run on Cloud
-  Hypervisor.
+  Hypervisor, from Pylon's release (see [Cloud Hypervisor on
+  aarch64](#cloud-hypervisor-on-aarch64)).
 - systemd, for the services. Without it the installer still builds and
   installs the binaries, and you start them by hand.
 - A package manager the installer knows: `apt-get`, `dnf`, `yum` or
@@ -199,7 +200,8 @@ say what it needs and leave the installing to the tool:
    - `downloads`: each pinned file (Cloud Hypervisor, its firmware, the
      Pylon release with `--with-pylon`) with its `name`, `url` and
      `sha256`, for the architecture `deps` runs on (`platform.arch`): on
-     aarch64, `cloud-hypervisor-static-aarch64` and `CLOUDHV_EFI.fd`. To
+     aarch64, `cloud-hypervisor-static-aarch64` from Pylon's release and
+     `CLOUDHV_EFI.fd`. To
      prepare an aarch64 host's files, run the aarch64 build of
      `glidex-install`. Pylon's release is x86_64 only, so on aarch64
      `deps` and the install both refuse `--with-pylon` (without
@@ -268,6 +270,26 @@ release from v0.0.10 on also has these files attached, with their
 
 The installer also puts a copy of the Cloud Hypervisor firmware in your
 own `~/.glidex/`, for a control plane you run by hand.
+
+## Cloud Hypervisor on aarch64
+
+On aarch64 the installer puts Pylon's `cloud-hypervisor-static-aarch64`
+at `/usr/local/bin/cloud-hypervisor`, from the Pylon release Glidex pins
+(`v0.0.13`, Cloud Hypervisor 56.0), checked against its pinned SHA-256.
+It does so with or without `--with-pylon`, which stays x86_64 only.
+Pylon's VMM is Cloud Hypervisor with Pylon's fixes, and one of them is
+why it is used here: when it restores a VM, it leaves the CPU's
+identification registers (MIDR, REVIDR and AIDR) to the host. Upstream
+Cloud Hypervisor restores them, and KVM refuses a value other than its
+own, so a VM can't move between two hosts whose KVMs report different
+values, as on a chip with two kinds of core, such as the DGX Spark's.
+
+- **Restart Cloud Hypervisor VMs after the switch.** A running VM keeps
+  the binary it started with, and a VM moves only between nodes running
+  the same VMM.
+- **Which build a host runs.** `cloud-hypervisor --version` prints
+  `cloud-hypervisor v56.0.0` for Pylon's build, so compare `sha256sum
+  /usr/local/bin/cloud-hypervisor` with the release's digest.
 
 ## Pylon
 
@@ -431,7 +453,7 @@ cargo run -p glidex-install
 ```
 
 It updates system packages that came from its own list, Rust, Bun,
-Cloud Hypervisor, the binaries and the UI, and restarts the services
+Cloud Hypervisor (on aarch64, Pylon's build), the binaries and the UI, and restarts the services
 whose binary or unit changed. Running VMs keep running across a control
 plane restart: each runs in its own `glidex-vm@<id>` unit. A running VM
 keeps the Cloud Hypervisor binary it started with until it is restarted.
