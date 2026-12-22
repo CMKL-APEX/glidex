@@ -1878,8 +1878,32 @@ fn needs_no_session(words: &[String]) -> bool {
     )
 }
 
+/// Ends gxctl the way a C tool ends when the reader of its output goes
+/// away (`| head`, a pager quit early): killed by SIGPIPE, with no message.
+/// Rust ignores SIGPIPE, so `print!` panics on EPIPE instead. Only a failed
+/// write to stdout is treated so: SIGPIPE stays ignored for the sockets
+/// gxctl writes to, where a closed peer is an error to report.
+fn end_quietly_on_closed_stdout() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = info.payload_as_str().unwrap_or_default();
+        let epipe = format!("(os error {})", libc::EPIPE);
+        if msg.starts_with("failed printing to stdout") && msg.ends_with(&epipe) {
+            // SAFETY: resets one signal's action and raises it on this
+            // thread; the default action ends the whole process.
+            unsafe {
+                libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+                libc::raise(libc::SIGPIPE);
+            }
+            std::process::exit(128 + libc::SIGPIPE);
+        }
+        default(info);
+    }));
+}
+
 #[tokio::main]
 async fn main() {
+    end_quietly_on_closed_stdout();
     let cli = Cli::parse();
     // Help needs no server: answered before connecting.
     let words: Vec<&str> = cli.command.iter().map(String::as_str).collect();
