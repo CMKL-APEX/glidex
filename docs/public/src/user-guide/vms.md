@@ -370,8 +370,10 @@ Add `--certificate-authority <file>` when the API server's certificate
 isn't publicly trusted. `kubectl auth whoami` shows the VM as
 `glidex:spiffe://…`, in the groups `glidex:tenant:<tenant>` and
 `glidex:project:<tenant>/<project>`; what it may do is up to the
-cluster's RBAC. The token lasts 15 minutes: ask for a fresh one each
-time, rather than keeping it.
+cluster's RBAC (examples: a VM that deploys to a namespace, VMs that
+read one Secret, in [VMs in Kubernetes](../operator-guide/kubernetes.md#a-vm-that-deploys-to-one-namespace)).
+The token lasts 15 minutes: ask for a fresh one each time, rather than
+keeping it.
 
 ### Networks
 
