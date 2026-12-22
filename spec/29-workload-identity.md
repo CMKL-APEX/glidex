@@ -71,6 +71,10 @@ guests.
 | W16 | Delivering `glidex-meta` | glidex puts the helper (the guest's architecture, about 1 MiB) on the **cloud-init seed it generates**, with a unit that installs and starts it at first boot. **On by default** wherever glidex generates the seed; a VM field `metadata_helper: false` leaves it out. It is also published as a release file for images built elsewhere. *Decided 2026-12-19.* | Stock cloud images get it with no network and no package repository; a VM whose owner doesn't want it says so once. |
 | W17 | `/dev/vhost-vsock` for QEMU | The kernel's own device, opened through the **`kvm` group**, as `/dev/kvm` is: systemd's udev rules already give `/dev/vhost-vsock` to `kvm` (`0660`), the VM units already have that group, and they gain `DeviceAllow=/dev/vhost-vsock rw`. A host whose VMs can't open it starts QEMU VMs without the device. *Decided 2026-12-19 as a udev rule for the `glidex` group; changed in task 1 once the device turned out to be `kvm`'s already.* | The kernel's vhost-vsock needs no extra process per VM (unlike `vhost-device-vsock`, §7.2), and no rule of glidex's own. |
 | W18 | `glidex-meta` outside the seed | Each **GitHub release** carries the helper: a workflow run when a release is published builds it from the release's tag for both architectures and attaches `glidex-meta-x86_64`, `glidex-meta-aarch64`, the unit `glidex-meta.service` and `SHA256SUMS`. The unit has one source, `crates/glidex-meta/glidex-meta.service`, which the seed embeds too. A VM whose seed never installed it (it first booted before its host had the helper, or its image was built elsewhere) gets it **by hand**, by the user guide's procedure; glidex never reinstalls it on an existing guest. **The web UI** sets `metadata_helper` when a VM is created, on by default, and the VM's page shows it. *Decided 2026-12-20.* | cloud-init installs files once per instance id, and changing the id would redo the guest's first boot (new SSH host keys and more); reinstalling at every boot would depend on cloud-init rereading user-data it has cached. A release file and a short procedure cover both cases with no change to how guests boot. |
+| W19 | Kubernetes as a relying party (WI2) | A Kubernetes API server trusts a directory's issuer through its **JWT authenticator** (structured authentication configuration, `apiserver.config.k8s.io/v1`, `--authentication-config`), as it trusts any OIDC issuer; nothing changes in glidex's tokens. The guest asks for a token whose `aud` is the API server's URL (or another audience the cluster names) and sends it as a bearer token. | Kubernetes has accepted outside issuers this way since its OIDC flags; the structured configuration allows several issuers, CEL mappings and validation, and reloads without a restart. |
+| W20 | Mapping in Kubernetes | User name **`glidex:` + `sub`** (the SPIFFE ID: unique, never reused). Groups **`glidex:tenant:<tenant>`** and **`glidex:project:<tenant>/<project>`**, from `glidex.tenant` and `glidex.project`, so RBAC can bind a whole project as well as one VM. A claim validation rule requires `sub` to start with `spiffe://<trust domain>/`. | Settled 2026-12-21. Groups use slugs, as the claims carry them (§4.2): renaming a tenant or project changes its group, and its bindings must follow. Binding one VM (by user name) never changes. |
+| W21 | The generator | glidex prints the **authenticator configuration** for a directory: `GET /directories/{id}/kubernetes-authentication?audience=<aud>` answers the `jwt` entry (issuer URL, audience, the W20 mappings and rule) and an example `ClusterRoleBinding`; `gxctl directory kubernetes-auth` prints it (`--audience`, `--ca-file` to embed the issuer's CA when it isn't publicly trusted), and the directory's page in the UI has a **Kubernetes** copy button. Any signed-in user of the directory may read it: it holds no secret, and the issuer is public in the discovery document anyway. | Settled 2026-12-21 (docs, check and generator). Like the federation card's exchange snippet: the mapping in W20 is easy to get wrong by hand (prefixes, CEL quoting). |
+| W22 | The Kubernetes check | **k3s in a glidex VM** on the test cluster, its API server given W21's configuration; a second VM calls it with its identity token. Nothing outside glidex is needed, and both VMs are deleted afterwards. | Settled 2026-12-21. |
 
 ## 3. Relation to tenancy (T5, T6, T7)
 
@@ -410,7 +414,9 @@ W10 keeps the token and audit formats ready for this; the grants
   started after another stopped and took its CID gets only its own
   tokens (`glidex-e2e`'s `metadata_vsock.rs`).
 - Interop checks (spec/20-idp-checks.md style): AWS `AssumeRoleWithWebIdentity`
-  and Vault's JWT auth accept an identity token.
+  and Vault's JWT auth accept an identity token; a Kubernetes API server
+  (k3s in a glidex VM) authenticates a guest with it and its RBAC binds
+  it by VM or by project (WI2-k8s, K1–K4 in §13).
 
 ## 11. Changes to other specs (on acceptance)
 
@@ -445,6 +451,7 @@ W10 keeps the token and audit formats ready for this; the grants
 | **WI1b-3** isolated and bridged node networks | The eBPF datapath there too; DPDK ports are served by vsock only | With WI1b-2's second part. |
 | **WI1c** vsock *(done, W14, W18)* | The tasks below | The functional tests over vsock (§10). |
 | **WI2** outside | Docs and checks for AWS, Vault, Google and Kubernetes as relying parties; per-VM metering of tokens | The interop checks of §10. |
+| **WI2-k8s** Kubernetes *(first, W19–W22)* | The generator, the docs and the check: the tasks below | K1–K4 (below) pass on the test cluster. |
 | **WI3** delegation | Agent grants, the actor exchange, `auth.actor` in Cedar, audit | Design review, then its own tests. |
 | **WI4** T6 | Delegated cluster keys (§6) | Lands with T6: tokens minted on a cluster apart from its directory verify against the directory's JWKS; a withdrawn cluster key stops verifying. |
 
@@ -467,6 +474,30 @@ WI1c's tasks, one PR each:
    published release; the user guide's procedure for a guest without it.
 6. **The UI control** *(done)* (W18). `metadata_helper` on the create-VM form,
    and on the VM's page.
+
+WI2-k8s's tasks, one PR each:
+
+1. **The generator** (W21). The API route, its RPC, `gxctl directory
+   kubernetes-auth`, and the UI's copy button. Tests: unit tests of the
+   document (the issuer, the audience, the mappings' CEL, the rule with
+   the trust domain; refused without an issuer URL or an audience), an
+   API test (a plain signed-in user may read it; signed out is refused),
+   a UI e2e of the button.
+2. **The docs**. A section in the operator guide (workload federation's
+   page, or a page of its own): the API server's flag and file (k3s's
+   `--kube-apiserver-arg`), reaching the issuer from the API server and
+   its CA, RBAC by VM or by project, the audience; and in the user
+   guide's workload identity section, a guest calling `kubectl` with its
+   token.
+3. **The check** (W22). On the test cluster:
+   - **K1**: the API server takes the configuration; `kubectl auth whoami`
+     with the guest's token shows `glidex:spiffe://…` and the two groups.
+   - **K2**: with a `RoleBinding` of the project's group, the guest lists
+     pods in that namespace; without one, it is refused (`403`).
+   - **K3**: a token with another audience, and an expired one, are
+     refused (`401`).
+   - **K4**: a VM of another project gets its own user and groups, which
+     the binding doesn't cover (`403`).
 
 ## 14. References
 
