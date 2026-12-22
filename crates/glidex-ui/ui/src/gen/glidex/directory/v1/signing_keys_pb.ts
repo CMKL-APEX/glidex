@@ -18,7 +18,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file glidex/directory/v1/signing_keys.proto.
  */
 export const file_glidex_directory_v1_signing_keys: GenFile = /*@__PURE__*/
-  fileDesc("CiZnbGlkZXgvZGlyZWN0b3J5L3YxL3NpZ25pbmdfa2V5cy5wcm90bxITZ2xpZGV4LmRpcmVjdG9yeS52MSL0AQoKU2lnbmluZ0tleRILCgNraWQYASABKAkSCwoDYWxnGAIgASgJEjoKCmNyZWF0ZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUgpjcmVhdGVkX2F0EjoKCnJldGlyZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUgpyZXRpcmVkX2F0EkQKD3B1Ymxpc2hlZF91bnRpbBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBSD3B1Ymxpc2hlZF91bnRpbBIOCgZhY3RpdmUYBiABKAgiGAoWTGlzdFNpZ25pbmdLZXlzUmVxdWVzdCJ8ChdMaXN0U2lnbmluZ0tleXNSZXNwb25zZRItCgRrZXlzGAEgAygLMh8uZ2xpZGV4LmRpcmVjdG9yeS52MS5TaWduaW5nS2V5Eg4KBmlzc3VlchgCIAEoCRIiCgxpc3N1ZXJfZml4ZWQYAyABKAhSDGlzc3Vlcl9maXhlZCIZChdSb3RhdGVTaWduaW5nS2V5UmVxdWVzdCJIChhSb3RhdGVTaWduaW5nS2V5UmVzcG9uc2USLAoDa2V5GAEgASgLMh8uZ2xpZGV4LmRpcmVjdG9yeS52MS5TaWduaW5nS2V5MtkCChFTaWduaW5nS2V5U2VydmljZRKaAQoPTGlzdFNpZ25pbmdLZXlzEisuZ2xpZGV4LmRpcmVjdG9yeS52MS5MaXN0U2lnbmluZ0tleXNSZXF1ZXN0GiwuZ2xpZGV4LmRpcmVjdG9yeS52MS5MaXN0U2lnbmluZ0tleXNSZXNwb25zZSIsyukYKAoPcmVhZFNpZ25pbmdLZXlzEAEaE0dFVCAvZGlyZWN0b3J5L2tleXMSpgEKEFJvdGF0ZVNpZ25pbmdLZXkSLC5nbGlkZXguZGlyZWN0b3J5LnYxLlJvdGF0ZVNpZ25pbmdLZXlSZXF1ZXN0Gi0uZ2xpZGV4LmRpcmVjdG9yeS52MS5Sb3RhdGVTaWduaW5nS2V5UmVzcG9uc2UiNcrpGDEKEHJvdGF0ZVNpZ25pbmdLZXkQAhobUE9TVCAvZGlyZWN0b3J5L2tleXMvcm90YXRlYgZwcm90bzM", [file_glidex_api_v1_options, file_google_protobuf_timestamp]);
+  fileDesc("CiZnbGlkZXgvZGlyZWN0b3J5L3YxL3NpZ25pbmdfa2V5cy5wcm90bxITZ2xpZGV4LmRpcmVjdG9yeS52MSL0AQoKU2lnbmluZ0tleRILCgNraWQYASABKAkSCwoDYWxnGAIgASgJEjoKCmNyZWF0ZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUgpjcmVhdGVkX2F0EjoKCnJldGlyZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUgpyZXRpcmVkX2F0EkQKD3B1Ymxpc2hlZF91bnRpbBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBSD3B1Ymxpc2hlZF91bnRpbBIOCgZhY3RpdmUYBiABKAgiGAoWTGlzdFNpZ25pbmdLZXlzUmVxdWVzdCJ8ChdMaXN0U2lnbmluZ0tleXNSZXNwb25zZRItCgRrZXlzGAEgAygLMh8uZ2xpZGV4LmRpcmVjdG9yeS52MS5TaWduaW5nS2V5Eg4KBmlzc3VlchgCIAEoCRIiCgxpc3N1ZXJfZml4ZWQYAyABKAhSDGlzc3Vlcl9maXhlZCIZChdSb3RhdGVTaWduaW5nS2V5UmVxdWVzdCJIChhSb3RhdGVTaWduaW5nS2V5UmVzcG9uc2USLAoDa2V5GAEgASgLMh8uZ2xpZGV4LmRpcmVjdG9yeS52MS5TaWduaW5nS2V5Io0BCiJHZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXF1ZXN0EhAKCGF1ZGllbmNlGAEgASgJEjQKFWNlcnRpZmljYXRlX2F1dGhvcml0eRgCIAEoCVIVY2VydGlmaWNhdGVfYXV0aG9yaXR5Eg4KBnRlbmFudBgDIAEoCRIPCgdwcm9qZWN0GAQgASgJIsEBCiNHZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXNwb25zZRIOCgZpc3N1ZXIYASABKAkSIgoMdHJ1c3RfZG9tYWluGAIgASgJUgx0cnVzdF9kb21haW4SQgocYXV0aGVudGljYXRpb25fY29uZmlndXJhdGlvbhgDIAEoCVIcYXV0aGVudGljYXRpb25fY29uZmlndXJhdGlvbhIiCgxyb2xlX2JpbmRpbmcYBCABKAlSDHJvbGVfYmluZGluZzK8BAoRU2lnbmluZ0tleVNlcnZpY2USmgEKD0xpc3RTaWduaW5nS2V5cxIrLmdsaWRleC5kaXJlY3RvcnkudjEuTGlzdFNpZ25pbmdLZXlzUmVxdWVzdBosLmdsaWRleC5kaXJlY3RvcnkudjEuTGlzdFNpZ25pbmdLZXlzUmVzcG9uc2UiLMrpGCgKD3JlYWRTaWduaW5nS2V5cxABGhNHRVQgL2RpcmVjdG9yeS9rZXlzEqYBChBSb3RhdGVTaWduaW5nS2V5EiwuZ2xpZGV4LmRpcmVjdG9yeS52MS5Sb3RhdGVTaWduaW5nS2V5UmVxdWVzdBotLmdsaWRleC5kaXJlY3RvcnkudjEuUm90YXRlU2lnbmluZ0tleVJlc3BvbnNlIjXK6RgxChByb3RhdGVTaWduaW5nS2V5EAIaG1BPU1QgL2RpcmVjdG9yeS9rZXlzL3JvdGF0ZRLgAQobR2V0S3ViZXJuZXRlc0F1dGhlbnRpY2F0aW9uEjcuZ2xpZGV4LmRpcmVjdG9yeS52MS5HZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXF1ZXN0GjguZ2xpZGV4LmRpcmVjdG9yeS52MS5HZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXNwb25zZSJOyukYSgoccmVhZEt1YmVybmV0ZXNBdXRoZW50aWNhdGlvbhABGihHRVQgL2RpcmVjdG9yeS9rdWJlcm5ldGVzLWF1dGhlbnRpY2F0aW9uYgZwcm90bzM", [file_glidex_api_v1_options, file_google_protobuf_timestamp]);
 
 /**
  * @generated from message glidex.directory.v1.SigningKey
@@ -230,6 +230,150 @@ export const RotateSigningKeyResponseSchema: GenMessage<RotateSigningKeyResponse
   messageDesc(file_glidex_directory_v1_signing_keys, 4);
 
 /**
+ * @generated from message glidex.directory.v1.GetKubernetesAuthenticationRequest
+ */
+export type GetKubernetesAuthenticationRequest = Message<"glidex.directory.v1.GetKubernetesAuthenticationRequest"> & {
+  /**
+   * The audience the guests ask for, and the API server accepts: usually
+   * the API server's URL.
+   *
+   * @generated from field: string audience = 1;
+   */
+  audience: string;
+
+  /**
+   * The issuer's CA certificate, PEM, when the API server doesn't already
+   * trust the issuer's certificate; put into the entry as is.
+   *
+   * @generated from field: string certificate_authority = 2 [json_name = "certificate_authority"];
+   */
+  certificateAuthority: string;
+
+  /**
+   * The tenant and project the example binding names (slugs); left as
+   * placeholders when empty.
+   *
+   * @generated from field: string tenant = 3;
+   */
+  tenant: string;
+
+  /**
+   * @generated from field: string project = 4;
+   */
+  project: string;
+};
+
+/**
+ * @generated from message glidex.directory.v1.GetKubernetesAuthenticationRequest
+ */
+export type GetKubernetesAuthenticationRequestJson = {
+  /**
+   * The audience the guests ask for, and the API server accepts: usually
+   * the API server's URL.
+   *
+   * @generated from field: string audience = 1;
+   */
+  audience?: string;
+
+  /**
+   * The issuer's CA certificate, PEM, when the API server doesn't already
+   * trust the issuer's certificate; put into the entry as is.
+   *
+   * @generated from field: string certificate_authority = 2 [json_name = "certificate_authority"];
+   */
+  certificate_authority?: string;
+
+  /**
+   * The tenant and project the example binding names (slugs); left as
+   * placeholders when empty.
+   *
+   * @generated from field: string tenant = 3;
+   */
+  tenant?: string;
+
+  /**
+   * @generated from field: string project = 4;
+   */
+  project?: string;
+};
+
+/**
+ * Describes the message glidex.directory.v1.GetKubernetesAuthenticationRequest.
+ * Use `create(GetKubernetesAuthenticationRequestSchema)` to create a new message.
+ */
+export const GetKubernetesAuthenticationRequestSchema: GenMessage<GetKubernetesAuthenticationRequest, {jsonType: GetKubernetesAuthenticationRequestJson}> = /*@__PURE__*/
+  messageDesc(file_glidex_directory_v1_signing_keys, 5);
+
+/**
+ * @generated from message glidex.directory.v1.GetKubernetesAuthenticationResponse
+ */
+export type GetKubernetesAuthenticationResponse = Message<"glidex.directory.v1.GetKubernetesAuthenticationResponse"> & {
+  /**
+   * @generated from field: string issuer = 1;
+   */
+  issuer: string;
+
+  /**
+   * @generated from field: string trust_domain = 2 [json_name = "trust_domain"];
+   */
+  trustDomain: string;
+
+  /**
+   * An `AuthenticationConfiguration` (`apiserver.config.k8s.io/v1`) with
+   * the directory's one `jwt` entry, as YAML.
+   *
+   * @generated from field: string authentication_configuration = 3 [json_name = "authentication_configuration"];
+   */
+  authenticationConfiguration: string;
+
+  /**
+   * A `RoleBinding` giving the project's group the `view` role in a
+   * namespace, as YAML.
+   *
+   * @generated from field: string role_binding = 4 [json_name = "role_binding"];
+   */
+  roleBinding: string;
+};
+
+/**
+ * @generated from message glidex.directory.v1.GetKubernetesAuthenticationResponse
+ */
+export type GetKubernetesAuthenticationResponseJson = {
+  /**
+   * @generated from field: string issuer = 1;
+   */
+  issuer?: string;
+
+  /**
+   * @generated from field: string trust_domain = 2 [json_name = "trust_domain"];
+   */
+  trust_domain?: string;
+
+  /**
+   * An `AuthenticationConfiguration` (`apiserver.config.k8s.io/v1`) with
+   * the directory's one `jwt` entry, as YAML.
+   *
+   * @generated from field: string authentication_configuration = 3 [json_name = "authentication_configuration"];
+   */
+  authentication_configuration?: string;
+
+  /**
+   * A `RoleBinding` giving the project's group the `view` role in a
+   * namespace, as YAML.
+   *
+   * @generated from field: string role_binding = 4 [json_name = "role_binding"];
+   */
+  role_binding?: string;
+};
+
+/**
+ * Describes the message glidex.directory.v1.GetKubernetesAuthenticationResponse.
+ * Use `create(GetKubernetesAuthenticationResponseSchema)` to create a new message.
+ */
+export const GetKubernetesAuthenticationResponseSchema: GenMessage<GetKubernetesAuthenticationResponse, {jsonType: GetKubernetesAuthenticationResponseJson}> = /*@__PURE__*/
+  messageDesc(file_glidex_directory_v1_signing_keys, 6);
+
+/**
  * @generated from service glidex.directory.v1.SigningKeyService
  */
 export const SigningKeyService: GenService<{
@@ -253,6 +397,19 @@ export const SigningKeyService: GenService<{
     methodKind: "unary";
     input: typeof RotateSigningKeyRequestSchema;
     output: typeof RotateSigningKeyResponseSchema;
+  },
+  /**
+   * What a Kubernetes API server needs to trust the directory's VM
+   * identity tokens (spec/29-workload-identity.md W19-W21): its JWT
+   * authenticator's entry and an example RBAC binding. Holds no secret:
+   * any signed-in user of the directory may read it.
+   *
+   * @generated from rpc glidex.directory.v1.SigningKeyService.GetKubernetesAuthentication
+   */
+  getKubernetesAuthentication: {
+    methodKind: "unary";
+    input: typeof GetKubernetesAuthenticationRequestSchema;
+    output: typeof GetKubernetesAuthenticationResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_glidex_directory_v1_signing_keys, 0);

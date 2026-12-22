@@ -206,6 +206,10 @@ namespace Glidex {
     appliesTo { principal: [User, Token], resource: [Directory], context: Ctx };
   action rotateSigningKey in ["directory.keys", "step-up", "directory-scoped"]
     appliesTo { principal: [User, Token], resource: [Directory], context: Ctx };
+  // What a Kubernetes API server needs to trust the directory's VM
+  // identity tokens (spec/29-workload-identity.md W21): public facts only.
+  action readKubernetesAuthentication in ["shared"]
+    appliesTo { principal: [User, Token], resource: [Directory], context: Ctx };
   // Self-service tenants and the web UI's word for a tenant
   // (spec/19-tenancy.md §11.1).
   action readDirectorySettings in ["directory.read", "directory-scoped"]

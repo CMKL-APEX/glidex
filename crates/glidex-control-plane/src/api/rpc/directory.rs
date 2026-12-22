@@ -232,6 +232,14 @@ impl SigningKeyService for Svc {
     ) -> ServiceResult<RotateSigningKeyResponse> {
         op!(self, ctx, req, signing_keys::rotate_signing_key)
     }
+
+    async fn get_kubernetes_authentication(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, GetKubernetesAuthenticationRequest>,
+    ) -> ServiceResult<GetKubernetesAuthenticationResponse> {
+        op!(self, ctx, req, signing_keys::get_kubernetes_authentication)
+    }
 }
 
 #[allow(refining_impl_trait)]

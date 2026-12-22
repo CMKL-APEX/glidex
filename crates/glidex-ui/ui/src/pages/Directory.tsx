@@ -3,7 +3,7 @@ import { Link, NavLink, Navigate, useParams } from "react-router-dom";
 import * as api from "../api";
 import type { Tenant } from "../types";
 import { Loading } from "../components/Loading";
-import { Card, PageHeader } from "../components/ui";
+import { Card, Field, PageHeader, errorMessage, inputClass, secondaryButton } from "../components/ui";
 import { useSession, useTenantLabel } from "../session";
 
 const Tenants = lazy(() => import("./Tenants"));
@@ -113,6 +113,7 @@ function Overview() {
             )}
           </dl>
         </Card>
+        <KubernetesCard />
         <Card title="What lives where">
           <ul className="text-sm text-gray-700 space-y-2 list-disc pl-5">
             <li>
@@ -135,5 +136,82 @@ function Overview() {
         </Card>
       </div>
     </div>
+  );
+}
+
+/** The authenticator configuration a Kubernetes API server needs to accept
+ *  this directory's VM identity tokens (spec/29-workload-identity.md W21):
+ *  public facts, so anyone signed in may copy it. */
+function KubernetesCard() {
+  const [audience, setAudience] = useState("");
+  const [project, setProject] = useState("");
+  const [out, setOut] = useState<api.KubernetesAuthentication | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const show = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setCopied(false);
+    const [t, p] = project.includes("/") ? project.split("/", 2) : ["", ""];
+    try {
+      setOut(await api.getKubernetesAuthentication({ audience: audience.trim(), tenant: t, project: p }));
+    } catch (err) {
+      setOut(null);
+      setError(errorMessage(err));
+    }
+  };
+  const text = out ? `${out.authentication_configuration ?? ""}---\n${out.role_binding ?? ""}` : "";
+  return (
+    <Card title="Kubernetes">
+      <p className="text-sm text-gray-600">
+        Let a Kubernetes cluster accept this directory&apos;s VMs by their identity tokens: give its API server this
+        authenticator configuration (<span className="font-mono text-xs">--authentication-config</span>), then bind
+        RBAC roles to <span className="font-mono text-xs">glidex:project:&lt;tenant&gt;/&lt;project&gt;</span> or to one VM.
+      </p>
+      <form onSubmit={show} className="mt-3 space-y-3" data-testid="kubernetes-form">
+        <Field label="Audience (the API server's URL)" htmlFor="k8s-audience">
+          <input
+            id="k8s-audience"
+            className={inputClass}
+            value={audience}
+            onChange={(e) => setAudience(e.target.value)}
+            placeholder="https://k8s.example.com:6443"
+            required
+          />
+        </Field>
+        <Field label="Project for the example binding (tenant/project, optional)" htmlFor="k8s-project">
+          <input
+            id="k8s-project"
+            className={inputClass}
+            value={project}
+            onChange={(e) => setProject(e.target.value)}
+            placeholder="acme/web"
+          />
+        </Field>
+        <button type="submit" className={secondaryButton}>
+          Show configuration
+        </button>
+      </form>
+      {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+      {out && (
+        <div className="mt-3">
+          <pre className="p-2 bg-gray-50 rounded-sm text-xs overflow-x-auto" data-testid="kubernetes-config">
+            {text}
+          </pre>
+          <button
+            type="button"
+            className={`mt-2 ${secondaryButton}`}
+            onClick={() => navigator.clipboard?.writeText(text).then(() => setCopied(true)).catch(() => {})}
+          >
+            {copied ? "Copied" : "Copy"}
+          </button>
+          <p className="mt-2 text-xs text-gray-500">
+            If the API server doesn&apos;t trust the issuer&apos;s certificate, add it as{" "}
+            <span className="font-mono">certificateAuthority</span> (or use{" "}
+            <span className="font-mono">gxctl directory kubernetes-auth --ca-file</span>).
+          </p>
+        </div>
+      )}
+    </Card>
   );
 }

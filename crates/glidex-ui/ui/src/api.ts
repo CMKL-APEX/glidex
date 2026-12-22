@@ -144,6 +144,7 @@ import { FederationService, type FederationJson } from "./gen/glidex/directory/v
 import type { InspectInvitationResponseJson } from "./gen/glidex/auth/v1/login_pb";
 import { ConnectorService, type ConnectorJson } from "./gen/glidex/directory/v1/connectors_pb";
 import { DirectorySettingsService, type DirectorySettingsJson } from "./gen/glidex/directory/v1/settings_pb";
+import { SigningKeyService, type GetKubernetesAuthenticationResponseJson } from "./gen/glidex/directory/v1/signing_keys_pb";
 import { ClusterTrustService, type DirectoryClusterJson } from "./gen/glidex/directory/v1/clusters_pb";
 import {
   MetricsService,
@@ -1730,6 +1731,11 @@ export const removeAdmission = (tenant: string) => rpc(AdmissionService.method.r
 
 /** The caller's directory's settings (spec/19-tenancy.md §11.1). */
 export type DirectorySettings = DirectorySettingsJson;
+/** What a Kubernetes API server needs to trust this directory's VM identity
+ *  tokens (spec/29-workload-identity.md W21). */
+export type KubernetesAuthentication = GetKubernetesAuthenticationResponseJson;
+export const getKubernetesAuthentication = (req: { audience: string; tenant?: string; project?: string }) =>
+  rpc(SigningKeyService.method.getKubernetesAuthentication, req) as Promise<KubernetesAuthentication>;
 export const getDirectorySettings = () =>
   rpc(DirectorySettingsService.method.getDirectorySettings).then((r) => (r.settings ?? {}) as DirectorySettings);
 /** Replaces them; answers them as stored (team names as ids). */

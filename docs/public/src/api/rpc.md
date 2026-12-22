@@ -508,6 +508,7 @@ same ids and names.
 |  | `UntrustCluster` | `DELETE /directory/clusters/{cluster}` |
 | `SigningKeyService` | `ListSigningKeys` | `GET /directory/keys` |
 |  | `RotateSigningKey` | `POST /directory/keys/rotate` |
+|  | `GetKubernetesAuthentication` | `GET /directory/kubernetes-authentication` |
 
 ### `glidex.cluster.v1`
 

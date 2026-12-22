@@ -27,6 +27,17 @@ service SigningKeyService {
       rest: "POST /directory/keys/rotate"
     };
   }
+  // What a Kubernetes API server needs to trust the directory's VM
+  // identity tokens (spec/29-workload-identity.md W19-W21): its JWT
+  // authenticator's entry and an example RBAC binding. Holds no secret:
+  // any signed-in user of the directory may read it.
+  rpc GetKubernetesAuthentication(GetKubernetesAuthenticationRequest) returns (GetKubernetesAuthenticationResponse) {
+    option (glidex.api.v1.op) = {
+      action: "readKubernetesAuthentication"
+      kind: KIND_READ
+      rest: "GET /directory/kubernetes-authentication"
+    };
+  }
 }
 
 message SigningKey {
@@ -53,4 +64,28 @@ message ListSigningKeysResponse {
 message RotateSigningKeyRequest {}
 message RotateSigningKeyResponse {
   SigningKey key = 1;
+}
+
+message GetKubernetesAuthenticationRequest {
+  // The audience the guests ask for, and the API server accepts: usually
+  // the API server's URL.
+  string audience = 1;
+  // The issuer's CA certificate, PEM, when the API server doesn't already
+  // trust the issuer's certificate; put into the entry as is.
+  string certificate_authority = 2 [json_name = "certificate_authority"];
+  // The tenant and project the example binding names (slugs); left as
+  // placeholders when empty.
+  string tenant = 3;
+  string project = 4;
+}
+
+message GetKubernetesAuthenticationResponse {
+  string issuer = 1;
+  string trust_domain = 2 [json_name = "trust_domain"];
+  // An `AuthenticationConfiguration` (`apiserver.config.k8s.io/v1`) with
+  // the directory's one `jwt` entry, as YAML.
+  string authentication_configuration = 3 [json_name = "authentication_configuration"];
+  // A `RoleBinding` giving the project's group the `view` role in a
+  // namespace, as YAML.
+  string role_binding = 4 [json_name = "role_binding"];
 }

@@ -4737,6 +4737,69 @@ async fn a_directory_publishes_its_issuer_and_keys() {
     let bob = h.user("bob");
     let (s, _) = h.rest("GET", "/directory/keys", None, &h.token(&bob)).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // The Kubernetes authenticator's entry (spec/29-workload-identity.md
+    // W21): public facts, so any signed-in user reads it.
+    let path = "/directory/kubernetes-authentication?audience=https%3A%2F%2Fk8s.example.org%3A6443&tenant=acme&project=web";
+    let (s, v) = h.rest("GET", path, None, &h.token(&bob)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["issuer"].as_str(), Some(iss), "{v}");
+    let td = v["trust_domain"].as_str().unwrap().to_string();
+    let c = v["authentication_configuration"].as_str().unwrap();
+    assert!(c.contains(&format!("url: \"{iss}\"")), "{c}");
+    assert!(c.contains("- \"https://k8s.example.org:6443\""), "{c}");
+    assert!(c.contains(&format!("spiffe://{td}/")), "{c}");
+    assert!(
+        v["role_binding"]
+            .as_str()
+            .unwrap()
+            .contains("glidex:project:acme/web"),
+        "{v}"
+    );
+    let (s, v) = h
+        .connect(
+            "glidex.directory.v1.SigningKeyService/GetKubernetesAuthentication",
+            json!({ "audience": "kubernetes" }),
+            &h.token(&bob),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(
+        v["role_binding"]
+            .as_str()
+            .unwrap()
+            .contains("<tenant>/<project>"),
+        "{v}"
+    );
+    // No audience, or a tenant without its project: refused.
+    let (s, v) = h
+        .rest(
+            "GET",
+            "/directory/kubernetes-authentication",
+            None,
+            &h.token(&bob),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, v) = h
+        .rest(
+            "GET",
+            "/directory/kubernetes-authentication?audience=k&tenant=acme",
+            None,
+            &h.token(&bob),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    // Signed out: refused.
+    let (s, _) = h
+        .rest(
+            "GET",
+            "/directory/kubernetes-authentication?audience=k",
+            None,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
 
 /// RFC 7636: a verifier and its S256 challenge.

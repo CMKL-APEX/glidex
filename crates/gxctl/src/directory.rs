@@ -1171,6 +1171,8 @@ async fn settings(t: &crate::client::RpcTransport, args: &[&str]) {
     print_settings(&s, &teams);
 }
 
+const KUBERNETES_USAGE: &str = "directory kubernetes-auth --audience AUD [--ca-file PEM] [--tenant SLUG --project SLUG] [--with-binding]";
+
 /// `directory keys [rotate]` (spec/19-tenancy.md D52, D53): the directory's
 /// issuer URL and token signing keys, on `SigningKeyService`;
 /// `directory settings` its settings (§11.1).
@@ -1212,6 +1214,41 @@ pub async fn directory(client: &ApiClient, args: &[&str]) {
             }
             Err(e) => err(rpc_err(e)),
         },
+        (Some("kubernetes-auth" | "k8s-auth"), _) => {
+            let Some(audience) = flag_value(args, "--audience") else {
+                return usage(KUBERNETES_USAGE);
+            };
+            let ca = match flag_value(args, "--ca-file") {
+                Some(f) => match std::fs::read_to_string(f) {
+                    Ok(c) => c,
+                    Err(e) => return err(format!("--ca-file {f}: {e}")),
+                },
+                None => String::new(),
+            };
+            let req = GetKubernetesAuthenticationRequest {
+                audience: audience.into(),
+                certificate_authority: ca,
+                tenant: flag_value(args, "--tenant").unwrap_or("").into(),
+                project: flag_value(args, "--project").unwrap_or("").into(),
+                ..Default::default()
+            };
+            match svc
+                .get_kubernetes_authentication(req)
+                .await
+                .map(|r| r.into_owned())
+            {
+                Ok(r) => {
+                    // YAML on stdout, ready for the API server's file; the
+                    // binding after a document separator.
+                    print!("{}", r.authentication_configuration);
+                    if has_flag(args, "--with-binding") {
+                        println!("---");
+                        print!("{}", r.role_binding);
+                    }
+                }
+                Err(e) => err(rpc_err(e)),
+            }
+        }
         (Some("keys" | "key"), Some("rotate")) => match svc
             .rotate_signing_key(RotateSigningKeyRequest::default())
             .await
@@ -1311,7 +1348,7 @@ pub async fn directory(client: &ApiClient, args: &[&str]) {
             }
         }
         _ => usage(
-            "directory list | create <id> --admin-email EMAIL [--name TEXT] [--owner SLUG] [--days N] [--trust-domain NAME] | delete <id> | keys [rotate] | settings [...]",
+            "directory list | create <id> --admin-email EMAIL [--name TEXT] [--owner SLUG] [--days N] [--trust-domain NAME] | delete <id> | keys [rotate] | kubernetes-auth --audience AUD [...] | settings [...]",
         ),
     }
 }

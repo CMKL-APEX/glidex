@@ -388,6 +388,35 @@ pub async fn rotate_key(
     )?))
 }
 
+/// `GET /directory/kubernetes-authentication?audience=&certificate_authority=&tenant=&project=`.
+pub async fn kubernetes_authentication(
+    c: super::Caller,
+    axum::extract::Query(q): axum::extract::Query<KubernetesQuery>,
+) -> Result<
+    Json<glidex_api::proto::glidex::directory::v1::GetKubernetesAuthenticationResponse>,
+    super::ApiErr,
+> {
+    let req = glidex_api::proto::glidex::directory::v1::GetKubernetesAuthenticationRequest {
+        audience: q.audience,
+        certificate_authority: q.certificate_authority,
+        tenant: q.tenant,
+        project: q.project,
+        ..Default::default()
+    };
+    Ok(Json(
+        crate::service::signing_keys::get_kubernetes_authentication(&c, req)?,
+    ))
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+pub struct KubernetesQuery {
+    audience: String,
+    certificate_authority: String,
+    tenant: String,
+    project: String,
+}
+
 // ---- REST twins of glidex.directory.v1.DirectorySettingsService ----------
 
 /// `GET /directory/settings`.
