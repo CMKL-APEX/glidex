@@ -27,6 +27,7 @@
 - [Authentication](operator-guide/authentication.md)
 - [Access control](operator-guide/access-control.md)
 - [Workload federation](operator-guide/workload-federation.md)
+- [VMs in Kubernetes](operator-guide/kubernetes.md)
 - [Host networking](operator-guide/host-networking.md)
 - [Datastores](operator-guide/datastores.md)
 - [PCI passthrough](operator-guide/pci-passthrough.md)
