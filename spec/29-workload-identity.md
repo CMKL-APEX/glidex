@@ -728,6 +728,3 @@ are in glidex-apex.
 | K4 | **Pass**: the other project's VM is its own user, in its own project group, and `Forbidden` in the namespace. |
 | Not yet | The generator's route on a real cluster (its API test covers it; the cluster runs it at its next rollout). |
 
-Not yet: `release.yml` has not run: it runs at the next published
-release.
-
