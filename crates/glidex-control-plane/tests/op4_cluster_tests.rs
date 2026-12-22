@@ -844,7 +844,12 @@ async fn a_detach_resumes_on_a_new_leader_to_its_abort_or_its_commit() {
         o.status.message,
         "agent1 left the cluster with 0 VMs, 0 disks and 0 images; it becomes a standalone host on its own"
     );
-    assert!(receipt_file(agent.manager.db_path().parent().unwrap()).exists());
+    // The agent keeps its receipt when the ack's answer reaches it, after
+    // the cluster committed: the operation may end first.
+    wait_until("the agent's receipt", || async {
+        receipt_file(agent.manager.db_path().parent().unwrap()).exists()
+    })
+    .await;
     assert_eq!(
         node_json(&cps[third], "agent1").await["status"]["phase"],
         "NODE_PHASE_DEPARTED"
