@@ -7,6 +7,9 @@ cluster, and exchanges it at `POST /auth/exchange` for a short-lived
 Glidex token. That token acts as one of the tenant's
 [service accounts](authentication.md#access-tokens).
 
+The reverse, glidex VMs signing in to a Kubernetes API with their
+identity tokens, is in [VMs in Kubernetes](kubernetes.md).
+
 A federation belongs to one tenant. It names:
 
 - the **issuer** it trusts, and the **audience** the workload asks for;

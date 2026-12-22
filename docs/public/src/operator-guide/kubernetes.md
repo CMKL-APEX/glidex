@@ -22,6 +22,38 @@ Tenants and projects appear by their **slugs**, as the token carries
 them. Renaming a tenant or a project changes its group, and bindings to
 the old name stop matching. A binding to one VM's user never changes.
 
+## What it is for
+
+Each VM signs in to Kubernetes as itself, so the cluster's RBAC can say
+what each VM, or each project's VMs, may do:
+
+- **Deploying from a VM.** A build or deploy runner in a VM applies
+  manifests to its namespace with `kubectl` or `helm`. No kubeconfig
+  with a long-lived token is copied into the VM, and there is nothing to
+  rotate when the runner is replaced.
+- **Reading what the cluster keeps.** A VM reads a ConfigMap or a Secret
+  by name, with a Role that allows only that one. The secret is kept,
+  rotated and audited in the cluster; the VM stores only what it reads.
+- **Watching or operating the cluster from outside it.** A monitoring,
+  backup or admin VM lists pods, reads events or scales a deployment,
+  with only the role that needs.
+- **One project, one namespace.** Bind a project's group in its namespace
+  once. Every VM later made in the project has the access, without a
+  change in the cluster; a deleted VM loses it when its last token
+  expires.
+- **Knowing which VM did it.** The API server's audit log records each
+  request's user: the VM's SPIFFE ID, which names its tenant, project and
+  VM id.
+
+The other direction, software in a pod calling glidex, is a
+[workload federation](workload-federation.md) that trusts the cluster's
+service account issuer:
+
+| Who calls | What | How |
+|---|---|---|
+| Software in a glidex VM | The Kubernetes API | This page: the API server trusts the directory's issuer |
+| Software in a Kubernetes pod | The glidex API | [Workload federation](workload-federation.md): the tenant trusts the cluster's issuer |
+
 ## What you need
 
 - A Kubernetes API server that takes an `AuthenticationConfiguration`
@@ -132,6 +164,90 @@ roleRef:
 Or bind one VM by its user, `glidex:spiffe://<trust domain>/tenant/acme/project/web/vm/<VM id>`
 (`kind: User`). A group `glidex:tenant:<tenant>` binding covers every
 project of the tenant; keep those rare.
+
+### A VM that deploys to one namespace
+
+Give one VM, a deploy runner, the built-in `edit` role in its namespace:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: "glidex-deployer"
+  namespace: web
+subjects:
+  - kind: User
+    apiGroup: rbac.authorization.k8s.io
+    name: "glidex:spiffe://local.glidex.example.com/tenant/acme/project/web/vm/<VM id>"
+roleRef:
+  kind: ClusterRole
+  apiGroup: rbac.authorization.k8s.io
+  name: edit
+```
+
+In the VM, each job asks for a fresh token and deploys:
+
+```bash
+API=https://k8s.example.com:6443
+TOKEN=$(curl -sfG -H 'Metadata-Flavor: Glidex' \
+  --data-urlencode "audience=$API" http://169.254.169.254/v1/identity)
+kubectl --server "$API" --token "$TOKEN" -n web apply -f deploy/
+```
+
+### A project's VMs that read one Secret
+
+Let every VM of `acme/web` read the Secret `db`, and nothing else:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: "read-db-secret"
+  namespace: web
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["db"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: "glidex-acme-web-db"
+  namespace: web
+subjects:
+  - kind: Group
+    apiGroup: rbac.authorization.k8s.io
+    name: "glidex:project:acme/web"
+roleRef:
+  kind: Role
+  apiGroup: rbac.authorization.k8s.io
+  name: read-db-secret
+```
+
+In the VM, write the value to a file only root reads, rather than to
+the terminal:
+
+```bash
+umask 077
+kubectl --server "$API" --token "$TOKEN" -n web get secret db \
+  -o jsonpath='{.data.password}' | base64 -d > /run/app/db-password
+```
+
+To see what a VM may do, run `kubectl auth can-i --list -n web` in it
+with its token, or, as a cluster admin,
+`kubectl auth can-i --list -n web --as 'glidex:spiffe://…' --as-group 'glidex:project:acme/web'`.
+
+## Limits
+
+- **For VMs, not pods.** This signs glidex VMs in to Kubernetes; pods
+  calling glidex use a [workload federation](workload-federation.md).
+- **Rights are per VM.** Every process in the VM can get its token; to
+  give two programs different rights, run them in two VMs.
+- **Groups follow slugs.** Renaming a tenant or a project changes its
+  group: update the bindings with it. Bind a VM's user where that
+  matters.
+- **The API server must reach the issuer** over HTTPS to fetch its keys.
 
 ## Keeping it safe
 

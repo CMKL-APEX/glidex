@@ -383,7 +383,9 @@ same way. See [Logging in](user-guide/logging-in.md).
 Software in a VM can act as a service account without a stored token
 (**workload identity**): the VM's metadata endpoint, `169.254.169.254`,
 hands it short-lived identity tokens and, when the VM is given a service
-account, Glidex tokens. See
+account, Glidex tokens. A Kubernetes cluster can accept those identity
+tokens as logins and give each VM, or each project's VMs, RBAC roles
+(see [VMs in Kubernetes](operator-guide/kubernetes.md)). See
 [Workload identity](user-guide/vms.md#workload-identity).
 
 A **workload federation** lets CI jobs and other workloads (GitHub
