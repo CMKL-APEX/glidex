@@ -14,6 +14,7 @@
 //! migration's target, after the memory is sent.
 
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 mod ftr;
 
@@ -121,6 +122,51 @@ pub struct ArmCpu {
     pub sve_vqs: Vec<u32>,
     /// The registers KVM keeps per VM, in encoding order.
     pub regs: Vec<ArmIdReg>,
+    /// The host's kinds of core, each once, in order (decision 27): what
+    /// a guest reads in MIDR and REVIDR where the VMM leaves them to the
+    /// host. Empty in a record from before glidex read them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cores: Vec<ArmCore>,
+}
+
+/// A kind of core: its MIDR_EL1 and REVIDR_EL1, from sysfs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ArmCore {
+    #[serde(with = "hex64")]
+    pub midr: u64,
+    #[serde(with = "hex64")]
+    pub revidr: u64,
+}
+
+/// The kinds of core under `cpus` (`/sys/devices/system/cpu`): each
+/// `cpuN/regs/identification/{midr_el1,revidr_el1}`, each kind once, in
+/// order. A CPU whose files can't be read is left out.
+pub fn host_cores(cpus: &Path) -> Vec<ArmCore> {
+    let read = |p: std::path::PathBuf| {
+        let s = std::fs::read_to_string(p).ok()?;
+        u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
+    };
+    let mut cores: Vec<ArmCore> = std::fs::read_dir(cpus)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.strip_prefix("cpu")
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .filter_map(|e| {
+            let id = e.path().join("regs/identification");
+            Some(ArmCore {
+                midr: read(id.join("midr_el1"))?,
+                revidr: read(id.join("revidr_el1"))?,
+            })
+        })
+        .collect();
+    cores.sort();
+    cores.dedup();
+    cores
 }
 
 /// One ID register as a new vCPU reads it.
@@ -171,6 +217,14 @@ pub enum ArmMisfit {
     Missing(String),
     #[error("{name}: the VM has {vm:#x}, the node {node:#x} (another CPU part or revision)")]
     Implementation { name: String, vm: u64, node: u64 },
+    #[error(
+        "the VM booted on cores with MIDR {:#x} and REVIDR {:#x}, which the node doesn't have",
+        .0.midr,
+        .0.revidr
+    )]
+    Core(ArmCore),
+    #[error("the VM's boot recorded no kinds of core; restart it once")]
+    NoBootCores,
     #[error("{name} bits {hi}:{lo}: the VM has {vm}, the node offers {node}")]
     Field {
         name: String,
@@ -197,6 +251,26 @@ pub enum ArmMisfit {
 /// the features the vCPU was made with, its SVE vector lengths, then
 /// each register. KVM on the node stays the last word.
 pub fn fits(vm: &ArmCpu, node: &ArmCpu) -> Result<(), ArmMisfit> {
+    fits_with(vm, node, false)
+}
+
+/// `fits`, for a node whose VMM leaves MIDR, REVIDR and AIDR to the host
+/// when `skip_implementation` (decision 27): those three aren't compared,
+/// and the node must have every kind of core the VM's boot node had, since
+/// the guest then reads the cores it runs on. AIDR isn't compared: the
+/// kernel reads no feature from it.
+pub fn fits_with(vm: &ArmCpu, node: &ArmCpu, skip_implementation: bool) -> Result<(), ArmMisfit> {
+    if skip_implementation {
+        if vm.cores.is_empty() {
+            return Err(ArmMisfit::NoBootCores);
+        }
+        if node.cores.is_empty() {
+            return Err(ArmMisfit::Missing("kinds of core".into()));
+        }
+        if let Some(c) = vm.cores.iter().find(|c| !node.cores.contains(c)) {
+            return Err(ArmMisfit::Core(*c));
+        }
+    }
     // Cloud Hypervisor makes the target's vCPU with the VM's own nested
     // setting, and with PMU and SVE where that host has them; it restores
     // PMU registers only a vCPU with a PMU has, and a vCPU with SVE
@@ -227,7 +301,7 @@ pub fn fits(vm: &ArmCpu, node: &ArmCpu) -> Result<(), ArmMisfit> {
             return Err(ArmMisfit::Missing(name));
         };
         if IMPLEMENTATION.iter().any(|(_, e)| Some(*e) == enc) {
-            if r.value != t.value {
+            if !skip_implementation && r.value != t.value {
                 return Err(ArmMisfit::Implementation {
                     name,
                     vm: r.value,
@@ -630,6 +704,7 @@ mod kvm {
             sve,
             sve_vqs,
             regs,
+            cores: super::host_cores(Path::new("/sys/devices/system/cpu")),
         })
     }
 
@@ -830,7 +905,13 @@ mod tests {
                     0xffff_ffff_f0ff_fff0,
                 ),
             ],
+            // Its two kinds of core: KVM took MIDR from the second.
+            cores: vec![core(0x410f_d851, 0), core(0x410f_d871, 1)],
         }
+    }
+
+    fn core(midr: u64, revidr: u64) -> ArmCore {
+        ArmCore { midr, revidr }
     }
 
     fn with(mut a: ArmCpu, name: &str, f: impl Fn(&mut u64)) -> ArmCpu {
@@ -882,6 +963,93 @@ mod tests {
             e.to_string(),
             "MIDR_EL1: the VM has 0x410fd871, the node 0x410fd850 (another CPU part or revision)"
         );
+    }
+
+    /// Decision 27: where the target's VMM leaves the implementation
+    /// registers to the host, another MIDR fits when the node has every
+    /// kind of core the VM booted on.
+    #[test]
+    fn a_vmm_that_skips_midr_compares_kinds_of_core() {
+        let other = with(spark(), "MIDR_EL1", |r| *r = 0x410f_d851);
+        assert!(fits(&spark(), &other).is_err());
+        assert_eq!(fits_with(&spark(), &other, true), Ok(()));
+
+        let mut one_kind = other.clone();
+        one_kind.cores.retain(|c| c.midr == 0x410f_d851);
+        assert_eq!(
+            fits_with(&spark(), &one_kind, true)
+                .unwrap_err()
+                .to_string(),
+            "the VM booted on cores with MIDR 0x410fd871 and REVIDR 0x1, which the node doesn't have"
+        );
+        // More kinds than the VM booted on fit.
+        let mut vm = spark();
+        vm.cores.truncate(1);
+        assert_eq!(fits_with(&vm, &other, true), Ok(()));
+        // Another revision of the same part is another kind of core.
+        let mut revised = other.clone();
+        revised.cores[0].revidr = 1;
+        assert!(matches!(
+            fits_with(&spark(), &revised, true),
+            Err(ArmMisfit::Core(ArmCore {
+                midr: 0x410f_d851,
+                revidr: 0
+            }))
+        ));
+        // The other registers still count.
+        let less = with(other, "ID_AA64ISAR0_EL1", |r| *r &= !0xf0);
+        assert!(matches!(
+            fits_with(&spark(), &less, true),
+            Err(ArmMisfit::Field { .. })
+        ));
+    }
+
+    #[test]
+    fn without_recorded_cores_a_skipping_vmm_doesnt_fit() {
+        let mut old = spark();
+        old.cores.clear();
+        assert_eq!(fits_with(&old, &spark(), true), Err(ArmMisfit::NoBootCores));
+        assert_eq!(fits(&old, &spark()), Ok(()));
+        assert_eq!(
+            fits_with(&spark(), &old, true),
+            Err(ArmMisfit::Missing("kinds of core".into()))
+        );
+    }
+
+    #[test]
+    fn kinds_of_core_from_sysfs() {
+        let dir = tempfile::tempdir().unwrap();
+        let cpu = |n: &str, midr: &str, revidr: Option<&str>| {
+            let id = dir.path().join(n).join("regs/identification");
+            std::fs::create_dir_all(&id).unwrap();
+            std::fs::write(id.join("midr_el1"), format!("{midr}\n")).unwrap();
+            if let Some(r) = revidr {
+                std::fs::write(id.join("revidr_el1"), format!("{r}\n")).unwrap();
+            }
+        };
+        cpu("cpu0", "0x00000000410fd871", Some("0x0000000000000001"));
+        cpu("cpu1", "0x00000000410fd851", Some("0x0000000000000000"));
+        cpu("cpu10", "0x00000000410fd851", Some("0x0000000000000000"));
+        cpu("cpu2", "0x00000000410fd851", None);
+        cpu("cpufreq", "0x1", Some("0x1"));
+        assert_eq!(
+            host_cores(dir.path()),
+            [core(0x410f_d851, 0), core(0x410f_d871, 1)]
+        );
+        assert!(host_cores(&dir.path().join("none")).is_empty());
+    }
+
+    #[test]
+    fn cores_round_trip_as_hex_and_old_records_read() {
+        let raw = serde_json::to_string(&spark()).unwrap();
+        assert!(raw.contains("\"midr\":\"0x00000000410fd851\""), "{raw}");
+        let back: ArmCpu = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back, spark());
+        let mut old = spark();
+        old.cores.clear();
+        let raw = serde_json::to_string(&old).unwrap();
+        assert!(!raw.contains("cores"), "{raw}");
+        assert_eq!(serde_json::from_str::<ArmCpu>(&raw).unwrap(), old);
     }
 
     #[test]

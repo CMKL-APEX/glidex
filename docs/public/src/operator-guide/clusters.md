@@ -323,11 +323,23 @@ least each feature the VM has, SVE on both or neither with the VM's
 vector lengths among the target's, and a PMU and nested virtualization
 where the VM has them. The check names the
 first register or field that doesn't fit. A VM started before its node
-recorded these is refused until it restarts. No move between aarch64 hosts
-has run on real hosts yet: on the hosts tried, KVM gives each host its
-own MIDR (another CPU part or revision), so each refuses the other's
-VMs, and the check says so before anything moves. Two aarch64 hosts can
-take each other's VMs only when their KVMs report the same MIDR.
+recorded these is refused until it restarts.
+
+On a chip with more than one kind of core, KVM takes a host's MIDR from
+whichever core it booted on, so two hosts of the same chip can report
+different ones. Where the target runs Pylon's VMM, which the installer
+puts on aarch64 hosts ([Cloud Hypervisor on
+aarch64](installation.md#cloud-hypervisor-on-aarch64)), MIDR, REVIDR and
+AIDR aren't compared: that VMM leaves them to the host, and the guest
+reads the cores it runs on. The target must instead have every kind of
+core (MIDR and REVIDR, as sysfs gives them) the VM's node had when it
+booted. A VM started before its node recorded its kinds of core is
+refused there until it restarts. Each node reports which VMM it runs as
+`versions.vmm` (`gxctl node <id>`), from the record the installer writes
+in `/usr/local/share/glidex/vmm.json`; a node with no record, or whose
+binary was changed since, counts as running upstream Cloud Hypervisor,
+whose targets still need the same MIDR. No move between aarch64 hosts
+has run on real hosts yet.
 
 A guest may keep writing to its hyperstor disks while it moves: the
 guest resumes on the target a moment before its disks are handed over

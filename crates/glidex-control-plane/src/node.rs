@@ -259,6 +259,11 @@ pub struct Versions {
     pub ovs: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ovn: Option<String>,
+    /// The VMM Cloud Hypervisor VMs run on, from the installer's record,
+    /// while the binary still matches it (spec/32-live-migration.md
+    /// decision 28).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmm: Option<glidex_hv_client::vmm::Vmm>,
 }
 
 /// Where a node's DPU stands (spec/31-dpu.md §9, §12.3).
@@ -480,7 +485,15 @@ pub fn cpu_fits(
         let Some(arm) = node.status.cpu.as_ref().and_then(|c| c.arm.as_ref()) else {
             return Err(unreported());
         };
-        return glidex_hv_client::arm_id::fits(vm, arm).map_err(|m| m.to_string());
+        // Decision 27: the target's VMM decides whether MIDR, REVIDR and
+        // AIDR come with the VM or from the cores it runs on.
+        let skips = node
+            .status
+            .versions
+            .vmm
+            .as_ref()
+            .is_some_and(|v| v.skips_implementation_regs());
+        return glidex_hv_client::arm_id::fits_with(vm, arm, skips).map_err(|m| m.to_string());
     }
     let Some(vm) = boot_cpuid else {
         return Err("the VM has no CPUID record from its boot; restart it once".into());
@@ -737,6 +750,7 @@ impl NodeStore {
         node.status.cpu = probe.cpu;
         node.status.versions.glidex = env!("CARGO_PKG_VERSION").into();
         node.status.versions.ovn = probe.ovn_version;
+        node.status.versions.vmm = probe.vmm;
         // "localhost" is the probe's stand-in when the name can't be read.
         node.status.host_name = (probe.name != "localhost").then(|| probe.name.clone());
         node.status.ui_url = probe.ui_url;
@@ -776,6 +790,51 @@ pub struct SelfProbe {
     pub dpus: Option<Vec<DpuStatus>>,
     /// From the boot step's file (spec/32-live-migration.md decision 11).
     pub cpu: Option<NodeCpu>,
+    /// From the installer's record (decision 28).
+    pub vmm: Option<glidex_hv_client::vmm::Vmm>,
+}
+
+/// The VMM the record at `record` names, when the binary it names still
+/// has the sha256 it gives; `None` otherwise (no record, or a binary
+/// replaced since). The hash is taken again only when the binary's size
+/// or time changes.
+pub fn installed_vmm(record: &std::path::Path) -> Option<glidex_hv_client::vmm::Vmm> {
+    use sha2::Digest;
+    use std::sync::Mutex;
+    type Seen = (std::path::PathBuf, u64, std::time::SystemTime, String);
+    static HASHED: Mutex<Option<Seen>> = Mutex::new(None);
+
+    let r = match glidex_hv_client::vmm::VmmRecord::read(record) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            tracing::warn!("{}: {}", record.display(), e);
+            return None;
+        }
+    };
+    let bin = std::path::PathBuf::from(&r.path);
+    let meta = std::fs::metadata(&bin).ok()?;
+    let (len, mtime) = (meta.len(), meta.modified().ok()?);
+    let mut seen = HASHED.lock().unwrap_or_else(|p| p.into_inner());
+    let sha = match seen.as_ref() {
+        Some((p, l, t, h)) if *p == bin && *l == len && *t == mtime => h.clone(),
+        _ => {
+            let h = crate::cluster::pki::hex(&sha2::Sha256::digest(std::fs::read(&bin).ok()?));
+            *seen = Some((bin.clone(), len, mtime, h.clone()));
+            h
+        }
+    };
+    if sha != r.sha256 {
+        tracing::warn!(
+            "{} isn't the {} {} that {} names: treated as a VMM that restores MIDR",
+            bin.display(),
+            r.vmm.source,
+            r.vmm.release,
+            record.display()
+        );
+        return None;
+    }
+    Some(r.vmm)
 }
 
 /// The first line of `<program> --version` (`ovn-controller 24.03.2`), its
@@ -903,6 +962,7 @@ impl SelfProbe {
             api_pin_pending: None,
             dpus: None,
             cpu: NodeCpu::read(),
+            vmm: installed_vmm(std::path::Path::new(glidex_hv_client::vmm::VMM_RECORD_FILE)),
         }
     }
 }
@@ -1075,6 +1135,10 @@ mod cpu_tests {
                 sve: true,
                 sve_vqs: vec![1],
                 regs,
+                cores: vec![glidex_hv_client::arm_id::ArmCore {
+                    midr: 0x410f_d871,
+                    revidr: 1,
+                }],
                 ..Default::default()
             }),
             ..file(0)
@@ -1086,8 +1150,17 @@ mod cpu_tests {
         assert_eq!(arm.midr(), Some(0x410f_d871));
         assert_eq!(arm.sve_vqs, [1]);
         // As the API answers it: values stay hex strings, whole.
-        let n = crate::service::node::node_pb(&node_with(Some(cpu))).unwrap();
+        let mut node = node_with(Some(cpu));
+        node.status.versions.vmm = Some(pylon("v0.0.13"));
+        let n = crate::service::node::node_pb(&node).unwrap();
+        let v = n.status.versions.vmm.as_option().unwrap();
+        assert_eq!(
+            (v.source.as_str(), v.release.as_str()),
+            ("pylon", "v0.0.13")
+        );
         let a = n.status.cpu.arm.as_option().unwrap();
+        assert_eq!(a.cores[0].midr, "0x00000000410fd871");
+        assert_eq!(a.cores[0].revidr, "0x0000000000000001");
         assert!(a.pmu && a.sve && !a.el2);
         assert_eq!(a.regs[1].name.as_deref(), Some("ID_AA64PFR0_EL1"));
         assert_eq!(a.regs[1].value, "0x1101001121111111");
@@ -1119,6 +1192,96 @@ mod cpu_tests {
                 .unwrap_err()
                 .contains("glidex-kvm-cpuid.service")
         );
+    }
+
+    fn pylon(release: &str) -> glidex_hv_client::vmm::Vmm {
+        glidex_hv_client::vmm::Vmm {
+            source: "pylon".into(),
+            release: release.into(),
+        }
+    }
+
+    /// Decision 28: the record counts only while the binary is the one it
+    /// names.
+    #[test]
+    fn the_installed_vmm_is_the_record_while_the_binary_matches() {
+        use sha2::Digest;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("cloud-hypervisor");
+        let record = dir.path().join("vmm.json");
+        assert_eq!(installed_vmm(&record), None);
+        std::fs::write(&bin, b"pylon's vmm").unwrap();
+        let rec = glidex_hv_client::vmm::VmmRecord {
+            path: bin.to_string_lossy().into(),
+            vmm: pylon("v0.0.13"),
+            sha256: crate::cluster::pki::hex(&sha2::Sha256::digest(b"pylon's vmm")),
+        };
+        rec.write(&record).unwrap();
+        assert_eq!(installed_vmm(&record), Some(pylon("v0.0.13")));
+        // Replaced by hand (another size, so the hash is taken again).
+        std::fs::write(&bin, b"another build of it").unwrap();
+        assert_eq!(installed_vmm(&record), None);
+        std::fs::remove_file(&bin).unwrap();
+        assert_eq!(installed_vmm(&record), None);
+        std::fs::write(&record, b"{").unwrap();
+        assert_eq!(installed_vmm(&record), None);
+    }
+
+    /// Decision 27: on a node whose VMM leaves MIDR to the host, a VM
+    /// booted where KVM took MIDR from another kind of core fits when the
+    /// node has every kind it booted on.
+    #[test]
+    fn an_aarch64_vm_fits_by_kinds_of_core_where_the_vmm_skips_midr() {
+        use glidex_hv_client::arm_id::{ArmCore, ArmCpu};
+        let (x925, a725) = (
+            ArmCore {
+                midr: 0x410f_d851,
+                revidr: 0,
+            },
+            ArmCore {
+                midr: 0x410f_d871,
+                revidr: 1,
+            },
+        );
+        let arm = |midr: &str, cores: Vec<ArmCore>| -> ArmCpu {
+            ArmCpu {
+                regs: serde_json::from_value(serde_json::json!([
+                    {"id": "S3_0_C0_C0_0", "value": midr, "writable": "0x0"},
+                ]))
+                .unwrap(),
+                cores,
+                ..Default::default()
+            }
+        };
+        let vm = arm("0x00000000410fd871", vec![x925, a725]);
+        let mut target = node_with(Some(NodeCpu {
+            host: Default::default(),
+            kvm_cpuid: Vec::new(),
+            arm: Some(arm("0x00000000410fd851", vec![x925, a725])),
+        }));
+        // Upstream Cloud Hypervisor, or no record: MIDR must be equal.
+        let e = cpu_fits(None, Some(&vm), &target).unwrap_err();
+        assert!(e.starts_with("MIDR_EL1:"), "{e}");
+        target.status.versions.vmm = Some(pylon("v0.0.12"));
+        assert!(cpu_fits(None, Some(&vm), &target).is_err());
+        target.status.versions.vmm = Some(pylon("v0.0.13"));
+        assert_eq!(cpu_fits(None, Some(&vm), &target), Ok(()));
+        // A VM launched before kinds of core were recorded.
+        let old = arm("0x00000000410fd871", Vec::new());
+        let e = cpu_fits(None, Some(&old), &target).unwrap_err();
+        assert!(e.contains("restart it once"), "{e}");
+        // A node with only one of the kinds.
+        target
+            .status
+            .cpu
+            .as_mut()
+            .unwrap()
+            .arm
+            .as_mut()
+            .unwrap()
+            .cores = vec![x925];
+        let e = cpu_fits(None, Some(&vm), &target).unwrap_err();
+        assert!(e.contains("MIDR 0x410fd871 and REVIDR 0x1"), "{e}");
     }
 
     #[test]

@@ -1010,6 +1010,18 @@ message Versions {
   string glidex = 1;
   optional string ovs = 2;
   optional string ovn = 3;
+  // The VMM Cloud Hypervisor VMs run on, from the installer's record, while
+  // the binary still matches it (spec/32-live-migration.md decision 28).
+  // Unset when there is no record or the binary changed since.
+  optional Vmm vmm = 4;
+}
+
+// A VMM and the release it came from.
+message Vmm {
+  // `cloud-hypervisor` or `pylon`.
+  string source = 1;
+  // The release's tag: `v55.0`, `v0.0.13`.
+  string release = 2;
 }
 
 message Resources {
@@ -1104,6 +1116,17 @@ message ArmCpu {
   repeated uint32 sve_vqs = 4 [json_name = "sve_vqs"];
   // The ID registers KVM keeps per VM, in encoding order.
   repeated ArmIdReg regs = 5;
+  // The host's kinds of core, each once (spec/32-live-migration.md
+  // decision 27). Empty in a record from before glidex read them.
+  repeated ArmCore cores = 6;
+}
+
+// A kind of core, from sysfs.
+message ArmCore {
+  // MIDR_EL1, as hex (`0x…`).
+  string midr = 1;
+  // REVIDR_EL1, as hex.
+  string revidr = 2;
 }
 
 // One ID register as a new vCPU reads it.

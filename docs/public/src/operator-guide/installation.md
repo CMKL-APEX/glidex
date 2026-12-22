@@ -249,6 +249,7 @@ release from v0.0.10 on also has these files attached, with their
 | `/usr/local/bin/pylon`, `/usr/local/bin/pylond` | Pylon and its core arbiter, with `--with-pylon`. |
 | `/usr/local/share/glidex/glidex-meta` | The guest metadata helper, which glidex puts on the seed disk of VMs with `metadata_helper` on (unless `--no-networking` or `--no-services`). Read by the control plane, never run on the host. |
 | `/usr/local/share/glidex/pylon-guest-agent` | Pylon's guest agent, with `--with-pylon`, for Pylon VMs' seed disks. |
+| `/usr/local/share/glidex/vmm.json` | Which VMM is at `/usr/local/bin/cloud-hypervisor` (upstream Cloud Hypervisor, or Pylon's on aarch64), its release and its SHA-256, for the node's `versions.vmm`. |
 | `/usr/local/share/glidex/ui/` | The built web UI. After an update, its `assets/` also holds the previous build's files, for pages opened before the update (see [Updating](#updating)). |
 | `/etc/systemd/system/glidex-*.service`, `glidex-authd.socket`, `glidex-vm@.service`, `glidex-vms.slice` | The systemd units (see [Operator guide](README.md#components)). |
 | `/etc/systemd/system/glidex-ui.service.d/50-tailscale-cert.conf`, `/etc/systemd/system/tailscaled.service.d/50-glidex-cert.conf` | With `--tailscale-cert`: the drop-ins that turn the UI's Tailscale certificate on and let `glidex-ui` fetch it. |
@@ -288,8 +289,13 @@ values, as on a chip with two kinds of core, such as the DGX Spark's.
   the binary it started with, and a VM moves only between nodes running
   the same VMM.
 - **Which build a host runs.** `cloud-hypervisor --version` prints
-  `cloud-hypervisor v56.0.0` for Pylon's build, so compare `sha256sum
-  /usr/local/bin/cloud-hypervisor` with the release's digest.
+  `cloud-hypervisor v56.0.0` for Pylon's build, so the installer writes
+  what it installed, with its SHA-256, to
+  `/usr/local/share/glidex/vmm.json` (on x86_64 too). The node reports it
+  as `versions.vmm` while the binary still matches. A migration's check
+  uses it ([Clusters](clusters.md)): replace the binary by hand and the
+  node counts as running upstream Cloud Hypervisor until the installer
+  runs again.
 
 ## Pylon
 

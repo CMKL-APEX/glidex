@@ -12,6 +12,7 @@ name = "glidex-install"
 path = "src/main.rs"
 
 [dependencies]
+glidex-hv-client = { path = "../glidex-hv-client" }
 glidex-ovs = { path = "../glidex-ovs" }
 glidex-netd = { path = "../glidex-netd" }
 glidex-tls = { workspace = true }
