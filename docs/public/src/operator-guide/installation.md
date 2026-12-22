@@ -274,7 +274,7 @@ own `~/.glidex/`, for a control plane you run by hand.
 With `--with-pylon`, the installer downloads `pylon-x86_64`,
 `pylond-x86_64` and `pylon-guest-agent-static` from the
 [Pylon release](https://github.com/CMKL-APEX/pylon/releases) this
-Glidex pins (`v0.0.12`), checks each against its pinned SHA-256, and
+Glidex pins (`v0.0.13`), checks each against its pinned SHA-256, and
 installs them as `/usr/local/bin/pylon`, `/usr/local/bin/pylond` and
 `/usr/local/share/glidex/pylon-guest-agent` (the agent Glidex puts in
 Pylon guests).
@@ -298,11 +298,15 @@ restarts `glidex-pylond`.
   `pylond` and need no restart. v0.0.12 shares the same page too, so VMs
   started with v0.0.10's `pylon` keep registering with v0.0.12's
   `pylond`; restart them to get v0.0.12's VMM, which can snapshot a
-  Pylon VM.
+  Pylon VM. VMs started with v0.0.12's `pylon` keep registering with
+  v0.0.13's `pylond` too, and their kicks reach the guest, so they need
+  no restart; restart them to get v0.0.13's VMM (Cloud Hypervisor 56.0).
+  While `pylond` restarts, its VMs run unmanaged for a few seconds,
+  until the new one listens and they register again.
 
 - **Checkpoints of Pylon VMs** ([Checkpoints and forks](../user-guide/checkpoints.md))
-  need a Pylon that can pause and snapshot a Pylon VM: v0.0.12 or later,
-  the release Glidex pins. Restart Pylon VMs started with an older
+  need a Pylon that can pause and snapshot a Pylon VM: v0.0.12 or later
+  (Glidex pins v0.0.13). Restart Pylon VMs started with an older
   `pylon` to checkpoint them. A Pylon VM still running an older `pylon`
   is never paused for a checkpoint: the checkpoint fails, saying so.
 
@@ -319,7 +323,8 @@ restarts `glidex-pylond`.
   kernel's own workers included (#687). The 6.8 and 7.0 kernels share
   that CPU fairly either way.
 - **Which Pylon a host runs.** `pylon --version` of the release prints
-  `cloud-hypervisor v55.0.0`, not the release, so compare
+  Cloud Hypervisor's version (`cloud-hypervisor v56.0.0` for v0.0.13),
+  not the release, so compare
   `sha256sum /usr/local/bin/pylon /usr/local/bin/pylond` with the
   release's `SHA256SUMS`.
 - **Hosts that had Pylon before.** Earlier installers took Pylon from a
