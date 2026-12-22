@@ -13,6 +13,7 @@ pub mod cpuid;
 pub mod events;
 pub mod qmp;
 pub mod stats;
+pub mod vmm;
 
 use std::time::Duration;
 

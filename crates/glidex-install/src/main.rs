@@ -2536,6 +2536,33 @@ fn cloud_hypervisor_asset(platform: &Platform) -> (&'static str, &'static str) {
     }
 }
 
+/// Where `cloud_hypervisor_pin` comes from, for the node's record
+/// (32-live-migration.md decision 28).
+fn cloud_hypervisor_vmm(platform: &Platform) -> glidex_hv_client::vmm::Vmm {
+    let (source, release) = if platform.arch == "x86_64" {
+        ("cloud-hypervisor", CLOUD_HYPERVISOR_VERSION)
+    } else {
+        ("pylon", PYLON_VERSION)
+    };
+    glidex_hv_client::vmm::Vmm {
+        source: source.into(),
+        release: release.into(),
+    }
+}
+
+/// The record of the installed VMM: what `vmm` is and the binary's
+/// sha256 as installed, which the control plane checks it against.
+fn vmm_record(target: &str, vmm: glidex_hv_client::vmm::Vmm, sha256: String) -> String {
+    let r = glidex_hv_client::vmm::VmmRecord {
+        path: target.into(),
+        vmm,
+        sha256,
+    };
+    let mut s = serde_json::to_string_pretty(&r).expect("a record serializes");
+    s.push('\n');
+    s
+}
+
 /// What `cloud_hypervisor_pin` installs, for messages.
 fn cloud_hypervisor_release(platform: &Platform) -> String {
     if platform.arch == "x86_64" {
@@ -2764,6 +2791,7 @@ fn install_cloud_hypervisor(platform: &Platform, assets: Option<&Path>) -> Resul
             release,
             target
         );
+        write_vmm_record(platform, &target)?;
         warn_shadowed("cloud-hypervisor", &target);
         return Ok(());
     }
@@ -2781,7 +2809,20 @@ fn install_cloud_hypervisor(platform: &Platform, assets: Option<&Path>) -> Resul
             .unwrap_or("none"),
         release
     );
+    write_vmm_record(platform, &target)?;
     warn_shadowed("cloud-hypervisor", &target);
+    Ok(())
+}
+
+/// Say which VMM is at `target` (decision 28), with the sha256 of what is
+/// there now: on x86_64 an installed binary of the pinned version is kept
+/// even when it isn't the release's own file.
+fn write_vmm_record(platform: &Platform, target: &str) -> Result<()> {
+    let sha256 = file_sha256(Path::new(target))?;
+    write_if_changed(
+        glidex_hv_client::vmm::VMM_RECORD_FILE,
+        &vmm_record(target, cloud_hypervisor_vmm(platform), sha256),
+    )?;
     Ok(())
 }
 
@@ -7040,6 +7081,19 @@ mod tests {
             format!("Pylon {PYLON_VERSION}")
         );
         assert_eq!(cloud_hypervisor_release(&x86()), CLOUD_HYPERVISOR_VERSION);
+        // The record the node reads says the VMM leaves MIDR to the host
+        // on aarch64 only (decisions 27, 28).
+        assert!(cloud_hypervisor_vmm(&arm).skips_implementation_regs());
+        assert!(!cloud_hypervisor_vmm(&x86()).skips_implementation_regs());
+        let raw = vmm_record(
+            "/usr/local/bin/cloud-hypervisor",
+            cloud_hypervisor_vmm(&arm),
+            "ab".repeat(32),
+        );
+        let back: glidex_hv_client::vmm::VmmRecord = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back.vmm.source, "pylon");
+        assert_eq!(back.vmm.release, PYLON_VERSION);
+        assert_eq!(back.path, "/usr/local/bin/cloud-hypervisor");
         assert!(downloads[1].1.contains(EDK2_FIRMWARE_VERSION));
 
         let pylon = Options::parse(None, &args(&["--with-pylon", "--prebuilt"])).unwrap();
