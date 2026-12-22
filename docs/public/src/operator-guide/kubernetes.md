@@ -22,8 +22,6 @@ Tenants and projects appear by their **slugs**, as the token carries
 them. Renaming a tenant or a project changes its group, and bindings to
 the old name stop matching. A binding to one VM's user never changes.
 
-<!-- TODO(verify): checks K1–K4 (spec/29-workload-identity.md W22) have not run on a real cluster yet; confirm the API server's behaviour described below against k3s. -->
-
 ## What you need
 
 - A Kubernetes API server that takes an `AuthenticationConfiguration`

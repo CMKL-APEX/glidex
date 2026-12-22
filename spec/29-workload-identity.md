@@ -451,7 +451,7 @@ W10 keeps the token and audit formats ready for this; the grants
 | **WI1b-3** isolated and bridged node networks | The eBPF datapath there too; DPDK ports are served by vsock only | With WI1b-2's second part. |
 | **WI1c** vsock *(done, W14, W18)* | The tasks below | The functional tests over vsock (§10). |
 | **WI2** outside | Docs and checks for AWS, Vault, Google and Kubernetes as relying parties; per-VM metering of tokens | The interop checks of §10. |
-| **WI2-k8s** Kubernetes *(first, W19–W22)* | The generator, the docs and the check: the tasks below | K1–K4 (below) pass on the test cluster. |
+| **WI2-k8s** Kubernetes *(done, W19–W22)* | The generator, the docs and the check: the tasks below | K1–K4 (below) pass on the test cluster. |
 | **WI3** delegation | Agent grants, the actor exchange, `auth.actor` in Cedar, audit | Design review, then its own tests. |
 | **WI4** T6 | Delegated cluster keys (§6) | Lands with T6: tokens minted on a cluster apart from its directory verify against the directory's JWKS; a withdrawn cluster key stops verifying. |
 
@@ -714,7 +714,20 @@ are in glidex-apex.
 |---|---|
 | Operator guide | `docs/public/src/operator-guide/kubernetes.md`, *VMs in Kubernetes*: the mapping, what the API server needs (v1 from Kubernetes 1.34; the issuer reachable over HTTPS, its CA; the audience), the generated file, `--authentication-config` (k3s's `kube-apiserver-arg`, kubeadm), RBAC by project group or by VM, keeping it safe |
 | User guide | `vms.md` *Calling Kubernetes*: a guest asks for a token with the cluster's audience and calls `kubectl --token` |
-| Not yet | What the pages say of the API server is not checked on a real cluster: the check K1–K4 (task 3) has not run yet |
+| Checked | What the pages say of the API server: by the check K1–K4 (task 3, below) |
+
+**WI2-k8s task 3**, the check (W22):
+
+| Spec | Code, tests and result |
+|---|---|
+| The check | `crates/glidex-e2e/tests/kubernetes_auth.rs` (ignored): a VM running k3s given the directory's configuration with `kube-apiserver-arg`; a guest of the test's project and one of a project made for the test, on the same network by a share; `kubectl` reads each identity token through a kubeconfig's `tokenFile`. A glidex without the generator's route takes the configuration from a file (`GLIDEX_E2E_K8S_AUTH_FILE`). |
+| Run | 2026-12-22, on the three-server test cluster, the VMs on a server's node NAT network: glidex `c3ed725` installed, which predates the generator's route, so the configuration came from main's (`0a6c76d6`) `kubernetes_authentication` with a fixed audience; k3s v1.37.4+k3s1 from its stable channel. **Pass**, 709 s. |
+| K1 | **Pass**: `kubectl auth whoami` shows `glidex:spiffe://<trust domain>/tenant/<t>/project/<p>/vm/<id>` in `glidex:tenant:<t>` and `glidex:project:<t>/<p>` (and `system:authenticated`). |
+| K2 | **Pass**: `Forbidden` without a binding; with the project's group bound to `view` in the namespace, the guest lists its pods. |
+| K3 | **Pass**: a token for another audience, and a 10-minute token 30 s past its `exp`, are `Unauthorized`; a fresh token still works. |
+| K4 | **Pass**: the other project's VM is its own user, in its own project group, and `Forbidden` in the namespace. |
+| Not yet | The generator's route on a real cluster (its API test covers it; the cluster runs it at its next rollout). |
+
 Not yet: `release.yml` has not run: it runs at the next published
 release.
 
