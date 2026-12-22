@@ -677,11 +677,13 @@ impl Cluster {
                 .await
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
             if !recent {
-                match self.rotate_ca(None, SYSTEM_CA).await {
-                    Ok(_) => tracing::warn!("rotated the CA after a server left"),
-                    Err(e) => {
+                match self.rotate_if_due().await {
+                    Some(Ok(_)) => tracing::warn!("rotated the CA after a server left"),
+                    Some(Err(e)) => {
                         tracing::warn!("rotating the CA after a server left (will retry): {}", e)
                     }
+                    // Another rotation covered it meanwhile.
+                    None => {}
                 }
             }
             return;
@@ -742,6 +744,20 @@ impl Cluster {
             Ok(false) => {}
             Err(e) => tracing::warn!("retiring the old CA: {}", e),
         }
+    }
+
+    /// Leader: rotate if a server left that no rotation covers yet, deciding
+    /// under the CA lock. The CA tick, a removal's own task and a token's
+    /// settle can all see the same departure; deciding before the lock, the
+    /// one that waited rotated again for a server already covered (#932).
+    pub async fn rotate_if_due(&self) -> Option<Result<Rotated, ClusterError>> {
+        let mut last = self.ca_op.lock().await;
+        if !self.rotation_due() {
+            return None;
+        }
+        let r = self.rotate_ca_locked(None, SYSTEM_CA).await;
+        *last = r.is_err().then(std::time::Instant::now);
+        Some(r)
     }
 
     /// Whether a server was retired (removed, forgotten, departed) after the
@@ -828,17 +844,13 @@ impl Cluster {
     /// Leader: run a rotation that is due, under the same lock as the CA
     /// tick (so the two never both start one), and return the signing CA.
     pub async fn settle_ca(&self) -> String {
-        let mut last = self.ca_op.lock().await;
-        if self.rotation_due() {
-            let r = self.rotate_ca_locked(None, SYSTEM_CA).await;
-            match &r {
-                Ok(_) => tracing::warn!("rotated the CA before issuing a token: a server left"),
-                Err(e) => tracing::warn!(
-                    "rotating the CA before issuing a token (the token keeps the current CA): {}",
-                    e
-                ),
-            }
-            *last = r.is_err().then(std::time::Instant::now);
+        match self.rotate_if_due().await {
+            Some(Ok(_)) => tracing::warn!("rotated the CA before issuing a token: a server left"),
+            Some(Err(e)) => tracing::warn!(
+                "rotating the CA before issuing a token (the token keeps the current CA): {}",
+                e
+            ),
+            None => {}
         }
         self.signing_fp()
     }
