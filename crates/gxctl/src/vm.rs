@@ -5,8 +5,8 @@
 use crate::client::{ApiClient, RpcTransport};
 use crate::tenancy::{err, rpc_err, usage};
 use crate::{
-    credential_choice, flag_value, format_unix_time, has_flag, project_names, prompt,
-    prompt_optional, prompt_path, prompt_path_optional, signed_in_name, storage,
+    confirmed, credential_choice, flag_value, format_unix_time, has_flag, project_names, prompt,
+    prompt_optional, prompt_path, prompt_path_optional, signed_in_name, storage, without_yes,
 };
 use buffa::{EnumValue, Enumeration};
 use colored::Colorize;
@@ -1106,13 +1106,20 @@ pub async fn events(client: &ApiClient, args: &[&str]) {
     }
 }
 
-/// `delete <name|id> [--keep-disk] [--no-wait]`
-pub async fn delete(client: &ApiClient, args: &[&str]) {
-    let Some(vm_id) = resolve(client, args, "Usage: delete <name|id>").await else {
+/// `delete <name|id> [--keep-disk] [--no-wait] [--yes]`
+pub async fn delete(client: &ApiClient, all: &[&str]) {
+    let args = &without_yes(all)[..];
+    let Some(vm_id) = resolve(
+        client,
+        args,
+        "Usage: delete <name|id> [--keep-disk] [--yes]",
+    )
+    .await
+    else {
         return;
     };
     let keep_disk = has_flag(&args[1..], "--keep-disk");
-    let confirm = prompt(&format!(
+    let question = format!(
         "Are you sure you want to delete VM {}{}? [y/N]: ",
         args[0],
         if keep_disk {
@@ -1120,8 +1127,8 @@ pub async fn delete(client: &ApiClient, args: &[&str]) {
         } else {
             " (and a root disk created for it)"
         }
-    ));
-    if confirm.to_lowercase() == "y" {
+    );
+    if confirmed(all, &question) {
         match delete_vm(client, &vm_id, keep_disk, wait_secs(&args[1..])).await {
             Ok(()) => println!("{} VM deleted", "Success:".green()),
             Err(e) => err(e),

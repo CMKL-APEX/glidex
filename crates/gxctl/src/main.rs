@@ -290,6 +290,20 @@ fn has_flag(args: &[&str], flag: &str) -> bool {
     args.contains(&flag)
 }
 
+/// Whether to go ahead with what `question` asks: answered in advance by
+/// `--yes` (or `-y`) in `args`, else by a `y` at the prompt.
+fn confirmed(args: &[&str], question: &str) -> bool {
+    has_flag(args, "--yes") || has_flag(args, "-y") || prompt(question).to_lowercase() == "y"
+}
+
+/// `args` without `--yes` and `-y`, which may stand anywhere.
+fn without_yes<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    args.iter()
+        .copied()
+        .filter(|a| !matches!(*a, "--yes" | "-y"))
+        .collect()
+}
+
 fn display_option(o: &Option<String>) -> String {
     match o {
         Some(s) => s.clone(),
@@ -689,7 +703,7 @@ fn help_text() -> String {
     );
     line!(
         "  {} - Delete a VM (and its own root disk)",
-        "delete <name|id> [--keep-disk]".cyan()
+        "delete <name|id> [--keep-disk] [--yes]".cyan()
     );
     line!(
         "  {} <init|join|join-token|status|promote|transfer-leader|snapshot|ovn> - Form or inspect the cluster",
@@ -2962,6 +2976,17 @@ mod tests {
         let client = ApiClient::unix(dir.path().join("api.sock"));
         let e = client.health_check().await.unwrap_err();
         assert!(e.contains("is glidex-control-plane running?"), "{e}");
+    }
+
+    #[test]
+    fn yes_is_taken_out_wherever_it_stands() {
+        assert_eq!(
+            without_yes(&["--yes", "vm1", "--keep-disk", "-y"]),
+            ["vm1", "--keep-disk"]
+        );
+        // Answered in advance: no prompt is read.
+        assert!(confirmed(&["vm1", "--yes"], "Delete? [y/N]: "));
+        assert!(confirmed(&["-y", "vm1"], "Delete? [y/N]: "));
     }
 
     #[test]
