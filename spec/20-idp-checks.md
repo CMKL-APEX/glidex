@@ -256,14 +256,16 @@ and with a hyperstor cluster and one more glidex host:
 
 ## Directory roles after install (T12)
 
-On a cluster with a login connector to an identity provider, where an
-operator holds `directory-admin` on `local`, with a second account that
-has signed in through the IdP and is a member of the `admin` tenant
-(the role given in step 2 is removed in step 5):
+On a cluster with a login connector (an identity provider, or PAM
+through `glidex-authd`), where an operator holds `directory-admin` on
+`local`, with a second account that has signed in through it (the role
+given in step 2 is removed in step 5):
 
-1. The operator signs in through the IdP: `gxctl directory bindings
+1. The operator signs in: `gxctl directory bindings
    local` and the **Directory roles** card on **Users & roles** list
-   their own `directory-admin`.
+   their own `directory-admin`. Giving the second account a role
+   before it is a member of the `admin` tenant is refused
+   (`not_owner_member`); then it is made a member.
 2. With a sign-in older than ten minutes, giving the second account
    `directory-auditor` from the card asks the operator to sign in
    again; after that sign-in it is given. `gxctl directory bind` with
@@ -272,9 +274,8 @@ has signed in through the IdP and is a member of the `admin` tenant
 3. The second account signs in: it sees the directory's tenants and
    users, and the card lists the roles with no **Add role** or
    **Remove**.
-4. An account outside the `admin` tenant is refused
-   (`not_owner_member`), and removing the operator's own
-   `directory-admin`, when it is the only one, is refused (`last_admin`).
+4. Removing the operator's own `directory-admin`, when it is the only
+   one, is refused (`last_admin`).
 5. The operator removes the second account's `directory-auditor`: it
    no longer sees the directory's users. Both changes are in the audit
    log.
