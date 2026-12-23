@@ -510,6 +510,13 @@ On a cluster member, a re-run also brings OVN up to the cluster's
   (see [Cloud Hypervisor on aarch64](#cloud-hypervisor-on-aarch64)).
 - Pylon moves to v0.0.13. Pylon VMs started with v0.0.12 need no
   restart (see [Pylon](#pylon)).
+- `system-admin` gives no directory role. If someone who runs the
+  hosts can't see the directory's tenants, users or connectors, a
+  `directory-admin` can now give them `directory-admin` or
+  `directory-auditor` (`gxctl directory bind local directory-admin
+  <principal>`, or **Users & roles**, **Directory roles**); they must be
+  in the `admin` tenant first. See [Giving
+  roles](access-control.md#giving-roles).
 - Before you live-migrate VMs, run a `hyperstor-vhost` built with
   [hyperstor#739](https://github.com/CMKL-APEX/hyperstor/pull/739) on
   every node; with an older one a migrated guest's disk can hang (see
