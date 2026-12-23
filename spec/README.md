@@ -97,23 +97,30 @@ glidex/
 ├── Cargo.toml                       # Workspace root
 ├── README.md                        # User-facing readme
 ├── spec/                            # (this directory)
-├── packaging/                       # systemd units (netd, authd, control plane, UI, glidex-vm@), polkit rule
+├── packaging/                       # systemd units (netd, authd, stord, metad, control plane, UI, glidex-vm@, glidex-image-check@), polkit rule
 └── crates/
+    ├── glidex/                      # the published libraries under one name (re-exports)
     ├── glidex-api/                  # RPC protos, generated messages/services/clients, RPC table (18-grpc.md)
-    ├── glidex-control-plane/        # REST and RPC server, controllers, hypervisor drivers, gxctl
-    ├── glidex-vm-shim/              # per-VM supervisor: hypervisor parent, console, exit record
-    ├── glidex-hv-client/            # CH HTTP and QMP clients (shim + control plane)
-    ├── glidex-raftstore/            # replicated ReDB store on openraft, write sets (14-clustering.md)
+    ├── glidex-control-plane/        # REST and RPC server, controllers, hypervisor drivers
+    ├── gxctl/                       # the CLI
+    ├── glidex-vm-shim/              # per-VM supervisor: hypervisor parent, console, vsock relay, exit record
+    ├── glidex-hv-client/            # CH HTTP and QMP clients, CPU identity, VMM record (shim + control plane)
     ├── glidex-ovs/                  # host networking library (OVS, NAT, VM ports)
     ├── glidex-ovn/                  # OVN northbound management for cluster networks (14-clustering.md)
     ├── glidex-netd/                 # root networking helper daemon + protocol client
-    ├── glidex-authd/                # root PAM helper daemon (11-security.md §5.3) + client
     ├── glidex-stord/                # root storage helper: LVM volumes, device access (24-storage.md)
-    ├── glidex-tls/                  # HTTPS listeners, self-signed certificates, client trust (11-security.md §5.1)
+    ├── glidex-metad/                # the metadata endpoint for guests (29-workload-identity.md)
+    ├── glidex-meta/                 # guest helper: relays 169.254.169.254 over vsock (29-workload-identity.md)
+    ├── glidex-dpu/                  # BlueField DPU management (31-dpu.md)
+    ├── glidex-dpu-agent/            # the agent on a DPU, and netd's client for it (31-dpu.md)
     ├── glidex-install/              # `cargo run -p glidex-install` bootstrapper
     ├── glidex-e2e/                  # end-to-end tests driving real installs (nested VMs)
     └── glidex-ui/                   # Vite+React UI; the Rust bin serves it and proxies /api
 ```
+
+The libraries shared with hyperstor (`glidex-auth`, `-authd`, `-ops`,
+`-raftstore`, `-tls`, `-topology`, `-trust`) live in the glidex-commons
+repository, pinned at one release in the workspace `Cargo.toml`.
 
 Conventions that apply across documents:
 
