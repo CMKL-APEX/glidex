@@ -340,8 +340,7 @@ refused there until it restarts. Each node reports which VMM it runs as
 `versions.vmm` (`gxctl node <id>`), from the record the installer writes
 in `/usr/local/share/glidex/vmm.json`; a node with no record, or whose
 binary was changed since, counts as running upstream Cloud Hypervisor,
-whose targets still need the same MIDR. No move between aarch64 hosts
-has run on real hosts yet.
+whose targets still need the same MIDR.
 
 A guest may keep writing to its hyperstor disks while it moves: the
 guest resumes on the target a moment before its disks are handed over
@@ -353,6 +352,15 @@ them (`standby_hold`,
 [hyperstor#444](https://github.com/CMKL-APEX/hyperstor/pull/444)), and
 the check refuses one without it; upgrade hyperstor on every node
 before you upgrade glidex to a release with this check.
+
+**Known issue with an older hyperstor:** before
+[hyperstor#739](https://github.com/CMKL-APEX/hyperstor/pull/739), the
+target's `hyperstor-vhost` could leave the requests a guest queued just
+before the switch untaken. The move ends `Migrated`, but the guest's
+disk then waits forever (its tasks report *blocked for more than 120
+seconds*), while its network works. Moving the VM back, or to another
+node, frees it. Run a `hyperstor-vhost` built with #739 on every node
+before you live-migrate VMs whose disks are busy.
 
 `gxctl migrate <vm> --check [--node N]` says what would stop
 a migration, without moving anything:
