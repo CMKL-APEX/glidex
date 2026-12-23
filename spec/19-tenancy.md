@@ -175,6 +175,7 @@ organizations that **operate** it, and lets each keep its own identity.
 | D98 | Every tenant may opt in | Any tenant of a directory trusted as a whole may opt in, by its admin (`tenant.clusters`); the directory's owner doesn't limit which. A cluster that wants to choose sets `approval`. Settled by the owner on 2026-11-17. | Opting in is the tenant's consent; which tenants a cluster takes is the cluster's choice, which `approval` gives. |
 | D99 | The directory opts its tenants in by itself | For a cluster it trusts as a whole, the directory's owner may turn on **automatic opt-in** (`gxctl directory trust-cluster --auto-opt-in`, `cluster-set <id> --auto-opt-in on`; `TrustedCluster.auto_opt_in`, `trustCluster`, step-up). The directory then opts in each of its tenants with no opt-in there (not pending approval at the directory, not suspended), at once and, for new tenants, every feed round (30 s) on the leader; each is audited (`autoOptIn`). A tenant the cluster refused isn't asked again by the directory (D97: it may ask itself); a tenant that opts out is asked again at the next round while it stays on, so the owner turns it off to let tenants choose. The cluster still admits by its own setting. Settled by the owner on 2026-11-17. | For a cluster the directory's own organization runs (its storage cluster), a click per tenant is friction with no one to consent to: the owner consents for its tenants. Off by default, so D93's per-tenant consent stays the rule. |
 | D100 | The pin given with the API address is the certificate that address presents | An offer (D64) and a redeem (D92) carry the API address (`cluster.api_url`, else the web UI's host) with a pin. In a cluster, servers forward those calls to the leader, which needn't be the node behind the address, and each server has its own certificate, so the pin is the certificate the address presents, provided a node of the cluster publishes it as its `api_pin` (D90); otherwise the call is refused with the address named. A standalone host that can't reach its own address, or meets another certificate (a proxy's), pins its own, as before (2026-11-18; glidex#554). | The leader's own certificate, which the cluster met only when the leader was the node behind the address: found when a storage cluster's feed pulls failed the pin check after leadership moved. |
+| D101 | Directory roles are given, removed and listed on the directory | `directory-admin` and `directory-auditor` are role links on `Ent::Directory`, as tenant roles are on a tenant, and are managed the same way: `listDirectoryBindings` (`GET /directories/{id}/bindings`, `directory.read`), `addDirectoryBinding` (`POST`, `{role, principal}`) and `removeDirectoryBinding` (`DELETE …/bindings/{link}`), both `directory.users` and **step-up**; all three are `directory-scoped`, so only members of the directory's owner tenant pass them (D7). The principal is a user (by id or verified email, D83) or team of that directory and a member of its owner tenant, else `422 not_owner_member`. Removing the last `directory-admin` link of a directory is refused (`409 last_admin`), as deleting its last holder already is. Each change is audited with the role and principal. `gxctl directory bindings|bind|unbind <dir>`, and a **Directory roles** card on **Users & roles**. `{id}` is the directory's id; `local` is a host's own. | Until now only the first start's bootstrap (`make_administrator`), the one-time migration and `directory create --admin-email` gave these roles: a cluster whose first administrators weren't in `glidex-admin` at install had no way to name one without removing `system-admin` and restarting (#964). |
 
 ## 3. Threat model additions
 
@@ -967,7 +968,7 @@ deletes.
 | `directory-auditor` | directory | `directory.read` |
 | `fleet-admin` | fleet | `fleet.registry`: accounts and their registry rights, approving and suspending registrations, `fleet_labels`, the fleet's settings; members of the fleet directory's owner tenant only |
 | `account-admin` | account (a tenant of the fleet's directory) | `account.register` (create registrations and claim codes, within the account's rights), members, the account's connector; `tenant-admin` of the account |
-| `directory-admin` | directory | `directory-auditor` (which reads every tenant of the directory, its members and bindings), `directory.tenants` (tenants, operator flags, self tags, domains, a tenant's members and bindings so its first admin can be named, fleet registrations), `directory.connectors`, `directory.users`, `directory.policy`; owner members only (D7) |
+| `directory-admin` | directory | `directory-auditor` (which reads every tenant of the directory, its members and bindings), `directory.tenants` (tenants, operator flags, self tags, domains, a tenant's members and bindings so its first admin can be named, fleet registrations), `directory.connectors`, `directory.users`, `directory.policy`; owner members only (D7); given and removed on the directory (D101) |
 
 ## 11. Operators, directory owners and tenants
 
@@ -1421,6 +1422,7 @@ with one directory); cluster operations on the cluster.
 | `optIn` (an offer token, or a fleet cluster), `optOut`, `listClusters` | directory | `POST /tenants/{id}/clusters` (`{offer}` or `{fleet, cluster}`), `DELETE …/{cluster}`, `GET …` | `TenantService.OptIn`, `OptOut`, `ListClusters` | `tenant.clusters` |
 | `createInvitation`, `listInvitations`, `revokeInvitation` | directory | `POST/GET /tenants/{id}/invitations`, `DELETE /invitations/{id}` | `InvitationService.Create`, `List`, `Revoke` | `tenant.members`; `directory.tenants` |
 | `listTenantBindings`, `setTenantBinding`, `deleteTenantBinding` | directory | `/tenants/{id}/bindings` | `TenantService.…Binding` | `tenant.members` |
+| `listDirectoryBindings`, `addDirectoryBinding`, `removeDirectoryBinding` | directory | `/directories/{id}/bindings` | `DirectoryService.…DirectoryBinding` | `directory.read`; writes `directory.users`, step-up (D101) |
 | projects, guest credentials | directory | `/projects…`, `/credentials…` | `ProjectService.…`, `CredentialService.…` | `tenant.projects`, project roles |
 | users, teams, connectors, SCIM tokens | directory | `/users`, `/teams`, `/connectors…` | `DirectoryService.…`, `ConnectorService.…` | `directory.*`; own profile |
 | SCIM 2.0 | directory | `/scim/v2/c/{id}/…` | — (RFC 7644) | SCIM token |
@@ -1508,6 +1510,7 @@ file-defined connectors of the host's first directory. New:
 gxctl auth login --directory <url> [--tenant <slug>] [--connector <id>]
 gxctl tenant list|show|create|update|suspend|resume|delete|approve|opt-in|opt-out
 gxctl directory create|list|promote                     # on a host
+gxctl directory bindings|bind|unbind <dir> …             # directory roles (D101)
 gxctl directory settings [--self-service on|off] [--creators all|<team>,…] [--max-per-user N]
       [--max-total N|none] [--approval none|required] [--slug-prefix P]
       [--admins-may-delete on|off] [--label <singular>/<plural>]
@@ -1676,6 +1679,7 @@ Each milestone ships its API, CLI, UI and tests together and leaves
 | **T9** self-service tenants | §11.1, D78–D82: directory settings, `createOwnTenant`, limits, pending tenants and approval, a tenant at first sign-in, automatic admission with the default cap, open pools, the display label, gxctl and UI | Policy and service tests (below); UI e2e: a user creates a lab, runs a VM in it under the default cap, hits the per-user limit; a real check on the three-server test cluster with the Google connector. |
 | **T10** members by email | §6.4, D83: a user named by a verified email where members and roles are added; identities record whether their address was verified | Service tests; gxctl and the forms take an address. |
 | **T11** trusting a directory as a whole | §12.6, D91–D99: directory offers, redeemed by the directory's owner; tenants opting in without an offer; admission status from the cluster; ending a directory's trust; glidex-trust's wire and cluster-side checks (hyperstor's D345–D347); a glidex cluster's side, with its admission setting, default cap and approvals; gxctl and UI | glidex-trust tests (both offer kinds, redeem, admit, end, reports, a pending tenant left out of the feed); service and policy tests at the directory; a real check with the three-server test cluster's hyperstor: a directory offer, a tenant opting in, a hyperstor disk created in its project. |
+| **T12** directory roles after install | D101: listing, giving and removing `directory-admin` and `directory-auditor` on a directory through the API, gxctl and the web UI, with the last-admin rule | Service and security tests (owner members only, step-up, `last_admin`, the same answer on REST, Connect and gRPC); UI e2e of the card. |
 
 **T0 tasks** (files):
 1. `tenancy.rs`: `Directory`, `Tenant`, `Admission` and stores;
@@ -1977,6 +1981,24 @@ PR each, in order):
    of its projects; and, between two glidex clusters, a directory offer,
    an opt-in under `approval` and its approval.
 
+**T12 tasks** (directory roles after install, D101; one PR each, in order):
+
+1. **The API**: `ListDirectoryBindings`, `AddDirectoryBinding` and
+   `RemoveDirectoryBinding` on `DirectoryService` (the tenant's `Binding`
+   message); actions `readDirectoryBindings` (`directory.read`) and
+   `manageDirectoryBindings` (`directory.users`, `step-up`), both
+   `directory-scoped`; the service (owner members only, `last_admin` on
+   removal, audit); REST and Connect routes; tests (an owner member and
+   another tenant's admin; step-up; the last admin; a team; by email;
+   the three transports agree); `rest.md` and `rpc.md`.
+2. **gxctl**: `directory bindings <dir>`, `directory bind <dir>
+   <directory-admin|directory-auditor> <principal>`, `directory unbind
+   <dir> <link>`; completion and help; the operator guide's "The first
+   administrators" and "Giving roles"; `gxctl.md` and `spec/01-cli.md`.
+3. **Web UI**: a **Directory roles** card on **Users & roles**, shown
+   with `readDirectoryBindings`, adding and removing with
+   `manageDirectoryBindings` (as **System roles** does); UI e2e.
+
 ## 19. Out of scope
 
 - A user who is a member of tenants in two directories (D3): two users.
@@ -2016,7 +2038,19 @@ PR each, in order):
   every cluster in one place, assembled by the UI and gxctl from each
   cluster's API at first, perhaps kept at the directory later.
 
-## 21. Resolved questions
+## 21. Open and resolved questions
+
+**Open (T12):** does giving `system-admin` on a cluster
+(`gxctl system-binding add system-admin <principal>`) also give
+`directory-admin` on its own directory (`local`), as the first start's
+bootstrap and the one-time migration do? Proposed: no. The two roles
+stay apart (D4, D7: one operates hardware, the other runs identity),
+D101 gives `directory-admin` explicitly, and `system-binding add` of
+`system-admin` to someone who holds no directory role says so and
+prints the `gxctl directory bind local directory-admin …` to run.
+
+**Resolved:**
+
 
 1. **SAML:** not supported (D30).
 2. **Default tenant on upgrade:** existing projects go to `default`
