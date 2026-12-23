@@ -52,7 +52,7 @@ service account issuer:
 | Who calls | What | How |
 |---|---|---|
 | Software in a glidex VM | The Kubernetes API | This page: the API server trusts the directory's issuer |
-| Software in a Kubernetes pod | The glidex API | [Workload federation](workload-federation.md): the tenant trusts the cluster's issuer |
+| Software in a Kubernetes pod | The glidex API | [Workload federation](workload-federation.md#from-a-kubernetes-pod): the tenant trusts the cluster's issuer |
 
 ## What you need
 

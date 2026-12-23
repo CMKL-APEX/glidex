@@ -92,44 +92,6 @@ impl Drop for Outer {
     }
 }
 
-const BINARIES: [&str; 7] = [
-    "glidex-control-plane",
-    "gxctl",
-    "glidex-ui",
-    "glidex-vm-shim",
-    "glidex-netd",
-    "glidex-authd",
-    "glidex-install",
-];
-
-/// The binaries the inner installs use, built from this workspace now.
-fn build_release() {
-    let root = workspace_root();
-    let mut c = Command::new(env!("CARGO"));
-    c.current_dir(&root).args(["build", "--release"]);
-    for p in [
-        "glidex-control-plane",
-        "gxctl",
-        "glidex-netd",
-        "glidex-ui",
-        "glidex-vm-shim",
-        "glidex-authd",
-        "glidex-install",
-    ] {
-        c.args(["-p", p]);
-    }
-    let out = run(&mut c);
-    assert!(
-        out.status.success(),
-        "cargo build --release:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        root.join("crates/glidex-ui/ui/dist/index.html").exists(),
-        "build the web UI first (cd crates/glidex-ui/ui && bun run build)"
-    );
-}
-
 /// Make, start and reach one outer VM; returns (id, ssh).
 fn make_host(api: &Api, name: &str, credential: &str, key: &std::path::Path) -> (String, Ssh) {
     let body = json!({
@@ -172,42 +134,6 @@ fn make_host(api: &Api, name: &str, credential: &str, key: &std::path::Path) -> 
         ssh.reachable().then_some(())
     });
     (id, ssh)
-}
-
-/// Install glidex into a host from this workspace (`--prebuilt`), as the
-/// installer would on a fresh machine. Returns the installer's output.
-fn install_inner(h: &Ssh) -> String {
-    let root = workspace_root();
-    let dest = root.display().to_string();
-    // The installer finds its workspace where it was built: the same path.
-    h.check(&format!(
-        "sudo mkdir -p {d} && sudo chown -R {u}: {d}",
-        d = shell_quote(&dest),
-        u = h.user
-    ));
-    h.send_tree(
-        &root,
-        &["."],
-        &["./target", "./.git", "*/node_modules"],
-        &dest,
-    );
-    let bins: Vec<String> = BINARIES
-        .iter()
-        .map(|b| format!("target/release/{b}"))
-        .collect();
-    let bins: Vec<&str> = bins.iter().map(String::as_str).collect();
-    h.send_tree(&root, &bins, &[], &dest);
-    let out = h.run(&format!(
-        "cd {} && ./target/release/glidex-install --prebuilt --ovs-profile kernel --no-qemu 2>&1",
-        shell_quote(&dest)
-    ));
-    let log = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(
-        out.status.success(),
-        "glidex-install on {} failed:\n{log}",
-        h.host
-    );
-    log
 }
 
 fn sb(h: &Ssh, args: &str) -> String {
@@ -305,8 +231,8 @@ fn a_nested_two_node_cluster_binds_vm_ports_and_carries_traffic_over_geneve() {
 
     step("inner: install glidex (glidex-test-cluster) on both hosts");
     let logs: Vec<String> = std::thread::scope(|s| {
-        let a = s.spawn(|| install_inner(&h1));
-        let b = s.spawn(|| install_inner(&h2));
+        let a = s.spawn(|| install_glidex(&h1));
+        let b = s.spawn(|| install_glidex(&h2));
         vec![a.join().unwrap(), b.join().unwrap()]
     });
     for (h, log) in [&h1, &h2].iter().zip(&logs) {

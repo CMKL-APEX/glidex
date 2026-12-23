@@ -303,6 +303,87 @@ fn yaml_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+/// The binaries `glidex-install --prebuilt` takes from `target/release`
+/// (its `binaries()`, with networking and services).
+pub const BINARIES: [&str; 10] = [
+    "glidex-control-plane",
+    "glidex-image-check",
+    "gxctl",
+    "glidex-ui",
+    "glidex-vm-shim",
+    "glidex-netd",
+    "glidex-authd",
+    "glidex-stord",
+    "glidex-metad",
+    "glidex-install",
+];
+
+/// The binaries the inner installs use, built from this workspace now.
+pub fn build_release() {
+    let root = workspace_root();
+    let mut c = Command::new(env!("CARGO"));
+    c.current_dir(&root).args(["build", "--release"]);
+    for p in [
+        "glidex-control-plane",
+        "gxctl",
+        "glidex-netd",
+        "glidex-ui",
+        "glidex-vm-shim",
+        "glidex-authd",
+        "glidex-stord",
+        "glidex-metad",
+        "glidex-install",
+    ] {
+        c.args(["-p", p]);
+    }
+    let out = run(&mut c);
+    assert!(
+        out.status.success(),
+        "cargo build --release:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        root.join("crates/glidex-ui/ui/dist/index.html").exists(),
+        "build the web UI first (cd crates/glidex-ui/ui && bun run build)"
+    );
+}
+
+/// Install glidex into a host from this workspace (`--prebuilt`), as the
+/// installer would on a fresh machine. Returns the installer's output.
+pub fn install_glidex(h: &Ssh) -> String {
+    let root = workspace_root();
+    let dest = root.display().to_string();
+    // The installer finds its workspace where it was built: the same path.
+    h.check(&format!(
+        "sudo mkdir -p {d} && sudo chown -R {u}: {d}",
+        d = shell_quote(&dest),
+        u = h.user
+    ));
+    h.send_tree(
+        &root,
+        &["."],
+        &["./target", "./.git", "*/node_modules"],
+        &dest,
+    );
+    let bins: Vec<String> = BINARIES
+        .iter()
+        .map(|b| format!("target/release/{b}"))
+        .collect();
+    let bins: Vec<&str> = bins.iter().map(String::as_str).collect();
+    h.send_tree(&root, &bins, &[], &dest);
+    let out = h.run(&format!(
+        "cd {} && ./target/release/glidex-install --prebuilt --ovs-profile kernel --no-qemu 2>&1",
+        shell_quote(&dest)
+    ));
+    let log = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "glidex-install on {} failed:\n{log}",
+        h.host
+    );
+    log
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

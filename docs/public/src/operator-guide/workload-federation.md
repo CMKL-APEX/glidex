@@ -151,9 +151,9 @@ Common issuers:
 |---|---|---|
 | GitHub Actions | `https://token.actions.githubusercontent.com` | `repository`, with `ref` or `environment`; or `sub` (`repo:<owner>/<repo>:ref:refs/heads/main`, `repo:<owner>/<repo>:environment:<name>`) |
 | GitLab CI (gitlab.com) | `https://gitlab.com` | `project_path`, with `ref` and `ref_type` |
-| Kubernetes | The cluster's service account issuer, reachable from Glidex (on a private address, with `allow_private_issuers`) | `sub` (`system:serviceaccount:<namespace>:<name>`) |
+| Kubernetes | The cluster's service account issuer (`--service-account-issuer`), reachable from Glidex: see [From a Kubernetes pod](#from-a-kubernetes-pod) | `sub` (`system:serviceaccount:<namespace>:<name>`) |
 
-<!-- TODO(verify): only the GitHub issuer and a mock issuer are exercised in tests; confirm GitLab and Kubernetes end to end, including whether GitLab ID tokens (which may live as long as the job's timeout) stay within the one-hour limit. -->
+<!-- TODO(verify): GitLab isn't exercised end to end (GitHub's issuer, a mock issuer and Kubernetes are); confirm it, including whether GitLab ID tokens (which may live as long as the job's timeout) stay within the one-hour limit. -->
 
 ## The exchange
 
@@ -234,6 +234,109 @@ steps:
 
 The runner must reach the API, and trust its certificate (`tls.crt`
 here, see [TLS](tls.md)).
+
+### From a Kubernetes pod
+
+A pod exchanges its **projected service account token**: Kubernetes
+writes a token for the federation's audience into the pod and renews
+it, so the pod stores no glidex secret. Glidex reads the cluster's
+issuer like any other's: its discovery and keys, over HTTPS, without
+credentials.
+
+Managed clusters can usually publish a public issuer for this (EKS's
+OIDC provider, GKE's issuer, AKS's OIDC issuer feature); use it, and
+skip the rest of this list. A cluster you run yourself (k3s, kubeadm)
+needs, on its side:
+
+- **An issuer Glidex reaches**, usually the API server's own URL:
+  `--service-account-issuer=https://k8s.example.com:6443` and
+  `--service-account-jwks-uri=https://k8s.example.com:6443/openid/v1/jwks`
+  on the API server (k3s: `kube-apiserver-arg`). Changing the issuer of
+  a running cluster makes its existing tokens fail unless the old one
+  stays as a second `--service-account-issuer` (the first signs, all are
+  accepted).
+- **Discovery readable without credentials**: `--anonymous-auth=true`
+  and the built-in role that reads it bound to anonymous callers:
+
+  ```bash
+  kubectl create clusterrolebinding service-account-issuer-discovery \
+    --clusterrole=system:service-account-issuer-discovery --group=system:unauthenticated
+  ```
+
+  Anonymous callers get only what RBAC binds to `system:unauthenticated`.
+
+and, on Glidex's side, when the API server is on a private address with
+its own CA:
+
+- `auth.federation.allow_private_issuers` set to `true` (see
+  [The issuer](#the-issuer));
+- the API server's CA in the **system trust store** of every server of
+  the cluster, then the control plane restarted. Glidex checks an
+  issuer's certificate against the host's trust store; a federation has
+  no CA of its own. On Debian and Ubuntu:
+
+  ```bash
+  sudo install -m 0644 k8s-ca.crt /usr/local/share/ca-certificates/k8s-ca.crt
+  sudo update-ca-certificates
+  sudo systemctl restart glidex-control-plane
+  ```
+
+  Every program on the host then trusts that CA.
+
+Without these, adding the federation is refused with `422
+issuer_unreachable`: *is not a public address* while private issuers
+aren't allowed, *can't reach* while the CA isn't trusted.
+
+The federation names the issuer exactly as the tokens carry it, the
+audience the pods ask for, and the service account by its `sub`:
+
+```bash
+gxctl federation add acme ci-deploy --issuer https://k8s.example.com:6443 \
+  --audience glidex --match sub=system:serviceaccount:ci:deployer \
+  --service-account <service account id>
+```
+
+The pod mounts a token for that audience, valid for at most an hour
+(Glidex refuses longer ones), and exchanges a fresh read of it each time:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: deploy
+  namespace: ci
+spec:
+  serviceAccountName: deployer
+  containers:
+    - name: deploy
+      image: curlimages/curl
+      command:
+        - sh
+        - -c
+        - |
+          curl -sS --fail-with-body --cacert /etc/glidex/tls.crt -o /tmp/ex \
+            https://host.example.org:8841/auth/exchange \
+            --data-urlencode grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+            --data-urlencode subject_token_type=urn:ietf:params:oauth:token-type:jwt \
+            --data-urlencode subject_token@/var/run/glidex/token \
+            --data-urlencode federation=acme/ci-deploy
+          # access_token in /tmp/ex: send it as "Authorization: Bearer"
+      volumeMounts:
+        - { name: glidex-token, mountPath: /var/run/glidex, readOnly: true }
+        - { name: glidex-ca, mountPath: /etc/glidex, readOnly: true }
+  volumes:
+    - name: glidex-token
+      projected:
+        sources:
+          - serviceAccountToken: { audience: glidex, expirationSeconds: 600, path: token }
+    - name: glidex-ca
+      configMap: { name: glidex-ca }   # the API's certificate, as tls.crt
+```
+
+Each token is exchanged once. The kubelet replaces the file only when
+80% of the token's life has passed (8 minutes for 600 s), so exchange
+once per job and use the Glidex token for its work, rather than
+exchanging on every call.
 
 ### From any OIDC issuer
 
