@@ -458,6 +458,208 @@ async fn host_roles_need_the_operator_and_reach_only_its_cluster() {
     assert_eq!(s, StatusCode::OK);
 }
 
+/// spec/19-tenancy.md D101: directory roles are given, listed and removed
+/// on the directory, by and to its owner tenant's people only, and the
+/// directory keeps an administrator.
+#[tokio::test]
+async fn directory_roles_are_given_and_kept_by_the_directorys_owners() {
+    use glidex_control_plane::auth::store::Identity;
+    let h = harness();
+    let ada = h.admin("ada");
+    let at = h.session(&ada);
+    let mine = |v: &Value, role: &str, id: &str| -> Option<String> {
+        v["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["role"] == role && b["principal"]["id"] == id)
+            .map(|b| b["id"].as_str().unwrap().to_string())
+    };
+    let (s, v) = h
+        .rest("GET", "/directories/local/bindings", None, &at)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let ada_link = mine(&v, "role.directory-admin", &ada).expect("the bootstrap's link");
+
+    // Only directory roles, only to the owner tenant's members (D7).
+    let bob = h.user("bob");
+    let bind = |role: &str, p: Value| json!({ "role": role, "principal": p });
+    let (s, v) = h
+        .rest(
+            "POST",
+            "/directories/local/bindings",
+            Some(bind(
+                "role.tenant-admin",
+                json!({ "type": "User", "id": bob }),
+            )),
+            &at,
+        )
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid"))
+    );
+    let (s, v) = h
+        .rest(
+            "POST",
+            "/directories/local/bindings",
+            Some(bind(
+                "role.directory-auditor",
+                json!({ "type": "User", "id": bob }),
+            )),
+            &at,
+        )
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("not_owner_member")),
+        "{v}"
+    );
+    let (s, _) = h
+        .rest(
+            "POST",
+            &format!("/tenants/{ADMIN_TENANT}/members"),
+            Some(json!({ "principal": { "type": "User", "id": bob } })),
+            &at,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    // Writes need a recent login: a personal token is refused.
+    let (s, v) = h
+        .rest(
+            "POST",
+            "/directories/local/bindings",
+            Some(bind(
+                "role.directory-auditor",
+                json!({ "type": "User", "id": bob }),
+            )),
+            &h.token(&ada),
+        )
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("reauth_required"))
+    );
+    // By verified email (D83).
+    h.app
+        .auth
+        .store
+        .put_identity(&Identity {
+            provider: "oidc:https://idp.example.org".into(),
+            subject: "bob".into(),
+            user_id: bob.clone(),
+            email: Some("bob@example.org".into()),
+            email_verified: true,
+            created_at: 0,
+        })
+        .unwrap();
+    let (s, v) = h
+        .rest(
+            "POST",
+            "/directories/local/bindings",
+            Some(bind(
+                "role.directory-auditor",
+                json!({ "type": "User", "email": "bob@example.org" }),
+            )),
+            &at,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["binding"]["principal"]["id"], bob.as_str());
+
+    // An auditor reads the roles and changes none.
+    let b = h.token(&bob);
+    let (s, v) = h.rest("GET", "/directories/local/bindings", None, &b).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(mine(&v, "role.directory-auditor", &bob).is_some(), "{v}");
+    let (s, _) = h
+        .rest(
+            "DELETE",
+            &format!("/directories/local/bindings/{ada_link}"),
+            None,
+            &h.session(&bob),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // A tenant's admin outside the owner tenant sees nothing of them.
+    let (_, v) = h
+        .rest("POST", "/tenants", Some(json!({ "slug": "acme" })), &at)
+        .await;
+    let acme = v["tenant"]["id"].as_str().unwrap().to_string();
+    let alice = h.user("alice");
+    h.rest(
+        "POST",
+        &format!("/tenants/{acme}/bindings"),
+        Some(bind(
+            "role.tenant-admin",
+            json!({ "type": "User", "id": alice }),
+        )),
+        &at,
+    )
+    .await;
+    let (s, _) = h
+        .rest("GET", "/directories/local/bindings", None, &h.token(&alice))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "base.directory-owner");
+    let (s, _) = h
+        .rest("GET", "/directories/nowhere/bindings", None, &at)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // The last directory-admin stays; with a second one (a team), it goes.
+    let (s, v) = h
+        .rest(
+            "DELETE",
+            &format!("/directories/local/bindings/{ada_link}"),
+            None,
+            &at,
+        )
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (StatusCode::CONFLICT, Some("last_admin")),
+        "{v}"
+    );
+    let (_, v) = h
+        .rest("POST", "/teams", Some(json!({ "name": "owners" })), &at)
+        .await;
+    let owners = v["team"]["id"].as_str().unwrap().to_string();
+    let (s, _) = h
+        .rest(
+            "POST",
+            &format!("/tenants/{ADMIN_TENANT}/members"),
+            Some(json!({ "principal": { "type": "Team", "id": owners } })),
+            &at,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, v) = h
+        .rest(
+            "POST",
+            "/directories/local/bindings",
+            Some(bind(
+                "role.directory-admin",
+                json!({ "type": "Team", "id": owners }),
+            )),
+            &at,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let (s, _) = h
+        .rest(
+            "DELETE",
+            &format!("/directories/local/bindings/{ada_link}"),
+            None,
+            &at,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, v) = h.rest("GET", "/directories/local/bindings", None, &b).await;
+    assert!(mine(&v, "role.directory-admin", &ada).is_none(), "{v}");
+    assert!(mine(&v, "role.directory-admin", &owners).is_some(), "{v}");
+}
+
 /// spec/14-clustering.md §12.2: a host role can be given on one node's host.
 #[tokio::test]
 async fn a_host_role_on_one_node_covers_that_node_only() {

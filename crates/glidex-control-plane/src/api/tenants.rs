@@ -439,3 +439,43 @@ pub async fn untrust_directory(c: Caller, Path(id): Path<String>) -> Result<Stat
     )?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+pub async fn list_directory_bindings(
+    c: Caller,
+    Path(id): Path<String>,
+) -> Result<Json<pb::ListDirectoryBindingsResponse>, ApiErr> {
+    Ok(Json(crate::service::directories::list_directory_bindings(
+        &c,
+        pb::ListDirectoryBindingsRequest {
+            id,
+            ..Default::default()
+        },
+    )?))
+}
+
+pub async fn add_directory_binding(
+    c: Caller,
+    Path(id): Path<String>,
+    Json(mut req): Json<pb::AddDirectoryBindingRequest>,
+) -> Result<impl IntoResponse, ApiErr> {
+    req.id = id;
+    Ok((
+        StatusCode::CREATED,
+        Json(crate::service::directories::add_directory_binding(&c, req)?),
+    ))
+}
+
+pub async fn remove_directory_binding(
+    c: Caller,
+    Path((id, link)): Path<(String, String)>,
+) -> Result<StatusCode, ApiErr> {
+    crate::service::directories::remove_directory_binding(
+        &c,
+        pb::RemoveDirectoryBindingRequest {
+            id,
+            link,
+            ..Default::default()
+        },
+    )?;
+    Ok(StatusCode::NO_CONTENT)
+}

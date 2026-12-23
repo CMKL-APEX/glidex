@@ -83,9 +83,11 @@ gives them no roles in the web UI. Give roles instead.
 `directory-admin` and `directory-auditor` come only from this first
 start (and, in a [hosted
 directory](authentication.md#hosting-other-organizations-directories),
-from its first administrator's invitation): no command or API call
-gives them to anyone else yet. A host upgraded from before tenants gave
-its `auditor`s `directory-auditor` once.
+from its first administrator's invitation). After that a
+`directory-admin` gives them to other members of the directory's owner
+tenant through the API (`POST /directories/{id}/bindings`, [REST
+API](../api/rest.md)). A host upgraded from before tenants gave its
+`auditor`s `directory-auditor` once.
 
 ## Roles
 
@@ -433,7 +435,6 @@ IdP's memberships become manual ones. Either way the users and teams
 become the directory's own, its SCIM tokens and sync status are deleted, and `gxctl`
 prints how many users and teams were released. A user an administrator
 had disabled stays disabled.
-<!-- TODO(verify): directory-admin can't be given through the API, so the last directory-admin from the first start can't be deleted; confirm whether that is intended. -->
 
 ## Quotas
 
