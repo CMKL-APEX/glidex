@@ -5,6 +5,7 @@ import { TENANT_ROLES, formatTimestamp, isOidcKind } from "../types";
 import { Loading } from "../components/Loading";
 import ConfirmDialog from "../components/ConfirmDialog";
 import SystemRoles from "../components/SystemRoles";
+import DirectoryRoles from "../components/DirectoryRoles";
 import {
   Badge,
   Card,
@@ -450,6 +451,7 @@ export default function Access() {
         </Card>
       )}
 
+      <DirectoryRoles dir={dir} />
       <SystemRoles dir={dir} />
       {deleting && (
         <ConfirmDialog

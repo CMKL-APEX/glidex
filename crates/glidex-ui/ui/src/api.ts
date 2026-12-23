@@ -1809,3 +1809,10 @@ export const listDirectories = () => rpc(DirectoryService.method.listDirectories
 export const createDirectory = (req: { id: string; name: string; owner: string; admin_email: string; trust_domain?: string }) =>
   rpc(DirectoryService.method.createDirectory, req).then((r) => ({ directory: r.directory as HostedDirectory, link: r.invitation_link ?? "" }));
 export const deleteDirectory = (id: string) => rpc(DirectoryService.method.deleteDirectory, { id }).then(none);
+/** Who holds directory `id`'s roles (spec/19-tenancy.md D101); `local` is the host's own. */
+export const listDirectoryBindings = (id: string) =>
+  rpc(DirectoryService.method.listDirectoryBindings, { id }).then((r) => (r.bindings ?? []) as TenantBinding[]);
+export const addDirectoryBinding = (id: string, role: string, principal: PrincipalInput) =>
+  rpc(DirectoryService.method.addDirectoryBinding, { id, role, principal });
+export const removeDirectoryBinding = (id: string, link: string) =>
+  rpc(DirectoryService.method.removeDirectoryBinding, { id, link }).then(none);
