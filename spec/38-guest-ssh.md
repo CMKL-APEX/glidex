@@ -1,9 +1,9 @@
 # SSH to guests over vsock
 
 Status: **design settled** (2026-12-19). The person steering asked for this
-and settled §10's questions the same day (D4, D6, D11). Depends on
+and settled §10's questions the same day (D4, D6, D11). Builds on
 [29-workload-identity.md](29-workload-identity.md) WI1c task 1, which
-gives every VM a vsock device (#909). Extends
+gives every VM a vsock device (#909, merged). Extends
 [02-console.md](02-console.md) (a second way into a VM, relayed like the
 console), [14-clustering.md](14-clustering.md) §8.4 (the relay),
 [11-security.md](11-security.md) (a new action) and
@@ -31,7 +31,7 @@ glidex:
 
 | # | Finding | Consequence |
 |---|---|---|
-| 1 | #909 (WI1c task 1, in review) gives every VM a vsock device. On Cloud Hypervisor and Pylon it is `--vsock cid=3,socket=<VM dir>/vsock.sock`, Cloud Hypervisor's hybrid vsock: a host process connects to that Unix socket and writes `CONNECT <port>\n` to reach a guest port. On QEMU it is `vhost-vsock-pci` with a CID per instance (`InstanceRef.vsock_cid`), reached from the host with `AF_VSOCK` to `(cid, port)`. | Each backend has a host-side way to open a guest port with no network. The node knows each VM's socket or CID. |
+| 1 | #909 (WI1c task 1) gives every VM a vsock device. On Cloud Hypervisor and Pylon it is `--vsock cid=3,socket=<VM dir>/vsock.sock`, Cloud Hypervisor's hybrid vsock: a host process connects to that Unix socket and writes `CONNECT <port>\n` to reach a guest port. On QEMU it is `vhost-vsock-pci` with a CID per instance (`InstanceRef.vsock_cid`), reached from the host with `AF_VSOCK` to `(cid, port)`. | Each backend has a host-side way to open a guest port with no network. The node knows each VM's socket or CID. |
 | 2 | systemd 256 and later, in a VM with `AF_VSOCK`, starts a socket-activated `sshd` on **vsock port 22** by itself (`systemd-ssh-generator`). It needs `sshd` installed and is turned off with `systemd.ssh_auto=no`. Older systemd (Ubuntu 24.04 has 255) doesn't. | Recent guests need no change. Older guests need a socket unit (D6). |
 | 3 | systemd's `systemd-ssh-proxy` (an `ssh` `ProxyCommand`) speaks `vsock/CID`, `unix/PATH` and `vsock-mux/PATH`, the last for Cloud Hypervisor's and Firecracker's socket. | This shows that the host-side protocol is stable and in use. glidex still writes its own relay (D2), because the client is remote. |
 | 4 | The console reaches a VM on another node through a server: the server authorizes once, then relays `GET /cluster/v1/vms/{id}/console` to the VM's node over :8842 with its own certificate (14-clustering.md §8.4, D35). `openConsole` is in the `vm.console` group, held by `role.operator`. | SSH uses the same path and the same authorization model (D3, D4). |
@@ -228,7 +228,7 @@ None. Settled on 2026-12-19:
 | **GS4** | D6's unit in the seed, and `vsock_ssh`. | The functional test on a systemd 255 guest. |
 | **GS5** | The host check (§8). | A result row here. |
 
-GS1 needs #909 merged. GS4 is independent of GS1–GS3.
+GS1 builds on #909, which is merged. GS4 is independent of GS1–GS3.
 
 ## 12. Status
 

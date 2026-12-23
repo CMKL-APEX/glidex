@@ -1,6 +1,6 @@
 # Workload identity
 
-Status: **draft**; WI0, WI1a, WI1b-1, WI1b-2's first part and WI1c (vsock) implemented (§13, §15). Extends
+Status: **draft**; WI0, WI1a, WI1b-1, WI1b-2's first part, WI1c (vsock) and WI2-k8s (Kubernetes as a relying party) implemented (§13, §15). Extends
 [19-tenancy.md](19-tenancy.md) (§7 tokens, §9 workload federation, T6),
 [11-security.md](11-security.md) (§7 Cedar) and [09-networking.md](09-networking.md).
 §11 lists the changes other documents need once this is accepted.
@@ -625,7 +625,7 @@ networks too, once it handles ARP for `169.254.169.254` and the
 DPDK-port exclusion. It comes after WI1c (W14): with `glidex-meta`,
 vsock already serves OVN guests, and eBPF is for guests without it.
 
-**WI1c** (vsock): tasks 1 to 4 implemented; designed in §7.2 and W14–W17.
+**WI1c** (vsock): tasks 1 to 6 implemented, and its host check passed (below); designed in §7.2 and W14–W18.
 
 | Spec | Code |
 |---|---|

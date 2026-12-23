@@ -1,6 +1,7 @@
 # `gxctl` login profiles and client trust
 
-Status: **design accepted; specs merged, code pending** (milestones §12).
+Status: **G1–G7 built** (milestones §12); G6's and G7's real checks
+passed on the test cluster (2026-12-04 and 2026-12-03, §12).
 Complements [01-cli.md](01-cli.md) "Transport and authentication" and
 [11-security.md](11-security.md) §5; it does not change the server's
 authorization model. The spec edits it required are already applied to
@@ -619,7 +620,8 @@ glidex-tls` green — including the route-coverage pin
 | G6 | through a published name: a proxy inferred, revoke on a failed check; the server half is 18-grpc.md G-D13 | G3 |
 | G7 | a one-line login: method, connector, profile and target inferred (A12–A16); client only | G6 |
 
-**Status: G1–G5 landed.** Client side: `bin/gxctl/config.rs` (profile
+**Status: G1–G7 landed** (G6 and G7 below, each with its real check
+passed). G1–G5's client side: `bin/gxctl/config.rs` (profile
 file, validation, merge-write), `glidex_tls::Trust` +
 `ClientTls::with_trust` (the ladder), `bin/gxctl/client.rs` (multi-
 endpoint failover with `last_used`, binding preflight, ad-hoc `--url`

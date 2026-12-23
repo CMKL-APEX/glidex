@@ -37,7 +37,7 @@ The Glidex column describes what is built today; planned work is in
 | Control-plane model | One binary per host; 1, 3 or 5 *server* hosts run the API and Raft, *agent* hosts run VMs only | No central controller; every node runs the API and web UI | Many services (Nova, Neutron, Cinder, Keystone…) talking over a message queue, with a shared SQL database | vCenter Server appliance manages ESX hosts | Kubernetes controllers; VMs are custom resources run in `virt-launcher` pods | One daemon per host; clustered daemons share a replicated database | Front-end (`oned`) plus hypervisor hosts | Management server (Tomcat) plus hypervisor hosts |
 | Hypervisor | KVM via Cloud Hypervisor or QEMU | QEMU/KVM; LXC containers | KVM/QEMU mainly (libvirt); also LXC, vSphere, Ironic bare metal and others | ESX | KVM via libvirt/QEMU in pods | QEMU/KVM VMs; system and application containers | KVM, LXC | KVM, vSphere, XenServer/Xen, Hyper-V, LXC, bare metal |
 | State store and HA | Embedded Raft (openraft) over ReDB; no automatic VM failover | pmxcfs (database-driven file system) replicated by Corosync; HA manager with watchdog fencing restarts guests | SQL database (MySQL/MariaDB) and a message queue | vCenter with embedded PostgreSQL; vSphere HA and Fault Tolerance | Kubernetes API (etcd) | Incus: Cowsql replicated with Raft; LXD: Dqlite | Raft between an odd number of front-ends; one leader takes writes | MySQL; HA-enabled VMs restarted, possibly on another host |
-| Live migration | No (planned on shared datastores) | Yes (shared storage) | Yes | Yes (vMotion) | Yes | Yes (Incus, `migration.stateful`) | Yes (`onevm migrate --live`) | Yes |
+| Live migration | Yes: running Cloud Hypervisor VMs with disks on hyperstor (`gxctl migrate`); checkpoints and forks too | Yes (shared storage) | Yes | Yes (vMotion) | Yes | Yes (Incus, `migration.stateful`) | Yes (`onevm migrate --live`) | Yes |
 | Networking | OVS per host (NAT, isolated, bridged, VLAN); OVN across a cluster with an HA NAT edge and per-project routers | Linux/OVS bridges; SDN zones incl. VLAN, VXLAN, EVPN | Neutron ML2 with OVS or OVN drivers, among others | Standard and distributed switches | Kubernetes networking; VLAN networks in Harvester | Bridges; OVN networks across a cluster (Incus) | — | Basic (flat L2, L3 isolation) and Advanced (VLAN, SDN) |
 | Storage | `dir` (node-local), `shared-dir` (NFS-like mount), node-local LVM-thin, hyperstor pools (shared block over vhost-user-blk); offline moves between them | Ceph RBD, ZFS, iSCSI, LVM, LVM-thin, NFS and more | Cinder with many back-end drivers | VMFS, NFS, vSAN, vVols | Longhorn distributed block storage (Harvester) | Incus: dir, Btrfs, LVM, ZFS, Ceph RBD/CephFS/Object, LINSTOR, TrueNAS | — | iSCSI, NFS, Ceph RBD, PowerFlex, ONTAP, local disk |
 | API style | REST + gRPC/Connect from one proto service layer | REST (JSON, JSON Schema) | REST per service | REST (vSphere Automation API) | Kubernetes API | REST | XML-RPC core, with bindings and REST APIs for some services | REST-like query API, EC2 compatibility layer |
@@ -215,7 +215,8 @@ Non-goals (by design):
 
 Gaps (not built yet, some planned):
 
-- Live migration (planned after shared datastores; 14-clustering.md §18).
+- Live migration of QEMU and Pylon VMs, of VMs with PCI devices, and of
+  VMs whose disks aren't on hyperstor (32-live-migration.md §1, §5).
 - Disk snapshots, backups, encryption at rest (24-storage.md §1).
 - Shared block storage beyond hyperstor: `lvm` is node-local LVM-thin;
   shared LVM, Ceph RBD and a CSI adapter are later milestones. Ceph is

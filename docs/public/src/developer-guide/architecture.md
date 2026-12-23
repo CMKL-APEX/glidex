@@ -328,6 +328,9 @@ delays convergence.
 | Node lifecycle | [`cluster/lifecycle.rs`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-control-plane/src/cluster/lifecycle.rs) | leader | Mark nodes that stop heartbeating, and their VMs, `Ready=Unknown` |
 | Datastore probe | [`datastore/probe.rs`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-control-plane/src/datastore/probe.rs) | every node | Report what the node finds at each datastore, every minute |
 | Metering | [`metering/`](https://github.com/CMKL-APEX/glidex/tree/main/crates/glidex-control-plane/src/metering) | every node; ledger close on the leader | Sample usage into the hourly ledger |
+| Live migration | [`controller/migration_source.rs`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-control-plane/src/controller/migration_source.rs), [`migration_target.rs`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-control-plane/src/controller/migration_target.rs) | the VM's node and the target node; the leader checks each step | Send the guest over the relay; prepare, receive and promote it on the target; let go after a cancel |
+| Checkpoint | [`controller/checkpoint.rs`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-control-plane/src/controller/checkpoint.rs) | the VM's node | Take a checkpoint (pause, snapshot, hyperstor snapshot group, resume), and remove one |
+| Long operations | [`operations/runner.rs`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-control-plane/src/operations/runner.rs) | leader | Follow each running operation (migrate, disk move, image import, evacuate, detach, CA rotation) to its end, with retries, deadlines and cancels |
 
 `VmManager::start_controllers`
 ([`controller/mod.rs`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-control-plane/src/controller/mod.rs))
@@ -417,7 +420,9 @@ same commit as the VM. If no node fits, the VM is created with
 `Scheduled=False/Unschedulable` and the reason for each node, and the
 leader's placement pass (`place_pending`, every few seconds) tries again
 as nodes and capacity change. Placement is decided once and then sticks;
-an administrator can place a stopped or lost VM again. Filters (capacity,
+an administrator can place a stopped or lost VM again, move a running
+one live (`gxctl migrate`, 32-live-migration.md), or move every running
+VM off a node (`gxctl node evacuate`, 34-operations.md OP4). Filters (capacity,
 hugepages, NUMA and CPU policy, hypervisor, devices, disks' datastores,
 networks, architecture) and scoring are described in
 [Algorithms](algorithms.md).
@@ -497,9 +502,12 @@ A node-local disk binds to a node at creation or at its VM's first
 placement, and pins that VM's placement; a disk on a shared datastore
 binds to none, so its VM may run on any node that reaches the
 datastore. **Images** have one catalog record and a verified copy per
-node that needs one (`image_caches/<image>/<node>`), fetched from a node
-that already has it and checked against the digest; a shared datastore
-holding linked disks gets its own copy (`…/ds:<datastore>`). Disks can
+node that needs one (`image_caches/<image>/<node>`), filled from the
+images' home on a shared datastore when the node reaches it, from a node
+that already has it otherwise, and checked against the digest; a shared
+datastore holding linked disks gets its own copy (`…/ds:<datastore>`). A
+node copy unused for `images.cache_idle_days` is let go, never the last
+(36-image-service.md I17). Disks can
 move between datastores.
 
 Code: [`datastore/`](https://github.com/CMKL-APEX/glidex/tree/main/crates/glidex-control-plane/src/datastore)
@@ -670,6 +678,12 @@ locally and ships closed hours to the leader (`/cluster/v1/ledger`),
 which merges them and rolls up daily totals, 5-minute rate series and
 billing-month percentiles. Usage is read through `UsageService` and
 `MetricsService` (`/usage`, `/vms/{id}/stats`).
+
+The control plane's own health is separate from usage: `GET /metrics`
+([`metrics.rs`](https://github.com/CMKL-APEX/glidex/blob/main/crates/glidex-control-plane/src/metrics.rs)) gives
+Prometheus each server's Raft view and queue, and on the leader the
+cluster-wide gauges (operations, nodes, datastores, VMs, OVN), read with
+a token holding `role.monitoring` (37-metrics.md).
 
 Code: [`metering/`](https://github.com/CMKL-APEX/glidex/tree/main/crates/glidex-control-plane/src/metering)
 (`sampler.rs`, `sources.rs`, `net.rs`, `ledger.rs`, `rates.rs`, `retention.rs`, `query.rs`).

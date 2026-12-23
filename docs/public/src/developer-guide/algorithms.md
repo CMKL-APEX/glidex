@@ -391,8 +391,8 @@ the commit, the revision becomes the Raft index and subscribers are told.
 Constraints:
 - A write set larger than 1 MiB of JSON (`MAX_WRITE_SET_BYTES`) is
   refused before it is proposed, and an append carries at most 4 entries
-  (`MAX_APPEND_ENTRIES`): openraft 0.9 gives an append one heartbeat to
-  arrive and resends one that doesn't, for ever.
+  (`MAX_APPEND_ENTRIES`): openraft (0.9, when this was settled) gives an
+  append one heartbeat to arrive and resends one that doesn't, for ever.
 - The Raft endpoints on the cluster port read a request's body only after
   the peer's certificate is checked, and only up to what a member can be
   sent: an append up to `MAX_APPEND_BYTES` (5 MiB), a vote up to 64 KiB,
@@ -730,9 +730,13 @@ root privileges are needed. Partition numbers don't matter; position does.
 ### Image copies across nodes
 
 - Each node holds its own copy of each image it needs
-  (`controller/image_cache.rs`). A node fetches the file from a node that
-  holds it, over the cluster port, checks its sha256 and renames it into
-  place.
+  (`controller/image_cache.rs`). A node fills it from a shared datastore's
+  copy it reaches, the images' home first (36-image-service.md §7), and
+  otherwise fetches the file from a node that holds it, over the cluster
+  port; it checks the digest and renames it into place.
+- A node copy nothing on the node has needed for `images.cache_idle_days`
+  (7 unless set) is marked idle, and the leader lets it go while the
+  bytes are kept elsewhere: never the last copy (36-image-service.md I17).
 - A shared datastore with linked disks gets its own copy of the image
   (`controller/store_copies.rs`). The copy is made under a lock file, checked
   by digest, made read-only and renamed.

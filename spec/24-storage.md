@@ -1,6 +1,6 @@
 # Datastores
 
-Status: **S0–S6 and S8 implemented; S7 design.** Decisions S20–S24 and
+Status: **S0–S6, S8 and S9 implemented; S7 design.** Decisions S20–S24 and
 host checks H8–H9 are open for the owner's review. Implemented:
 - S0's fixes 1–4 (§15);
 - S1, the driver trait (§7);
@@ -19,6 +19,9 @@ host checks H8–H9 are open for the owner's review. Implemented:
   them (§11.1 as built);
 - S8, `hyperstor` datastores: volumes of a hyperstor cluster, served to
   VMs over vhost-user-blk (§11.2).
+- S9, hyperstor host certificates for VM nodes (§11.2.1, S36–S40);
+- S41, a disk moved between two pools of one hyperstor cluster through
+  hyperstor's `MoveVolume` (§8.3; 34-operations.md OP3 task 6, #740).
 
 S31 (this node's own stale hold) and S32 (a driver that can't tell
 whether a volume exists never reports it missing) are implemented, with
@@ -53,7 +56,7 @@ as a whole (T11) on 2026-11-18. There, a blank disk and a VM's root clone
 landed in their tenant's linked project with no fallback. The waiting
 form is not run against a hyperstor cluster yet.
 
-S7 is still design. Decisions S25, S27 and S30 are open for review too. The milestones are S0–S8
+S7 is still design. Decisions S25, S27 and S30 are open for review too. The milestones are S0–S9
 (§16). Decisions S13–S16 and the host checks in §19 settle the first
 draft's questions (§17). The edits this document needed in other specs
 are applied (§18).
