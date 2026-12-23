@@ -9,17 +9,21 @@ or on many hosts joined into one cluster.
 
 ## Features
 
-- **Three hypervisors, one feature set.** Cloud Hypervisor, QEMU and
+- **Three hypervisors.** Cloud Hypervisor, QEMU and
   Pylon all boot distribution cloud images through UEFI firmware, or a
   kernel directly, take networks, disks and PCI (VFIO) devices, and
   support pause, resume and graceful shutdown.
+- **Checkpoints and forks.** Checkpoint a running Cloud Hypervisor or
+  Pylon VM and start forks from it, each with its own clone of the
+  disks.
 - **Elastic CPU.** A VM can have a range of vCPUs and a CPU weight. On
   Pylon the host parks idle vCPUs in microseconds; on Cloud Hypervisor
   and QEMU you change a running VM's vCPUs within the range.
 - **Images and disks.** Pull checksum-verified cloud images (Ubuntu,
   Debian, Fedora, AlmaLinux) from a built-in catalog, or any image from
   an HTTPS URL. Each VM gets a thin root disk linked to its image, grown
-  together with its root partition.
+  together with its root partition. Upload your own images and kernels
+  to a project, share them, and publish them to the whole cluster.
 - **Datastores.** Keep disks on each node's own disk, on a shared
   filesystem (NFS, CephFS), in LVM-thin pools, or in a hyperstor
   cluster, and move them between datastores.
@@ -47,6 +51,7 @@ or on many hosts joined into one cluster.
 - **Workload identity.** Software in a VM gets short-lived identity
   tokens, and can act as a service account, from the VM's metadata
   endpoint, with no secret stored in the guest.
+  Kubernetes API servers can accept those tokens.
 - **Usage.** Metered CPU, memory, disk and network use, per project,
   VM, disk or network, by hour, day or billing month.
 - **Clustering.** Many hosts act as one. Servers keep the cluster's
@@ -54,6 +59,10 @@ or on many hosts joined into one cluster.
   one-time token over mutual TLS, a scheduler places VMs and explains
   its choice, and nodes can be drained, removed and rejoined. Every node
   serves the web UI.
+- **Live migration and long operations.** Move running Cloud Hypervisor
+  VMs between nodes, or evacuate a node. Migrations, evacuations, disk
+  moves and image pulls run as operations you can follow and cancel.
+- **Metrics.** Each server has a Prometheus endpoint.
 - **Cluster networks.** With OVN, networks span every node, NAT traffic
   leaves through shared gateway nodes, and projects can have their own
   routers.

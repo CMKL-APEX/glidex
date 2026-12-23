@@ -10,7 +10,8 @@ and the [Operator guide](operator-guide/README.md).
 
 ## Requirements
 
-- Linux on x86_64 or aarch64, with KVM enabled (`/dev/kvm` exists).
+- Linux on x86_64 or aarch64, with KVM enabled (`/dev/kvm` exists),
+  kernel 6.8 or later.
 - A package manager the installer knows: `apt-get`, `dnf`/`yum` or
   `pacman`.
 - An account with `sudo` rights. The installer asks for your sudo
@@ -40,7 +41,8 @@ cargo run -p glidex-install
 ```
 
 The installer installs what is missing and updates what is outdated:
-system packages, Cloud Hypervisor and its UEFI firmware, QEMU with OVMF,
+system packages, Cloud Hypervisor and its UEFI firmware, QEMU with OVMF
+(on x86_64),
 Open vSwitch for VM networking, and the Glidex binaries and web UI. It
 sets up these systemd services:
 

@@ -5,6 +5,12 @@ on every address of the host. Each uses a self-signed certificate unless
 you give it your own. Local `gxctl` users on the Unix socket don't use
 TLS at all.
 
+Every TLS endpoint, the cluster's own connections included, offers the
+hybrid post-quantum key exchange X25519MLKEM768 first, so traffic
+recorded today can't be read later with a quantum computer. Current
+browsers and curl use it. A client without it still connects with a
+classical key exchange. Certificates and signatures stay classical.
+
 ## Self-signed certificates
 
 On first start, the control plane and the web UI each generate a

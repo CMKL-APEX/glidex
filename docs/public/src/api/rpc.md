@@ -272,6 +272,8 @@ same ids and names.
 |  | `DeleteVm` | `DELETE /vms/{id}` |
 |  | `StartVm` | `POST /vms/{id}/start` |
 |  | `PlaceVm` | `POST /vms/{id}/place` |
+|  | `MigrateVm` | `POST /vms/{id}/migrate` |
+|  | `CancelMigration` | `POST /vms/{id}/migrate/cancel` |
 |  | `StopVm` | `POST /vms/{id}/stop` |
 |  | `PauseVm` | `POST /vms/{id}/pause` |
 |  | `ListVmEvents` | `GET /vms/{id}/events` |
@@ -330,6 +332,7 @@ same ids and names.
 |  | `CreateDatastore` | `POST /datastores` |
 |  | `UpdateDatastore` | `PATCH /datastores/{id}` |
 |  | `DeleteDatastore` | `DELETE /datastores/{id}` |
+|  | `CreateHostToken` | `POST /datastores/{id}/host-token` |
 
 ### `glidex.network.v1`
 
@@ -343,6 +346,7 @@ same ids and names.
 |  | `GetNetworkOvn` | `GET /networks/{id}/ovn` |
 |  | `GrantNetwork` | `PUT /networks/{id}/grants` |
 |  | `SetNetworkHostApi` | `PUT /networks/{id}/host_api` |
+|  | `SetNetworkBackend` | `PUT /networks/{id}/backend` |
 |  | `CreateProjectNetwork` | `POST /projects/{id}/networks` |
 |  | `SetNetworkRouter` | `PUT /projects/{id}/networks/{network}/router` |
 | `NetworkShareService` | `OfferNetworkShare` | `POST /networks/{id}/shares` |
@@ -468,6 +472,10 @@ same ids and names.
 |  | `RevokeOffer` | `DELETE /admissions/offers/{id}` |
 |  | `ListTrustedDirectories` | `GET /admissions/directories` |
 |  | `SetTrustedDirectory` | `PATCH /admissions/directories/{id}` |
+|  | `SetDirectoryAdmission` | `PUT /admissions/directories/{id}/admission` |
+|  | `ApproveOptIn` | `POST /admissions/directories/{id}/approve` |
+|  | `RejectOptIn` | `POST /admissions/directories/{id}/reject` |
+|  | `UntrustDirectory` | `DELETE /admissions/directories/{id}` |
 |  | `ListAutoAdmissions` | `GET /admissions/auto` |
 |  | `SetAutoAdmission` | `PUT /admissions/auto/{directory}` |
 |  | `RemoveAutoAdmission` | `DELETE /admissions/auto/{directory}` |
@@ -545,6 +553,7 @@ same ids and names.
 |  | `CordonDevice` | `POST /nodes/{id}/devices/{address}/cordon` |
 |  | `UncordonDevice` | `POST /nodes/{id}/devices/{address}/uncordon` |
 |  | `DrainNode` | `POST /nodes/{id}/drain` |
+|  | `EvacuateNode` | `POST /nodes/{id}/evacuate` |
 |  | `UndrainNode` | `POST /nodes/{id}/undrain` |
 |  | `ConfigureNodeOvn` | `PUT /nodes/{id}/ovn` |
 |  | `DeleteSpareImageFiles` | `POST /nodes/{id}/spare-image-files/delete` |

@@ -298,7 +298,9 @@ it can't take the VM. Pick a node to pin the VM there (`node` in the
 API). A VM no node can take is still created and waits, with each
 node's reason in its status.
 
-A VM stays on its node once placed. Glidex doesn't move running VMs.
+A VM stays on its node once placed: Glidex doesn't move a running VM by
+itself. An administrator can live-migrate it (below) or evacuate its
+node.
 A stopped VM whose disks are on shared datastores can be placed on
 another node: `gxctl place <vm> [--node N]`, or **Place on another
 node** on its page; `gxctl start <vm> --node N` places it and starts it

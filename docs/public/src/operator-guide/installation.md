@@ -7,8 +7,8 @@ changes what is missing or outdated.
 ## Requirements
 
 - Linux on x86_64 or aarch64, with KVM enabled (`/dev/kvm`), kernel 6.8
-  or later: the pinned Cloud Hypervisor, v55.0, supports no older host
-  kernel. QEMU is installed on x86_64 only; on aarch64 VMs run on Cloud
+  or later: the pinned Cloud Hypervisor (v55.0 on x86_64, Pylon's 56.0
+  build on aarch64) supports no older host kernel. QEMU is installed on x86_64 only; on aarch64 VMs run on Cloud
   Hypervisor, from Pylon's release (see [Cloud Hypervisor on
   aarch64](#cloud-hypervisor-on-aarch64)).
 - systemd, for the services. Without it the installer still builds and
@@ -203,7 +203,7 @@ say what it needs and leave the installing to the tool:
      aarch64, `cloud-hypervisor-static-aarch64` from Pylon's release and
      `CLOUDHV_EFI.fd`. To
      prepare an aarch64 host's files, run the aarch64 build of
-     `glidex-install`. Pylon's release is x86_64 only, so on aarch64
+     `glidex-install`. Pylon's `pylon` and `pylond` are x86_64 only, so on aarch64
      `deps` and the install both refuse `--with-pylon` (without
      `--pylon-from`) before doing anything.
 2. The tool installs the packages and puts the downloads in a directory.
