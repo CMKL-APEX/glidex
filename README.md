@@ -21,7 +21,8 @@ The full documentation is at
 
 **VMs**
 
-- Cloud Hypervisor, QEMU or Pylon, with the same features on each, including pause, resume and graceful shutdown ([Virtual machines](docs/public/src/user-guide/vms.md)).
+- Cloud Hypervisor, QEMU or Pylon, with the same core features on each, including pause, resume and graceful shutdown ([Virtual machines](docs/public/src/user-guide/vms.md)).
+- Checkpoints of running Cloud Hypervisor and Pylon VMs, and forks that start from them ([Checkpoints and forks](docs/public/src/user-guide/checkpoints.md)).
 - Elastic CPU: a range of vCPUs and a CPU weight; Pylon parks idle vCPUs, and on the others you change a running VM's vCPUs within the range.
 - Boot through UEFI firmware, or boot a Linux kernel directly ([Kernel boot](docs/public/src/user-guide/kernel-boot.md)).
 - A serial console in the browser or in `gxctl`, shared and logged to disk ([Console](docs/public/src/user-guide/console.md)).
@@ -30,6 +31,7 @@ The full documentation is at
 **Images and storage**
 
 - Checksum-verified cloud images (Ubuntu, Debian, Fedora, AlmaLinux) from a built-in catalog, or from any HTTPS URL ([Images and disks](docs/public/src/user-guide/images-and-disks.md)).
+- Project images: upload your own disk images and kernels, share them, and publish them to the whole cluster. An images' home keeps one copy that every node fills its own from ([Project images](docs/public/src/user-guide/images-and-disks.md#project-images)).
 - A thin root disk per VM, plus data disks you attach to VMs.
 - Datastores: where disks and images live: a directory on each node, a shared filesystem (NFS, CephFS), LVM-thin pools, or a hyperstor cluster, with disks you can move between them ([Datastores](docs/public/src/operator-guide/datastores.md)).
 
@@ -50,13 +52,15 @@ The full documentation is at
 - Tenants and directories: tenants own projects and are admitted to a cluster with a cap; a directory can let its users create tenants of their own (self-service), and the operator can admit them automatically ([A tenant of your own](docs/public/src/user-guide/projects.md#a-tenant-of-your-own), [Directory settings](docs/public/src/operator-guide/access-control.md#directory-settings)).
 - Sign-in with local accounts, passkeys, OIDC single sign-on, Google or JumpCloud ([Authentication](docs/public/src/operator-guide/authentication.md#login-connectors), [Passkeys](docs/public/src/operator-guide/authentication.md#passkeys)).
 - Users from your identity provider: SCIM provisioning, Google Workspace directory sync, and invitations ([SCIM](docs/public/src/operator-guide/authentication.md#provisioning-with-scim), [Invitations](docs/public/src/operator-guide/authentication.md#invitations)).
-- HTTPS everywhere: a self-signed certificate by default, or your own, or a Tailscale one ([TLS](docs/public/src/operator-guide/tls.md)).
-- Workload identity: software in a VM gets short-lived identity tokens, or acts as a service account, from the VM's metadata endpoint; CI jobs exchange their own tokens for Glidex ones ([Workload federation](docs/public/src/operator-guide/workload-federation.md)).
+- HTTPS everywhere, with post-quantum key exchange: a self-signed certificate by default, or your own, or a Tailscale one ([TLS](docs/public/src/operator-guide/tls.md)).
+- Workload identity: software in a VM gets short-lived identity tokens, or acts as a service account, from the VM's metadata endpoint; CI jobs exchange their own tokens for Glidex ones, and Kubernetes API servers accept VMs' tokens ([Workload federation](docs/public/src/operator-guide/workload-federation.md), [Kubernetes](docs/public/src/operator-guide/kubernetes.md)).
 - Metered CPU, memory, disk and network use ([Usage](docs/public/src/user-guide/usage.md)).
 
 **Clusters**
 
 - Many hosts act as one: a replicated store, one-time join tokens over mutual TLS, a scheduler that explains where it put each VM, and nodes you can drain and rejoin ([Clusters](docs/public/src/operator-guide/clusters.md)).
+- Live migration of running Cloud Hypervisor VMs, node evacuation, and long operations you follow and cancel from `gxctl` or the web UI ([Clusters](docs/public/src/operator-guide/clusters.md#evacuate)).
+- A Prometheus endpoint on each server ([Metrics](docs/public/src/operator-guide/metrics.md)).
 - Networks that span every node with OVN, shared NAT gateways and per-project routers ([Cluster networks on OVN](docs/public/src/operator-guide/clusters.md#cluster-networks-on-ovn)).
 
 ## Quick start

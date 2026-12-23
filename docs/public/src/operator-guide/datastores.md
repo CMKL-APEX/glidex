@@ -319,7 +319,8 @@ and pool, alone; clean them up yourself.
 
 See [Images and disks](../user-guide/images-and-disks.md#moving-a-disk)
 for moving disks, and [Clusters](clusters.md) for nodes. Nothing moves
-by itself, and running VMs don't move.
+by itself; a running VM moves only by live migration
+([Clusters](clusters.md)).
 
 ### Placing a stopped or lost VM again
 

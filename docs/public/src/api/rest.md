@@ -430,6 +430,7 @@ name.
 | `GET` | `/datastores/{id}` | Get a datastore |
 | `PATCH` | `/datastores/{id}` | Change `node_paths`, `nodes`, `default_for_disks` or `overcommit` |
 | `DELETE` | `/datastores/{id}` | Delete a datastore no disk is on and, for LVM-thin, where no node keeps image volumes (`409` otherwise); `204` |
+| `POST` | `/datastores/{id}/host-token` | A hyperstor `host` token for a node that runs VMs: `{node, ttl_seconds?}` (default an hour, at most a week) → `{token, node, host_name, api_address, expires_at}`. The token is shown once; the node joins hyperstor with it. Needs `createHyperstorHostToken` |
 
 A datastore also has `topology` (`DATASTORE_TOPOLOGY_NODE_LOCAL` or
 `DATASTORE_TOPOLOGY_SHARED`), `builtin` (`local`), `created_at`,
@@ -504,6 +505,7 @@ UI's Host pages send it.
 | Method | Path | What it does |
 |---|---|---|
 | `GET` | `/usage` | Usage records by hour, day or month, grouped by project, VM, disk, NIC or network (`format=csv` for CSV) |
+| `GET` | `/metrics` | Prometheus (OpenMetrics) text: the server's Raft state and queue; on the leader, also operations, nodes, datastores, VM counts and OVN. Needs `readMetrics` (the `monitoring` role); see [Metrics](../operator-guide/metrics.md) |
 | `GET` | `/projects/{id}/usage` | The same, for one project |
 | `GET` | `/vms/{id}/usage` | The same, for one VM and its NICs |
 | `GET` | `/disks/{id}/usage` | The same, for one disk |
@@ -615,6 +617,10 @@ UI's Host pages send it.
 | `DELETE` | `/admissions/offers/{id}` | Revoke an offer. Needs a recent login |
 | `GET` | `/admissions/directories` | The directories of other organizations this cluster trusts, with their admitted tenants |
 | `PATCH` | `/admissions/directories/{id}` | How long a trusted directory's credentials stay good without its feed: `{max_staleness_minutes}` (at least 1; absent: the cluster's default, `trust.default_max_staleness_minutes`); `{id}` is its `trusted-…` id |
+| `PUT` | `/admissions/directories/{id}/admission` | How a directory trusted as a whole has its tenants' opt-ins treated: `{admit?: ADMIT_SETTING_OPEN \| ADMIT_SETTING_APPROVAL, cap?}`; a new cap applies to later admissions only. `{id}` is its `trusted-…` id or its issuer |
+| `POST` | `/admissions/directories/{id}/approve` | Admit a pending opt-in of one of its tenants, with the directory's default cap: `{tenant}` |
+| `POST` | `/admissions/directories/{id}/reject` | Refuse a pending opt-in: `{tenant}` |
+| `DELETE` | `/admissions/directories/{id}` | End the trust of a directory trusted as a whole: every tenant of it leaves, and the directory is told |
 | `GET` | `/admissions/auto` | Automatic admission per hosted directory: `{auto_admissions: [{directory_id, mode, cap, follow_default, by, at}]}` |
 | `PUT` | `/admissions/auto/{directory}` | Admit new tenants of a directory this cluster hosts by itself: `{mode: AUTO_ADMISSION_MODE_SELF_SERVICE \| AUTO_ADMISSION_MODE_ALL, cap, follow_default?}`; answers `{auto_admission, updated}`, `updated` being the admissions that took the new cap. Needs a recent login |
 | `DELETE` | `/admissions/auto/{directory}` | Turn it off; admissions it made stay. Needs a recent login |

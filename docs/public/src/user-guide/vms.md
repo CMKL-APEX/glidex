@@ -1067,7 +1067,9 @@ project has no grant for it, are skipped too (`PCI device … is
 cordoned`, `its PCI devices are not granted to the project on this
 node`).
 
-A VM stays on its node: Glidex doesn't move it, and doesn't restart it
+A VM stays on its node: Glidex doesn't move it by itself (an
+administrator can live-migrate it; see
+[Clusters](../operator-guide/clusters.md)), and doesn't restart it
 elsewhere if the node fails. If no node can take the VM, it is still
 created and waits for one; its page says **Waiting for a node** with
 each node's reason.
