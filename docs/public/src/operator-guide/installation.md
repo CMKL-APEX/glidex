@@ -504,6 +504,12 @@ On a cluster member, a re-run also brings OVN up to the cluster's
   an earlier release, may keep a stale mark that makes it act as if its
   OVN join were still pending. Before turning OVN on, delete
   `<data dir>/cluster/ovn-join-pending` on such a server.
+- On aarch64, the installer replaces upstream Cloud Hypervisor with
+  Pylon's build. Stop and start Cloud Hypervisor VMs there once every
+  aarch64 node is upgraded; until then they can't move between nodes
+  (see [Cloud Hypervisor on aarch64](#cloud-hypervisor-on-aarch64)).
+- Pylon moves to v0.0.13. Pylon VMs started with v0.0.12 need no
+  restart (see [Pylon](#pylon)).
 
 If something else listens on port 8841 or 5173 (a control plane or UI you
 started by hand), the installer leaves the service stopped and tells you

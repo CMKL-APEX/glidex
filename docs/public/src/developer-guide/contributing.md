@@ -665,6 +665,11 @@ To make a release:
 3. Open a pull request that moves `main` to the next release, `-dev`
    again (`0.0.9-dev`), in the same places, with its `Cargo.lock`.
 
+A release candidate takes the same steps with `-rc<n>` in place of
+`-dev` (`0.0.10-rc1`, tagged `v0.0.10-rc1` and published as a
+pre-release), publishes no crates, and is followed by a pull request
+that puts `-dev` back.
+
 Versions only inform: compatibility between nodes and helpers comes from
 feature levels and protocol numbers, never from comparing versions.
 
