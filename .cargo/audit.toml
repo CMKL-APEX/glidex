@@ -3,7 +3,9 @@
 [advisories]
 ignore = [
     # chrono is unmaintained (a warning, no vulnerability). Nothing here
-    # uses it: it comes with cedar-policy (via serde_with) and openraft
-    # 0.9. Goes when both drop it.
+    # builds it (`cargo tree -i chrono -e all --target all` is empty), but
+    # Cargo.lock still lists it under serde_with, which cedar-policy uses,
+    # and cargo audit reads the lock. openraft 0.10 dropped it. Goes when
+    # the lock does.
     "RUSTSEC-2026-0543",
 ]
