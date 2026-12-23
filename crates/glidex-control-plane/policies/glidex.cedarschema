@@ -433,6 +433,11 @@ namespace Glidex {
   // ---- identity, tokens, audit, policies ---------------------------------
   action listUsers, listTeams in ["directory.read", "directory-scoped"]
     appliesTo { principal: [User, Token], resource: [Directory], context: Ctx };
+  // Who holds the directory's roles (spec/19-tenancy.md D101).
+  action readDirectoryBindings in ["directory.read", "directory-scoped"]
+    appliesTo { principal: [User, Token], resource: [Directory], context: Ctx };
+  action manageDirectoryBindings in ["directory.users", "step-up", "directory-scoped"]
+    appliesTo { principal: [User, Token], resource: [Directory], context: Ctx };
   action manageUsers, manageTeams, manageAnyTokens in ["directory.users", "directory-scoped"]
     appliesTo { principal: [User, Token], resource: [Directory], context: Ctx };
   action manageOwnTokens in ["shared"]

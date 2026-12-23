@@ -339,4 +339,28 @@ impl DirectoryService for Svc {
     ) -> ServiceResult<DeleteDirectoryResponse> {
         op!(self, ctx, req, directories::delete_directory)
     }
+
+    async fn list_directory_bindings(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, ListDirectoryBindingsRequest>,
+    ) -> ServiceResult<ListDirectoryBindingsResponse> {
+        op!(self, ctx, req, directories::list_directory_bindings)
+    }
+
+    async fn add_directory_binding(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, AddDirectoryBindingRequest>,
+    ) -> ServiceResult<AddDirectoryBindingResponse> {
+        op!(self, ctx, req, directories::add_directory_binding)
+    }
+
+    async fn remove_directory_binding(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, RemoveDirectoryBindingRequest>,
+    ) -> ServiceResult<RemoveDirectoryBindingResponse> {
+        op!(self, ctx, req, directories::remove_directory_binding)
+    }
 }

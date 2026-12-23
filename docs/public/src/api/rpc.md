@@ -484,6 +484,9 @@ same ids and names.
 | `DirectoryService` | `ListDirectories` | `GET /directories` |
 |  | `CreateDirectory` | `POST /directories` |
 |  | `DeleteDirectory` | `DELETE /directories/{id}` |
+|  | `ListDirectoryBindings` | `GET /directories/{id}/bindings` |
+|  | `AddDirectoryBinding` | `POST /directories/{id}/bindings` |
+|  | `RemoveDirectoryBinding` | `DELETE /directories/{id}/bindings/{link}` |
 
 ### `glidex.directory.v1`
 

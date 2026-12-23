@@ -630,6 +630,9 @@ UI's Host pages send it.
 | `GET` | `/directories` | The directories this host serves (`id`, `name`, `issuer`, `trust_domain`, `created_at`); the operator's, who sees nothing inside them |
 | `POST` | `/directories` | `{id, name, owner, admin_email, days?, trust_domain?}` → `201 {directory, invitation_link}`: a directory, its owner tenant, and an invitation for its first administrator, who signs in with a passkey; the link is shown once. Needs a recent login |
 | `DELETE` | `/directories/{id}` | Delete a directory nobody uses yet (no user, connector or project: else `409 directory_not_empty`); `local` stays. Needs a recent login |
+| `GET` | `/directories/{id}/bindings` | Who holds the directory's roles (`role.directory-admin`, `role.directory-auditor`); `{id}` is `local` for a host's own. For its owner tenant's members with a directory role; anyone else gets `404` |
+| `POST` | `/directories/{id}/bindings` | Give a directory role: `{role, principal}`, a user by id or by `email`, or a team, who must be a member of the directory's owner tenant (else `422 not_owner_member`). `directory-admin` only; needs a recent login |
+| `DELETE` | `/directories/{id}/bindings/{link}` | Remove one; the directory's last `role.directory-admin` stays (`409 last_admin`). `directory-admin` only; needs a recent login |
 | `PUT` | `/admissions/{tenant}` | Admit a tenant or change its cap |
 | `DELETE` | `/admissions/{tenant}` | Remove an admission |
 | `GET` | `/connectors` | List login connectors |

@@ -307,7 +307,11 @@ fn tenant_pb(call: &Call, t: &tenants::Tenant) -> ServiceResult<pb::Tenant> {
 /// answer as missing.
 /// The principal a member or role is given to, one of `directory`: by id,
 /// or a user by email (D83). The caller is already allowed to add.
-fn member_principal(call: &Call, r: Option<&EntityRef>, directory: &str) -> ServiceResult<Ent> {
+pub(crate) fn member_principal(
+    call: &Call,
+    r: Option<&EntityRef>,
+    directory: &str,
+) -> ServiceResult<Ent> {
     let r = r.ok_or_else(|| {
         ServiceError::new(StatusCode::BAD_REQUEST, "invalid", "principal is required")
     })?;
@@ -867,7 +871,10 @@ fn principal_name(call: &Call, e: &Ent) -> ServiceResult<Option<String>> {
     })
 }
 
-fn binding_pb(call: &Call, l: &crate::auth::store::LinkRecord) -> ServiceResult<pb::Binding> {
+pub(crate) fn binding_pb(
+    call: &Call,
+    l: &crate::auth::store::LinkRecord,
+) -> ServiceResult<pb::Binding> {
     let name = principal_name(call, &l.link.principal)?;
     Ok(pb::Binding {
         id: l.link.id.clone(),

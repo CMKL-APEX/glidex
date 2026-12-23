@@ -1665,6 +1665,24 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
     )
     .add(
         "GET",
+        "/directories/{id}/bindings",
+        "readDirectoryBindings",
+        get(tenants::list_directory_bindings),
+    )
+    .add(
+        "POST",
+        "/directories/{id}/bindings",
+        "manageDirectoryBindings",
+        post(tenants::add_directory_binding),
+    )
+    .add(
+        "DELETE",
+        "/directories/{id}/bindings/{link}",
+        "manageDirectoryBindings",
+        delete(tenants::remove_directory_binding),
+    )
+    .add(
+        "GET",
         "/admissions",
         "listAdmissions",
         get(tenants::list_admissions),

@@ -290,7 +290,8 @@ service AdmissionService {
 
 // Directories this host serves (spec/19-tenancy.md D27, D59): the host's
 // operator creates and deletes them, and sees only that they exist; what
-// is inside one is its own administrators' business.
+// is inside one is its own administrators' business, among it who holds
+// its directory roles (D101).
 service DirectoryService {
   rpc ListDirectories(ListDirectoriesRequest) returns (ListDirectoriesResponse) {
     option (glidex.api.v1.op) = {
@@ -315,6 +316,33 @@ service DirectoryService {
       action: "manageDirectories"
       kind: KIND_WRITE
       rest: "DELETE /directories/{id}"
+    };
+  }
+  // Who holds a directory role (role.directory-admin,
+  // role.directory-auditor) on directory `id` (`local` is a host's own).
+  rpc ListDirectoryBindings(ListDirectoryBindingsRequest) returns (ListDirectoryBindingsResponse) {
+    option (glidex.api.v1.op) = {
+      action: "readDirectoryBindings"
+      kind: KIND_READ
+      rest: "GET /directories/{id}/bindings"
+    };
+  }
+  // Gives a directory role to a user or team of the directory who is a
+  // member of its owner tenant (D7; `422 not_owner_member` otherwise).
+  rpc AddDirectoryBinding(AddDirectoryBindingRequest) returns (AddDirectoryBindingResponse) {
+    option (glidex.api.v1.op) = {
+      action: "manageDirectoryBindings"
+      kind: KIND_WRITE
+      rest: "POST /directories/{id}/bindings"
+    };
+  }
+  // Removes one; never the directory's last role.directory-admin
+  // (`409 last_admin`).
+  rpc RemoveDirectoryBinding(RemoveDirectoryBindingRequest) returns (RemoveDirectoryBindingResponse) {
+    option (glidex.api.v1.op) = {
+      action: "manageDirectoryBindings"
+      kind: KIND_WRITE
+      rest: "DELETE /directories/{id}/bindings/{link}"
     };
   }
 }
@@ -477,7 +505,8 @@ message Member {
   string principal_name = 5 [json_name = "principal_name"];
 }
 
-// A role link on the tenant (role.tenant-admin, role.tenant-auditor).
+// A role link on the tenant (role.tenant-admin, role.tenant-auditor), or
+// on a directory (role.directory-admin, role.directory-auditor).
 message Binding {
   string id = 1;
   string role = 2;
@@ -587,6 +616,31 @@ message RemoveBindingRequest {
 }
 
 message RemoveBindingResponse {}
+
+message ListDirectoryBindingsRequest {
+  string id = 1;
+}
+
+message ListDirectoryBindingsResponse {
+  repeated Binding bindings = 1;
+}
+
+message AddDirectoryBindingRequest {
+  string id = 1;
+  string role = 2;
+  glidex.api.v1.EntityRef principal = 3;
+}
+
+message AddDirectoryBindingResponse {
+  Binding binding = 1;
+}
+
+message RemoveDirectoryBindingRequest {
+  string id = 1;
+  string link = 2;
+}
+
+message RemoveDirectoryBindingResponse {}
 
 message ListAdmissionsRequest {}
 

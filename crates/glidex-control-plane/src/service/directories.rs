@@ -1,9 +1,10 @@
 //! The directories a host serves (spec/19-tenancy.md D27, D59):
 //! `glidex.tenancy.v1.DirectoryService`, for the host's operator. It sees
-//! that a directory exists, never what is inside it.
+//! that a directory exists, never what is inside it. Who holds a
+//! directory's roles is its owners' business (D101).
 
 use super::{Call, ServiceError, ServiceResult};
-use crate::authz::{Ent, EntitySet};
+use crate::authz::{DIRECTORY_ROLES, Ent, EntitySet};
 use crate::service::tenancy::tenant_error;
 use crate::tenants::{Directory, LOCAL_DIRECTORY};
 use axum::http::StatusCode;
@@ -186,4 +187,135 @@ pub fn delete_directory(
         .remove_directory_audit(&req.id)
         .map_err(|e| internal(e.to_string()))?;
     Ok(pb::DeleteDirectoryResponse::default())
+}
+
+// ---- directory roles (D101) -------------------------------------------------
+
+/// Directory `id`, existing here, with its owner tenant; `404` when there
+/// is none or the caller can't read its roles, so another directory's
+/// people learn nothing of it.
+fn bound_directory(call: &Call, id: &str) -> ServiceResult<String> {
+    call.set_target(format!("directory:{id}"));
+    let snap = call.auth().tenants.snapshot().map_err(tenant_error)?;
+    let owner = match snap.owner_of(id) {
+        Some(o) => o.to_string(),
+        None if id == LOCAL_DIRECTORY => snap.owner().to_string(),
+        None => {
+            return Err(err(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "directory not found",
+            ));
+        }
+    };
+    call.require_visible(
+        "readDirectoryBindings",
+        Ent::Directory(id.to_string()),
+        EntitySet::new(),
+        "directory",
+    )?;
+    Ok(owner)
+}
+
+fn links_on(call: &Call, id: &str) -> ServiceResult<Vec<crate::auth::store::LinkRecord>> {
+    let mine = Ent::Directory(id.to_string());
+    Ok(call
+        .auth()
+        .store
+        .links()
+        .map_err(|e| crate::api::auth_error(e.into()))?
+        .into_iter()
+        .filter(|l| l.link.resource == mine)
+        .collect())
+}
+
+pub fn list_directory_bindings(
+    call: &Call,
+    req: pb::ListDirectoryBindingsRequest,
+) -> ServiceResult<pb::ListDirectoryBindingsResponse> {
+    bound_directory(call, &req.id)?;
+    Ok(pb::ListDirectoryBindingsResponse {
+        bindings: links_on(call, &req.id)?
+            .iter()
+            .map(|l| crate::service::tenancy::binding_pb(call, l))
+            .collect::<ServiceResult<_>>()?,
+        ..Default::default()
+    })
+}
+
+pub fn add_directory_binding(
+    call: &Call,
+    req: pb::AddDirectoryBindingRequest,
+) -> ServiceResult<pb::AddDirectoryBindingResponse> {
+    let owner = bound_directory(call, &req.id)?;
+    if !DIRECTORY_ROLES.contains(&req.role.as_str()) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            format!("directory roles are {}", DIRECTORY_ROLES.join(", ")),
+        ));
+    }
+    let principal =
+        crate::service::tenancy::member_principal(call, req.principal.as_option(), &req.id)?;
+    // Directory roles go to the owner tenant's people only (D7).
+    if !call
+        .auth()
+        .is_member(&principal, &owner)
+        .map_err(crate::api::auth_error)?
+    {
+        return Err(err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not_owner_member",
+            format!(
+                "{principal} isn't a member of tenant {owner}, which owns directory {}: add them there first",
+                req.id
+            ),
+        ));
+    }
+    call.detail("role", serde_json::json!(req.role));
+    call.detail("principal", serde_json::json!(principal));
+    let by = call.p.user_id().unwrap_or("-").to_string();
+    let l = call
+        .auth()
+        .add_link(&req.role, principal, Ent::Directory(req.id.clone()), &by)
+        .map_err(crate::api::auth_error)?;
+    Ok(pb::AddDirectoryBindingResponse {
+        binding: crate::service::tenancy::binding_pb(call, &l)?.into(),
+        ..Default::default()
+    })
+}
+
+pub fn remove_directory_binding(
+    call: &Call,
+    req: pb::RemoveDirectoryBindingRequest,
+) -> ServiceResult<pb::RemoveDirectoryBindingResponse> {
+    bound_directory(call, &req.id)?;
+    let links = links_on(call, &req.id)?;
+    let Some(l) = links.iter().find(|l| l.link.id == req.link) else {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such binding on this directory",
+        ));
+    };
+    // A directory keeps an administrator (as deleting its last one, D101).
+    if l.link.template == "role.directory-admin"
+        && !links
+            .iter()
+            .any(|o| o.link.id != l.link.id && o.link.template == l.link.template)
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "last_admin",
+            format!(
+                "this is the last role.directory-admin of directory {}: give the role to someone else first",
+                req.id
+            ),
+        ));
+    }
+    call.detail("link", serde_json::json!(l.link));
+    call.auth()
+        .remove_link(&req.link)
+        .map_err(crate::api::auth_error)?;
+    Ok(pb::RemoveDirectoryBindingResponse::default())
 }
