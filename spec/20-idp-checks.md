@@ -61,6 +61,30 @@ stores no glidex secret. Turn the tunnel off after the checks.
 6. The audit log has the exchanges as `system:federation:<tenant>/<id>`
    with the repository and ref, and no token.
 
+## Kubernetes workload federation (T5)
+
+Pods calling glidex with their projected service account tokens
+(`crates/glidex-e2e/tests/kubernetes_federation.rs`). A Kubernetes API
+server is an issuer on a private address with its own CA, so the glidex
+that trusts it is one the test installs in a VM, never the host's; k3s
+runs in a second VM on the same network.
+
+1. k3s's service account issuer is its own API URL
+   (`service-account-issuer`, `service-account-jwks-uri`), and its
+   discovery and keys are readable without credentials
+   (`anonymous-auth=true`, `system:service-account-issuer-discovery`
+   bound to `system:unauthenticated`).
+2. The federation (rule `sub=system:serviceaccount:ci:deployer`, a
+   viewer service account) is refused while
+   `auth.federation.allow_private_issuers` is off (`422
+   issuer_unreachable`, *not a public address*), and while the k3s CA
+   isn't in the glidex host's trust store (*can't reach*); it is taken
+   once both are set and the control plane restarted.
+3. A pod as `deployer`, with a projected token for the federation's
+   audience, exchanges it and calls `/auth/whoami`: the service account.
+   The same token again is refused (`invalid_grant`).
+4. A pod as another service account is refused (`invalid_grant`).
+
 ## Google Workspace directory sync (`provisioning: pull`, T4)
 
 The service account's JSON key goes in only through `gxctl connector
@@ -234,6 +258,7 @@ and with a hyperstor cluster and one more glidex host:
 
 | Date | Build | Check | Result |
 |---|---|---|---|
+| 2026-12-23 | glidex `375e2525` (main), built in the check's worktree and installed in a VM; k3s v1.37.4+k3s1 | Kubernetes workload federation, steps 1–4 above, from a host of the three-server test cluster | pass, 190 s: refused as *not a public address*, then *can't reach* (the CA not trusted); taken with both set; the pod's exchange answered as the service account (`role.viewer`); the token again and another service account's were `invalid_grant` |
 | 2026-12-03 | glidex `5d20bd71` on the three-server test cluster (glidex-commons v0.2.2); gxctl from #744 for the last run | Google Workspace step 6: `gxctl auth login --profile P --url … --pin … --oidc --connector <id>` through the connector's device client, at a follower | pass at #744: the code was approved within two minutes, the profile was written (0600, bound to the cluster, one pin) and `auth status` and `project list` worked with its token, `gxctl@P`; the token was then revoked (`auth logout --revoke`). Found by it and fixed first: Google names the link `verification_url`, so every device start failed to decode (glidex-commons#13, v0.2.2, #738); gxctl read the proto JSON's string `expires_in` as a number and gave up after 10 minutes instead of the IdP's 30 (#744) |
 | 2026-11-18 | glidex `3c86dd7` at the directory, `2d50a128` (T11 task 4) on the standalone host | Trusting a directory as a whole, steps 3–5 above, with a host taken out of the test cluster for the check | pass: pending on both sides after the opt-in, admitted at approval with the feed pulled within a minute and the host's report (one project) at the directory; after `untrust` neither side listed the other. Rejoining the host afterwards met an installer race (#567) |
 | 2026-11-18 | glidex `8b9f8ab`, then `d0ef1bc`; hyperstor `775c8a6` | Trusting a directory as a whole, steps 1–2 above, with the test cluster's hyperstor | pass at `d0ef1bc`: twelve tenants admitted, the feed pulled, eight glidex projects linked, a blank disk and a VM's root clone created in a linked project. Found by it and fixed first: the pin given with the API address was the leader's certificate, not the address's (D100, #555), and a follower forwarding the feed pull dropped its assertion (#557) |
