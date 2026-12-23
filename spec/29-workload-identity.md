@@ -726,5 +726,6 @@ are in glidex-apex.
 | K2 | **Pass**: `Forbidden` without a binding; with the project's group bound to `view` in the namespace, the guest lists its pods. |
 | K3 | **Pass**: a token for another audience, and a 10-minute token 30 s past its `exp`, are `Unauthorized`; a fresh token still works. |
 | K4 | **Pass**: the other project's VM is its own user, in its own project group, and `Forbidden` in the namespace. |
-| Not yet | The generator's route on a real cluster (its API test covers it; the cluster runs it at its next rollout). |
+| The route, run | 2026-12-23, on the other test cluster (aarch64), glidex v0.0.10-rc1 (`05161f07`) on its leader and in gxctl, over HTTPS as a signed-in user: `gxctl directory kubernetes-auth --audience x` exits 0 with a v1 `AuthenticationConfiguration` of one `jwt` entry (the directory's issuer, `audiences: ["x"]`, the rule on its trust domain, the W20 mappings); with `--tenant --project --with-binding` it adds the project group's `RoleBinding` to `view`. **Pass.** |
+| Not yet | The route's output given to a real API server (K1–K4 used main's function, the same code, offline); the UI's **Kubernetes** card on a real cluster (its UI e2e covers it). |
 
