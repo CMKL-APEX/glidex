@@ -1188,6 +1188,9 @@ pub async fn directory(client: &ApiClient, args: &[&str]) {
     {
         return clusters(&t, c, &args[1..]).await;
     }
+    if let Some(&c @ ("bindings" | "bind" | "unbind")) = args.first() {
+        return bindings(&t, c, &args[1..]).await;
+    }
     let svc = SigningKeyServiceClient::new(t.clone(), t.config());
     match (args.first().copied(), args.get(1).copied()) {
         (Some("keys" | "key"), None | Some("list" | "ls")) => match svc
@@ -1348,8 +1351,100 @@ pub async fn directory(client: &ApiClient, args: &[&str]) {
             }
         }
         _ => usage(
-            "directory list | create <id> --admin-email EMAIL [--name TEXT] [--owner SLUG] [--days N] [--trust-domain NAME] | delete <id> | keys [rotate] | kubernetes-auth --audience AUD [...] | settings [...]",
+            "directory list | create <id> --admin-email EMAIL [--name TEXT] [--owner SLUG] [--days N] [--trust-domain NAME] | delete <id> | keys [rotate] | kubernetes-auth --audience AUD [...] | settings [...] | bindings|bind|unbind <dir> ...",
         ),
+    }
+}
+
+const BINDINGS_USAGE: &str = "directory bindings <dir> \
+    | bind <dir> directory-admin|directory-auditor <principal> \
+    | unbind <dir> <link>   (<dir>: local for this host's own)";
+
+/// Who holds the directory's roles, and giving or removing one
+/// (spec/19-tenancy.md D101).
+async fn bindings(t: &crate::client::RpcTransport, cmd: &str, args: &[&str]) {
+    use glidex_api::proto::glidex::tenancy::v1::{
+        AddDirectoryBindingRequest, DirectoryServiceClient, ListDirectoryBindingsRequest,
+        RemoveDirectoryBindingRequest,
+    };
+    let svc = DirectoryServiceClient::new(t.clone(), t.config());
+    let Some(id) = args.first().map(|s| s.to_string()) else {
+        return usage(BINDINGS_USAGE);
+    };
+    match cmd {
+        "bindings" => match svc
+            .list_directory_bindings(ListDirectoryBindingsRequest {
+                id,
+                ..Default::default()
+            })
+            .await
+            .map(|r| r.into_owned())
+        {
+            Ok(r) => {
+                for b in &r.bindings {
+                    let p = b.principal.as_option().cloned().unwrap_or_default();
+                    println!(
+                        "  {:<24} {}:{}  {}  {}",
+                        b.role.cyan(),
+                        p.r#type.to_lowercase(),
+                        p.id.unwrap_or_default(),
+                        b.principal_name,
+                        b.id.dimmed()
+                    );
+                }
+            }
+            Err(e) => err(rpc_err(e)),
+        },
+        "bind" => {
+            let (Some(role), Some(p)) = (args.get(1), args.get(2)) else {
+                return usage(BINDINGS_USAGE);
+            };
+            let role = if role.starts_with("role.") {
+                role.to_string()
+            } else {
+                format!("role.{role}")
+            };
+            let principal = match crate::tenancy::principal_ref(p) {
+                Ok(r) => r,
+                Err(e) => return err(e),
+            };
+            match svc
+                .add_directory_binding(AddDirectoryBindingRequest {
+                    id,
+                    role,
+                    principal: principal.into(),
+                    ..Default::default()
+                })
+                .await
+                .map(|r| r.into_owned())
+            {
+                Ok(r) => println!(
+                    "{} {}",
+                    "Bound:".green(),
+                    r.binding
+                        .as_option()
+                        .map(|b| b.id.clone())
+                        .unwrap_or_default()
+                ),
+                Err(e) => err(rpc_err(e)),
+            }
+        }
+        _ => {
+            let Some(link) = args.get(1) else {
+                return usage(BINDINGS_USAGE);
+            };
+            match svc
+                .remove_directory_binding(RemoveDirectoryBindingRequest {
+                    id,
+                    link: link.to_string(),
+                    ..Default::default()
+                })
+                .await
+            {
+                Ok(_) => println!("{}", "Unbound.".green()),
+                Err(e) => err(rpc_err(e)),
+            }
+        }
     }
 }
 

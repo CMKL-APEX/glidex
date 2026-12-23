@@ -187,6 +187,7 @@ name (ids when `/projects` isn't readable).
 | `tenant clusters <t>` / `opt-in <t> --offer TOKEN` / `opt-out <t> --cluster ID` | `TenantService` (D65, D66): at the tenant's directory |
 | `directory keys` / `directory keys rotate` | `SigningKeyService` ([19-tenancy.md](19-tenancy.md) D52, D53): the issuer URL and the token signing keys |
 | `directory list` / `create <id> --admin-email E [--name T] [--owner SLUG] [--days N] [--trust-domain NAME]` / `delete <id>` | `DirectoryService` ([19-tenancy.md](19-tenancy.md) D59): the host's operator; `create` prints the first administrator's invitation link once (owner defaults to `<id>-admin`) |
+| `directory bindings <dir>` / `bind <dir> <directory-admin\|directory-auditor> <principal>` / `unbind <dir> <link>` | `DirectoryService.ListDirectoryBindings` / `AddDirectoryBinding` / `RemoveDirectoryBinding` ([19-tenancy.md](19-tenancy.md) D101) |
 | `admission list` / `set <tenant> [key=value…\|unlimited] [--suspend\|--resume]` / `remove <tenant>` | `AdmissionService` RPCs: which tenants this cluster admits and their caps (spec/19-tenancy.md D9, D19) |
 | `network host-api <net> on\|off` | `PUT /networks/{id}/host_api`: a node NAT network's guests reach this host's API, or not ([29-workload-identity.md](29-workload-identity.md) §15) |
 | `network grant <host-net> [--project P]… [--tenant T]… [--all-projects]` | `PUT /networks/{id}/grants`: who may use a host network, by project or whole tenant (spec/19-tenancy.md D25); the lists replace the current ones |

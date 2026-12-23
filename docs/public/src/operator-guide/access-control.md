@@ -85,9 +85,8 @@ start (and, in a [hosted
 directory](authentication.md#hosting-other-organizations-directories),
 from its first administrator's invitation). After that a
 `directory-admin` gives them to other members of the directory's owner
-tenant through the API (`POST /directories/{id}/bindings`, [REST
-API](../api/rest.md)). A host upgraded from before tenants gave its
-`auditor`s `directory-auditor` once.
+tenant ([Giving roles](#giving-roles)). A host upgraded from before
+tenants gave its `auditor`s `directory-auditor` once.
 
 ## Roles
 
@@ -199,6 +198,24 @@ On a tenant:
 gxctl tenant bind default tenant-admin user:3f0c…
 gxctl tenant bindings default
 ```
+
+On the directory, for the people who run its tenants, users and
+connectors (`directory-admin`) or read them (`directory-auditor`).
+`local` is this host's own directory; a hosted directory goes by its
+id. The person must be a member of the directory's owner tenant (`admin`
+for `local`) first, and giving or removing a role needs a recent login:
+
+```bash
+gxctl tenant add-member admin user:3f0c…
+gxctl directory bind local directory-admin user:3f0c…
+gxctl directory bindings local
+gxctl directory unbind local <link>
+```
+
+A directory always keeps one `directory-admin`: removing the last is
+refused (`last_admin`). `system-admin` runs the cluster's hosts and
+gives no directory role; when you give it to someone who has none,
+`gxctl system-binding add` prints the `directory bind` command that would.
 
 A binding takes effect at once, on every server of a cluster.
 

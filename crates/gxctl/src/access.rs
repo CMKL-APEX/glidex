@@ -654,6 +654,48 @@ fn print_added(l: Option<&Binding>) {
     );
 }
 
+/// `system-admin` brings no directory role (spec/19-tenancy.md D102): say
+/// so when its holder has none on this host's directory, with the command
+/// that gives one. Quiet when the caller can't read the directory's roles.
+async fn hint_directory_admin(client: &ApiClient, b: &Binding) {
+    use glidex_api::proto::glidex::tenancy::v1::{
+        DirectoryServiceClient, ListDirectoryBindingsRequest,
+    };
+    let Some(p) = b.principal.as_option() else {
+        return;
+    };
+    let Ok(svc) = rpc(client, |t| {
+        DirectoryServiceClient::new(t.clone(), t.config())
+    })
+    .await
+    else {
+        return;
+    };
+    let Ok(r) = svc
+        .list_directory_bindings(ListDirectoryBindingsRequest {
+            id: "local".into(),
+            ..Default::default()
+        })
+        .await
+        .map(|r| r.into_owned())
+    else {
+        return;
+    };
+    let holds = r.bindings.iter().any(|d| {
+        d.principal
+            .as_option()
+            .is_some_and(|q| q.r#type == p.r#type && q.id == p.id)
+    });
+    if !holds {
+        println!(
+            "  {} system-admin gives no directory role: to let them manage tenants, users and connectors too, run\n    gxctl directory bind local directory-admin {}:{}",
+            "Note:".yellow(),
+            p.r#type.to_lowercase(),
+            p.id.clone().unwrap_or_default()
+        );
+    }
+}
+
 pub async fn binding(client: &ApiClient, args: &[&str]) {
     let u = "Usage: binding list <project> | add <project> <role> user:<id|email>|team:<id>|token:<id> | remove <project> <binding-id>";
     match (args.first().copied().unwrap_or("list"), args.get(1)) {
@@ -748,7 +790,15 @@ pub async fn system_binding(client: &ApiClient, args: &[&str]) {
                 })
                 .await
             {
-                Ok(r) => print_added(r.into_owned().binding.as_option()),
+                Ok(r) => {
+                    let r = r.into_owned();
+                    print_added(r.binding.as_option());
+                    if let Some(b) = r.binding.as_option()
+                        && b.role == "role.system-admin"
+                    {
+                        hint_directory_admin(client, b).await;
+                    }
+                }
                 Err(e) => err(rpc_err(e)),
             }
         }
