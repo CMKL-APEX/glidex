@@ -18,7 +18,7 @@ export function directoryTabs(host: Record<string, boolean>, readsATenant: boole
   return [
     { id: "overview", label: "Overview", show: true },
     { id: "tenants", label: tenants, show: host.listTenants || host.createTenant || readsATenant },
-    { id: "access", label: "Users & roles", show: host.listUsers || host.listTeams || host.readSystemBindings },
+    { id: "access", label: "Users & roles", show: host.listUsers || host.listTeams || host.readSystemBindings || host.readDirectoryBindings },
     { id: "connectors", label: "Connectors", show: host.listConnectors },
     { id: "policies", label: "Policies", show: host.readPolicy },
     { id: "clusters", label: "Clusters", show: host.readDirectoryClusters },

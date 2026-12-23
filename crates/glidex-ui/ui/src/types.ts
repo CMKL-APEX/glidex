@@ -2118,6 +2118,9 @@ export interface TenantBinding {
 
 export const TENANT_ROLES = ["role.tenant-admin", "role.tenant-auditor"] as const;
 
+/** Roles on a directory (spec/19-tenancy.md D101). */
+export const DIRECTORY_ROLES = ["role.directory-admin", "role.directory-auditor"] as const;
+
 export interface PamSettings {
   allowed_groups?: string[];
 }

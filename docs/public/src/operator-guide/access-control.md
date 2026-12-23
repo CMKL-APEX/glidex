@@ -199,7 +199,8 @@ gxctl tenant bind default tenant-admin user:3f0c…
 gxctl tenant bindings default
 ```
 
-On the directory, for the people who run its tenants, users and
+On the directory (the web UI's **Directory** page, **Users & roles**,
+**Directory roles**), for the people who run its tenants, users and
 connectors (`directory-admin`) or read them (`directory-auditor`).
 `local` is this host's own directory; a hosted directory goes by its
 id. The person must be a member of the directory's owner tenant (`admin`

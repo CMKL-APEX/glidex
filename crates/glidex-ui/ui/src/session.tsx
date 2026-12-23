@@ -38,6 +38,9 @@ const HOST_ACTION_RESOURCE = {
   listTeams: "Directory",
   manageTeams: "Directory",
   readSystemBindings: "Cluster",
+  // Who holds the directory's roles (spec/19-tenancy.md D101).
+  readDirectoryBindings: "Directory",
+  manageDirectoryBindings: "Directory",
   manageSystemBindings: "Cluster",
   readPolicy: "Cluster",
   writePolicy: "Cluster",

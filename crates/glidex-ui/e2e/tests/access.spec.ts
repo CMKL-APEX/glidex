@@ -51,7 +51,7 @@ test("projects: create, members, quotas, delete", async ({ page }) => {
   await page.getByRole("button", { name: "Edit quotas" }).click();
   await page.locator("#quota-vms").fill("5");
   await page.getByRole("button", { name: "Save quotas" }).click();
-  await expect(page.getByText("/ 5")).toBeVisible();
+  await expect(page.getByText("/ 5", { exact: true })).toBeVisible();
   const p = ((await api<{ projects?: any[] }>("/projects")).projects ?? []).find((x) => x.name === PROJECT);
   expect(p.quotas.vms).toBe(5);
 
@@ -208,6 +208,33 @@ test("system roles: grant and remove; no host scope on a standalone host", async
   await expect(row).toHaveCount(1);
   const [b] = await auditor();
   expect(b.resource.type).toBe("Cluster");
+
+  await row.getByRole("button", { name: "Remove" }).click();
+  await expect(row).toHaveCount(0);
+  expect(await auditor()).toHaveLength(0);
+});
+
+// spec/19-tenancy.md D101: directory roles on Users & roles, given and
+// removed like system roles.
+test("directory roles: grant and remove", async ({ page }) => {
+  const me = await api("/auth/whoami");
+  const dirId = me.user.directory_id || "local";
+  const auditor = async () =>
+    ((await api<{ bindings?: any[] }>(`/directories/${dirId}/bindings`)).bindings ?? []).filter(
+      (b) => b.role === "role.directory-auditor" && b.principal?.id === me.user.id,
+    );
+  for (const b of await auditor()) await del(`/directories/${dirId}/bindings/${b.id}`);
+
+  await page.goto("/directory/access");
+  const card = page.locator("section", { has: page.getByRole("heading", { name: "Directory roles" }) });
+  // The first administrator's own directory-admin, from the first start.
+  await expect(card.locator("tbody tr", { hasText: "directory-admin" }).first()).toBeVisible();
+  await card.locator("select").nth(0).selectOption("role.directory-auditor");
+  await card.locator("select").nth(2).selectOption(me.user.id);
+  await card.getByRole("button", { name: "Add role" }).click();
+  const row = card.locator("tbody tr", { hasText: "directory-auditor" });
+  await expect(row).toHaveCount(1);
+  expect(await auditor()).toHaveLength(1);
 
   await row.getByRole("button", { name: "Remove" }).click();
   await expect(row).toHaveCount(0);
