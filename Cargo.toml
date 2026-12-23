@@ -21,7 +21,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.0.10-dev"
+version = "0.0.10-rc2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/CMKL-APEX/glidex"
@@ -38,9 +38,9 @@ strip = true
 # The libraries shared with hyperstor (glidex-auth, -authd, -ops,
 # -raftstore, -tls, -topology, -trust) live in glidex-commons, pinned at one release
 # tag for all of them (README.md there, "Using it").
-glidex-api = { path = "crates/glidex-api", version = "0.0.10-dev" }
+glidex-api = { path = "crates/glidex-api", version = "0.0.10-rc2" }
 glidex-auth = { git = "https://github.com/CMKL-APEX/glidex-commons", tag = "v0.3.0", version = "0.3.0" }
-glidex-hv-client = { path = "crates/glidex-hv-client", version = "0.0.10-dev" }
+glidex-hv-client = { path = "crates/glidex-hv-client", version = "0.0.10-rc2" }
 glidex-ops = { git = "https://github.com/CMKL-APEX/glidex-commons", tag = "v0.3.0", version = "0.3.0" }
 glidex-raftstore = { git = "https://github.com/CMKL-APEX/glidex-commons", tag = "v0.3.0", version = "0.3.0" }
 glidex-tls = { git = "https://github.com/CMKL-APEX/glidex-commons", tag = "v0.3.0", version = "0.3.0" }
