@@ -22,7 +22,7 @@ glidex/
 ├── packaging/        systemd units, polkit rule, PAM file, config example
 ├── scripts/          CI lint and dev/test helpers
 ├── LICENSES/         MIT and Apache-2.0 texts, COPYRIGHT
-└── .github/workflows CI: rust.yml, docs.yml
+└── .github/workflows CI: rust.yml, docs.yml; publish.yml (crates.io), release.yml (release files)
 ```
 
 ## Crates
@@ -35,15 +35,15 @@ Every crate is in `crates/` and listed in the workspace
 | `glidex-control-plane` | lib + bin | The server: REST and RPC API, auth and Cedar authorization, the store, controllers, hypervisor drivers, scheduler, clustering, metering. | See [below](#glidex-control-plane) | Run as a service; its tests |
 | `gxctl` | bin | The CLI: VMs, networks, storage, directory, tenancy and clusters over the control plane's RPC API, as an interactive shell or one command at a time. Published to crates.io. | `main.rs`, `client.rs`, one file per area | The user, on a host or any other machine |
 | `glidex-api` | lib | The RPC API: protos, generated messages, services and clients, and the RPC table. | `build.rs`, `proto/` | Control plane (server), `gxctl` (client); the UI through generated TypeScript |
-| `glidex-vm-shim` | lib + bin | Per-VM supervisor: parent of the hypervisor, owner of its console (PTY, console socket, log) and exit record. The library half holds the file formats (`launch.json`, `instance.json`) and the `shim.sock` client. | `supervisor.rs`, `proxy.rs` (console), `replay.rs`, `launch.rs`, `state.rs`, `client.rs` | Started by the control plane, one per VM |
-| `glidex-hv-client` | lib | Blocking clients for Cloud Hypervisor's HTTP API and QEMU's QMP, and KVM's CPUID with the migration fit check. | `ch.rs`, `qmp.rs`, `stats.rs`, `cpuid.rs` | Shim and control plane |
+| `glidex-vm-shim` | lib + bin | Per-VM supervisor: parent of the hypervisor, owner of its console (PTY, console socket, log) and exit record. The library half holds the file formats (`launch.json`, `instance.json`) and the `shim.sock` client. | `supervisor.rs`, `proxy.rs` (console), `replay.rs`, `launch.rs`, `state.rs`, `client.rs`, `vsock_relay.rs` (Cloud Hypervisor's hybrid vsock to `glidex-metad`) | Started by the control plane, one per VM |
+| `glidex-hv-client` | lib | Blocking clients for Cloud Hypervisor's HTTP API and QEMU's QMP, and KVM's CPUID with the migration fit check. | `ch.rs`, `qmp.rs`, `stats.rs`, `cpuid.rs`; `arm_id.rs` (aarch64's ID registers and their fit), `events.rs` (Cloud Hypervisor's event monitor: a send's passes), `vmm.rs` (which VMM a node runs, from the installer's record) | Shim and control plane |
 | `glidex-ovs` | lib | Everything Glidex does to the host network: OVS install, bridges, uplinks, NAT, VM ports, VFIO and SR-IOV, meters, the metadata endpoint's datapath. Depends on no other Glidex crate. | `bridge.rs`, `uplink.rs`, `nat.rs`, `vm_port.rs`, `vfio.rs`, `sriov.rs`, `metadata.rs`, `install.rs` | `glidex-netd`, `glidex-ovn`, `glidex-metad`, `glidex-install`, control plane |
 | `glidex-ovn` | lib | OVN northbound database as Glidex uses it: a desired state and a `sync` that touches only rows Glidex owns. | `lib.rs`, `view.rs` | Control plane (cluster networks) |
 | `glidex-dpu` | lib | A BlueField DPU as Glidex uses it (spec/31-dpu.md): `ovs-vsctl` and `virtnet` command builders for VM ports on OVS-DOCA, probe parsing, VF allocation. Depends on no other Glidex crate. | `ovs.rs`, `virtnet.rs`, `probe.rs`, `alloc.rs` | `glidex-dpu-agent`, `glidex-netd` |
 | `glidex-dpu-agent` | lib + bin | The agent on a BlueField DPU (spec/31-dpu.md §10.2): `glidex-dpu` behind the netd-style protocol over mutual TLS; the library is its protocol and netd's client. | `proto.rs`, `server.rs`, `client.rs`, `tls.rs` | `glidex-netd` |
 | `glidex-netd` | lib + bin | Root network helper daemon wrapping `glidex-ovs`; the library is its wire protocol and client. | `proto.rs`, `client.rs`, `server.rs`, `store.rs` (its own state), `supervisor.rs` (dnsmasq), `boot.rs` | Control plane (client), installer |
 | `glidex-stord` | lib + bin | Root storage helper for LVM-thin datastores; protocol and client in the library. | `proto.rs`, `client.rs`, `server.rs`, `lvm.rs`, `devices.rs` (per-VM `DeviceAllow=`) | Control plane |
-| `glidex-metad` | lib + bin | The metadata endpoint guests reach at `169.254.169.254`: checks each request, then asks the control plane over `metad.sock`, naming only the VM port's peer address. Holds no key. | `lib.rs` (routes, rate limit), `main.rs` | Run as a service, fed by netd's rules |
+| `glidex-metad` | lib + bin | The metadata endpoint guests reach at `169.254.169.254`: checks each request, then asks the control plane over `metad.sock`, naming only the VM port's peer address. Holds no key. | `lib.rs` (routes, rate limit), `main.rs`, `vsock.rs` (the host's vsock listener, for QEMU guests) | Run as a service, fed by netd's rules |
 | `glidex-meta` | bin | The guest helper: in a VM, relays `169.254.169.254:80` to the host over vsock (port 8775), where `glidex-metad` answers for the VM the device belongs to. Only std and libc, built static (musl) for x86_64 and aarch64 (`scripts/build-guest-helper.sh`); the control plane puts it on the seeds it generates, with its unit `glidex-meta.service`, and each release carries both. | `main.rs`, `glidex-meta.service` | Runs in guests, not on the host |
 | `glidex` | lib | The crates.io umbrella: re-exports the library crates above, each behind a feature of its name (`api` by default, `client`, `full`). Holds no code of its own. | `lib.rs` | Users of the libraries from crates.io |
 | `glidex-ui` | bin + web app | The Rust binary serves the built UI and proxies `/api` to the control plane; `ui/` is the Vite + React app; `kit/` a copy of glidex-commons' `@glidex/ui-kit` at the pinned tag (`scripts/ui-kit-sync.sh`); `e2e/` its Playwright suite. | `src/main.rs`, `src/home.rs`, `src/tailscale.rs` | Run as a service |
@@ -55,10 +55,10 @@ start reading it.
 
 ### Shared with hyperstor: glidex-commons
 
-Six libraries, and the web UI kit, live in their own repository,
+Seven libraries, and the web UI kit, live in their own repository,
 [glidex-commons](https://github.com/CMKL-APEX/glidex-commons), because
 hyperstor uses them too. The workspace pins one release tag of it for all
-six (`[workspace.dependencies]` in `Cargo.toml`); they keep their names,
+seven (`[workspace.dependencies]` in `Cargo.toml`); they keep their names,
 so code uses them as before. A change to them is a glidex-commons pull
 request and a release, then a pull request here moving the tag; to try
 one first, point Cargo at a local checkout with an uncommitted `[patch]`
@@ -73,6 +73,7 @@ one first, point Cargo at a local checkout with an uncommitted `[patch]`
 | `glidex-tls` | lib | HTTPS listeners, self-signed certificates, reloadable certificates chosen by SNI, client trust, the node's Tailscale certificates. | `lib.rs`, `tailscale.rs` | Control plane, `gxctl`, `glidex-ui`, installer |
 | `glidex-trust` | lib | The cluster side of trust with another organization's directory, with no records of its own: offer tokens, signed peer assertions and pinned requests, the feed and reports, checks of a redeem and of a directory's tokens; feature `fake`, a directory in-process for tests. | `wire.rs`, `peer.rs`, `key.rs`, `client.rs`, `cluster.rs`, `tokens.rs`, `feed.rs`, `fake.rs` | Control plane (`trust.rs`, `api/trust.rs`, `api/trusted_login.rs`); hyperstor's management service |
 | `glidex-raftstore` | lib | A replicated ReDB store on openraft: transactions recorded as write sets, applied as bytes on every member; waits that don't stall a Tokio worker; an in-process test cluster. | `store.rs`, `raft/`, `wait.rs`, `testing.rs` | Control plane (`store/`, `cluster/raft/`); hyperstor's map service |
+| `glidex-ops` | lib | Long operations as records in a `glidex-raftstore` table (34-operations.md): the `{meta, spec, status}` record, start (a retried start answers the running one), cancel, update and prune; each project brings its own kinds (`Work`) and runner. | `lib.rs` | Control plane (`operations/`); hyperstor |
 
 ## Processes
 
@@ -96,6 +97,7 @@ one first, point Cargo at a local checkout with an uncommitted `[patch]`
 
 | Binary | Runs as | Started by | Notes |
 |---|---|---|---|
+| `glidex-image-check` | `glidex-check` | `glidex-image-check@<image id>.service`, a oneshot the control plane starts (allowed by the polkit rule) | Built from the control plane's crate (`bin_image_check.rs`): runs `qemu-img` on a downloaded image, confined to its work directory (36-image-service.md I5). |
 | `glidex-control-plane` | `glidex` | `glidex-control-plane.service` | REST and RPC on `:8841`, `/run/glidex-cp/api.sock` (local users) and `/run/glidex-cp/ui.sock` (the UI); node API on `:8842` in a cluster. A few flags run a one-off recovery and exit (`--force-new-cluster`, `--leave-removed`, `--detach-offline`). |
 | `glidex-vm-shim` | `glidex` | `glidex-vm@<id>.service`, in `glidex-vms.slice`, started and stopped by the control plane through systemd (allowed by a polkit rule) | `--vm <id> --dir /run/glidex-cp/vms/<id>`. Kernel extraction jobs use the same template (`glidex-vm@extract-<uuid>`). `glidex-vm-shim --kvm-cpuid` also runs once per boot, as root, from `glidex-kvm-cpuid.service`. |
 | `glidex-ui` | `glidex-ui` | `glidex-ui.service` | `:5173`. `--dev` runs the Vite dev server instead. |
@@ -194,18 +196,21 @@ are in `tests/`; the Cedar schema and shipped policies in `policies/`.
 | | `api/metad.rs` | The router on `metad.sock`: finds the running VM on this node behind a VM port's peer address and answers `glidex-metad` for it. |
 | Service layer | `service/` | One transport-neutral function per operation (`service::storage::move_disk`, …). Every decision is made here, so REST and RPC can't drift apart. `ServiceError` carries the stable error code both transports send. |
 | Admission | `state.rs` | `VmManager`: validates and writes desired state, then wakes the controllers. |
-| Controllers | `controller/` | Level-triggered loops on one work queue (`queue.rs`): `vm.rs`, `disk.rs`, `image.rs`, `network.rs`, `ovn.rs`, `placement.rs`, `extract.rs`, `image_cache.rs`, `store_copies.rs`; `startup.rs` for adoption at start. |
+| Controllers | `controller/` | Level-triggered loops on one work queue (`queue.rs`): `vm.rs`, `disk.rs`, `image.rs`, `network.rs`, `ovn.rs`, `placement.rs`, `extract.rs`, `image_cache.rs`, `store_copies.rs`; `startup.rs` for adoption at start. Live migration: `migration.rs` (what may move where), `migration_source.rs` and `migration_target.rs` (each end's steps); `checkpoint.rs` takes and removes a VM's checkpoints. |
+| Long operations | `operations/` | Records of actions that outlive a request, on `glidex-ops` (34-operations.md): the leader's runner (`runner.rs`) and one file per kind (`migrate.rs`, `move_disk.rs`, `import_image.rs`, `evacuate.rs`, `detach.rs`, `rotate_ca.rs`). |
+| Sandboxes | `sandbox/` | Checkpoints of a running VM and the forks restored from them (33-agent-sandboxes.md): `checkpoint.rs`, `fork_dir.rs` (a fork's restore directory). |
 | Store | `store/` | `db.rs`: Glidex's tables (`tables!`) on `glidex-raftstore`. `mod.rs`: the VM envelopes, events, `SCHEMA_VERSION` and `migrate`. Locks held across a store write are taken through `glidex_raftstore::wait` (see [Contributing](contributing.md#rust)). |
-| Cluster | `cluster/` | Membership, join tokens, node PKI and CA rotation, server and agent runtimes, import and departure; `cluster/raft/` wires `glidex-raftstore` to Glidex's schema. |
+| Cluster | `cluster/` | Membership, join tokens, node PKI and CA rotation, server and agent runtimes, import and departure, leadership transfer (`transfer.rs`); `cluster/raft/` wires `glidex-raftstore` to Glidex's schema. |
 | Scheduling | `scheduler.rs`, `node.rs`, `topology.rs`, `pci.rs` | Where a VM runs (decided once, then sticky), nodes, the NUMA summary the scheduler needs (read through `glidex-topology`), PCI devices and pools. |
-| VM instances | `instance/`, `hypervisor/`, `paths.rs`, `devaccess.rs` | Running the shim (`instance/runner.rs`: a systemd unit, or detached for dev runs and tests), liveness; drivers turning a VM config into a Cloud Hypervisor, QEMU or Pylon command line (`cloud_hypervisor.rs`, `qemu.rs`, `pylon.rs`); per-VM runtime directories. |
-| Images and disks | `images/`, `cloud_init.rs`, `credentials.rs` | Catalog, verified download, firmware, kernel extraction (`extractor.rs`, the appliance), disk create/resize/extend, spare files (`spare.rs`); cloud-init seeds; guest credentials. |
+| VM instances | `instance/`, `hypervisor/`, `paths.rs`, `devaccess.rs`, `vsock.rs` | Running the shim (`instance/runner.rs`: a systemd unit, or detached for dev runs and tests), liveness; drivers turning a VM config into a Cloud Hypervisor, QEMU or Pylon command line (`cloud_hypervisor.rs`, `qemu.rs`, `pylon.rs`); per-VM runtime directories; each VM's vsock device and CID (`vsock.rs`). |
+| Images and disks | `images/`, `image_settings.rs`, `bin_image_check.rs`, `cloud_init.rs`, `credentials.rs` | Catalog, verified download, firmware, kernel extraction (`extractor.rs`, the appliance), disk create/resize/extend, spare files (`spare.rs`); the images' home setting (`images.home`); the confined image check's binary; cloud-init seeds; guest credentials. |
 | Datastores | `datastore/` | Datastore records, the driver trait with file (`dir`, `shared-dir`), LVM and hyperstor drivers (`file.rs`, `lvm.rs`, `hyperstor.rs`), probing on each node. |
 | Networking | `network.rs`, `ipam.rs`, `router.rs`, `ovn_settings.rs` | VM networks and the `glidex-netd` client, cluster IPAM, VPC routers, OVN settings. |
 | Authentication | `auth/` | Principals from peer uid, sessions, tokens and passkeys; the bridge to Cedar. |
 | Authorization | `authz.rs`, `policies/` | Glidex's Cedar `Model` (entities, roles, break-glass) over `glidex-auth`'s engine. `glidex.cedarschema` declares every action and its groups; `base.cedar` and `roles.cedar` are the shipped policies and role templates. |
 | Tenancy and directories | `tenancy.rs`, `tenants.rs`, `directory/`, `trust.rs` | Projects and quotas; tenants and admissions, a directory's settings (self-service tenants, the tenant label) and automatic admissions; directory connectors (PAM, OIDC, presets), invitations, SCIM, pull sync (Google Workspace in `google_directory.rs`), federation and token exchange, signing keys (`issuer.rs`), VMs' workload identity tokens (`workload.rs`); trust between clusters and directories. |
 | Metering | `metering/` | Samplers and sources, the hourly exactly-once ledger, rates, retention, queries. |
+| Metrics | `metrics.rs` | `GET /metrics` for Prometheus: each server's own Raft view, and the leader's cluster-wide gauges (37-metrics.md). |
 | Configuration | `config.rs`, `serve.rs`, `restart.rs` | `/etc/glidex/control-plane.json` (or `GLIDEX_CONFIG`), the listeners, restarting into another mode. |
 | Shared types | `models.rs` | VM spec, status and phases, and other internal types. |
 
@@ -218,8 +223,8 @@ when built here, crates.io's same version when published); its tests serve a rea
 (a dev-dependency). `src/main.rs` holds the interactive shell (rustyline) and the
 dispatch; each area has its own file (`vm.rs`, `storage.rs`,
 `network.rs`, `access.rs`, `cluster.rs`, `host.rs`, `directory.rs`,
-`tenancy.rs`, `usage.rs`, `admin.rs`; `dirlogin.rs` for logging in at a
-directory). `client.rs` has the REST client
+`tenancy.rs`, `usage.rs`, `admin.rs`, `op.rs` for long operations,
+`dpu.rs` for DPUs; `dirlogin.rs` for logging in at a directory). `client.rs` has the REST client
 and the Connect transport that carries the generated RPC clients over
 gxctl's own connection; `config.rs` the login profiles; `console.rs`
 the console attach loop. Only the global options are clap; commands
@@ -276,10 +281,11 @@ holds what the installer puts on a host:
 | File | What |
 |---|---|
 | `glidex-control-plane.service.in`, `glidex-vm@.service.in` | Control plane and per-VM units; `@USER@` and `@BIN@` filled in by the installer. |
+| `glidex-image-check@.service.in` | One confined run of `glidex-image-check` per downloaded image, as `glidex-check`, seeing only its work directory. |
 | `glidex-vms.slice` | Slice for every VM unit. |
 | `glidex-ui.service`, `glidex-netd.service`, `glidex-stord.service`, `glidex-authd.socket`, `glidex-authd.service`, `glidex-metad.service`, `glidex-vfio-boot.service`, `glidex-kvm-cpuid.service` | The other units. |
 | `glidex-pylond.service` | Pylon's `pylond`, installed only with `--with-pylon`. |
-| `50-glidex-vm.rules.in` | Polkit rule: the control plane's user may start, stop and kill its own `glidex-vm@` units, nothing else. |
+| `50-glidex-vm.rules.in` | Polkit rule: the control plane's user may start, stop and kill its own `glidex-vm@` and `glidex-image-check@` units, nothing else. |
 | `glidex.pam` | PAM service for `glidex-authd`. |
 | `control-plane.json.example` | Every control plane setting with its default; a test keeps it loadable. |
 
@@ -323,5 +329,5 @@ holds what the installer puts on a host:
 | A hypervisor command line | `crates/glidex-control-plane/src/hypervisor/cloud_hypervisor.rs`, `qemu.rs`, `pylon.rs` |
 | What happens on the host network | `crates/glidex-ovs/src/`, behind `glidex-netd` |
 | A systemd unit | `packaging/` |
-| A CI job | `.github/workflows/rust.yml`, `docs.yml` |
+| A CI job | `.github/workflows/rust.yml`, `docs.yml`; `publish.yml` (crates.io), `release.yml` (files attached to a release) |
 | The design behind any of these | The `spec/…` reference in the file's `//!` header |

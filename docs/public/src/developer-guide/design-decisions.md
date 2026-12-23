@@ -13,24 +13,12 @@ compares with other products, see [Glidex compared](comparison.md).
 Decisions live in the design specs in
 [`spec/`](https://github.com/CMKL-APEX/glidex/tree/main/spec), not in this
 book. Each spec has a decision table near the top, with a number, the
-decision and the reason:
-
-| Spec | Numbering |
-|---|---|
-| [12-reconciliation.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/12-reconciliation.md) | D1–D20 |
-| [14-clustering.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/14-clustering.md) | D1–D22 |
-| [11-security.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/11-security.md) | decisions 1–19 |
-| [19-tenancy.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/19-tenancy.md) | D1–D71 |
-| [18-grpc.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/18-grpc.md) | G-D1–G-D12 |
-| [24-storage.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/24-storage.md) | S1–S19 |
-| [09-networking.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/09-networking.md) | decisions 1–10 |
-| [23-kernel-boot.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/23-kernel-boot.md) | K1–K13 |
-| [22-host-topology.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/22-host-topology.md) | H1–H19 |
-| [27-gpu-vms.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/27-gpu-vms.md) | G1–G10 |
-| [13-metering.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/13-metering.md) | D1–D18 |
-| [25-passkeys.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/25-passkeys.md) | P1–P6 |
-| [21-tailscale-tls.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/21-tailscale-tls.md) | T1–T11 |
-| [17-gxctl-auth.md](https://github.com/CMKL-APEX/glidex/blob/main/spec/17-gxctl-auth.md) | A1–A9 |
+decision and the reason. Each spec numbers its own decisions, from 1 on,
+and new ones continue from its last; the prefix differs between specs
+(`D8` in 14-clustering.md, `S12` in 24-storage.md, `G-D3` in 18-grpc.md,
+plain numbers such as decision 21 in 32-live-migration.md). The
+[spec index](https://github.com/CMKL-APEX/glidex/blob/main/spec/README.md)
+lists the specs.
 
 The numbers are scoped to their spec, so "D8" alone is ambiguous. The
 specs write `12-reconciliation.md D8`, and so does this page. Where the
@@ -359,8 +347,8 @@ leadership while no leader committed held the lane, and two control
 planes never finished starting (PR #269). Its read barrier and its
 proposal now give up after a few election timeouts.
 
-openraft 0.9 gives an append one heartbeat to arrive and resends one
-that doesn't, for ever: one large entry stopped the log on every
+openraft (0.9, when this was settled) gives an append one heartbeat to
+arrive and resends one that doesn't, for ever: one large entry stopped the log on every
 follower. So a write set is at most 1 MiB, an append carries at most 4
 entries, the Raft endpoints take that much (once the peer is known),
 and the heartbeat is 1 s, with elections in 3–6 s (14-clustering.md
@@ -437,8 +425,10 @@ elsewhere, rejected without fencing (14-clustering.md §2, D8).
 
 **Consequences.** When a host dies, its VMs are `Unknown` until an
 operator acts. A VM whose disks are all on shared datastores can then be
-placed again after `node forget --fenced` (24-storage.md S10). Fencing and
-automatic evacuation are later work (§18). See
+placed again after `node forget --fenced` (24-storage.md S10). While a
+host still runs, `gxctl node evacuate` moves its running VMs off it, one
+live migration each (34-operations.md OP4). Fencing and automatic
+evacuation of a dead host are later work (§18). See
 [Clusters](../operator-guide/clusters.md).
 
 ## API
@@ -592,7 +582,7 @@ passkeys, capability checks) stay in the control plane and the UI.
 ### Shared libraries in glidex-commons
 
 **Decision.** The libraries glidex and hyperstor both use (`glidex-auth`,
-`glidex-authd`, `glidex-raftstore`, `glidex-tls`, `glidex-topology`,
+`glidex-authd`, `glidex-ops`, `glidex-raftstore`, `glidex-tls`, `glidex-topology`,
 `glidex-trust`) and the UI kit live in their own repository,
 [glidex-commons](https://github.com/CMKL-APEX/glidex-commons), with
 their history and names. Both projects pin one release tag of it; the UI
@@ -816,13 +806,17 @@ host CSI plugins yet (S1).
   "glidex never mounts" shared filesystems (S1), and README goal 4 asks
   for minimal host dependencies.
 
-**Consequences.** Moving a VM is explicit and offline, and needs every
-disk on a shared datastore (S10). Exactly one node acts on a volume's
+**Consequences.** Moving a VM is explicit. A stopped VM moves when every
+disk is on a shared datastore (S10); a running Cloud Hypervisor VM moves
+live when every disk is on hyperstor (`gxctl migrate`,
+32-live-migration.md), and checkpoints and forks of one are built too
+(33-agent-sandboxes.md SB1). Exactly one node acts on a volume's
 files at a time, its **worker** (S6), and Glidex takes its own lock file
 on shared volumes, because placement alone can't stop a partitioned node
 that kept running (S16). Mount points must live under `/srv/glidex`
-(S11). Block volumes are raw, grow and never shrink (S19). Live
-migration, snapshots and per-datastore quotas are out of scope for now.
+(S11). Block volumes are raw, grow and never shrink (S19). Automatic
+failover, disk snapshots and per-datastore quotas are out of scope for
+now.
 See [Datastores](../operator-guide/datastores.md).
 
 ## Images
