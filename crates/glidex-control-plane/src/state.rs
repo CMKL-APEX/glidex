@@ -7474,6 +7474,32 @@ impl VmManager {
         Ok(img)
     }
 
+    /// Records this node's copy of a finished upload it staged, before the
+    /// image is written `Ready`: a leader without the file that saw it
+    /// `Ready` with no copy anywhere would mark it `Missing`.
+    fn record_staged_copy(
+        &self,
+        id: &str,
+        finished: &crate::images::upload::Finished,
+    ) -> Result<(), VmManagerError> {
+        use crate::controller::image_cache::{CachePhase, CacheRow};
+        self.put_cache_row(
+            id,
+            Some(CacheRow {
+                phase: CachePhase::Ready,
+                bytes: finished.file_size,
+                verified_at: crate::tenancy::now(),
+                error: String::new(),
+                extracted: None,
+                home: false,
+                raw_sha256: None,
+                volume: None,
+                derived: false,
+                idle: false,
+            }),
+        )
+    }
+
     /// Whether `img`'s bytes are staged on this node.
     fn staged_here(&self, img: &crate::images::Image) -> bool {
         img.upload
@@ -7602,7 +7628,13 @@ impl VmManager {
             .into());
         }
         let done = if self.staged_here(&img) {
-            self.images.finish_upload_files(&img).await
+            match self.images.finish_upload_files(&img).await {
+                Ok(f) => self
+                    .record_staged_copy(id, &f)
+                    .map(|()| f)
+                    .map_err(|e| ImageError::Io(e.to_string())),
+                Err(e) => Err(e),
+            }
         } else {
             let path = format!("/cluster/v1/uploads/{}/finish", img.id);
             match self
@@ -7730,6 +7762,8 @@ impl crate::cluster::runtime::NodeHandlers for HandlersOf {
                 .finish_upload_files(&img)
                 .await
                 .map_err(upload_err)?;
+            m.record_staged_copy(id, &finished)
+                .map_err(|e| (500, e.to_string()))?;
             serde_json::to_value(finished).map_err(|e| (500, e.to_string()))
         })
     }

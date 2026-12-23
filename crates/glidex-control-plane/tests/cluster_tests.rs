@@ -4022,6 +4022,8 @@ async fn a_shared_datastore_serves_every_node_and_its_disks_follow_their_vm() {
     );
     let file = dir.join("disks").join(format!("{id}.qcow2"));
     wait_for("the disk's file", || async { file.exists() }).await;
+    // The file appears before the create ends; until then a VM is refused.
+    disk_created(&server, &id).await;
 
     // A VM on the agent takes it: its worker becomes the agent; the disk
     // stays bound to no node.
