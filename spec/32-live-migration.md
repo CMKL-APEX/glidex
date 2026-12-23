@@ -1,6 +1,6 @@
 # Migration: starting a stopped VM on another host, then moving a running one
 
-**Status: LM0–LM5 built; LM6 in progress (all but M8 passed; M8 deferred)** (tracked in #573). LM0, the cold move, comes first: it needs only
+**Status: LM0–LM5 built; LM6's checks passed but M8 (deferred); LM7 built, its M11 refused on the aarch64 hosts as it should be (§14); LM8 tasks 1–3 built, task 4 (M11 again on the aarch64 hosts) not run yet** (tracked in #573). LM0, the cold move, comes first: it needs only
 glidex, and most of it exists. Live migration (LM1–LM6) needs hyperstor
 work first, which its issues track (§7). §0 records what was checked
 while writing this. Items marked **(verify)** are checked on hosts in
@@ -310,7 +310,11 @@ without moving anything. The VM:
 - has no dedicated CPUs and no NUMA policy (decision 17);
 - has a target that is `Ready`, whose CPU fits the VM (§9), with a
   Cloud Hypervisor release the source can send to (decision 10), and
-  room for the VM's CPU and memory (hugepages too, when the VM uses them).
+  room for the VM's CPU and memory (hugepages too, when the VM uses them);
+- if it has a vsock device, has a target at feature level 7 or above,
+  whose release runs the vsock relay: on an older node the move would
+  work but the guest would get no metadata or tokens (#930, `controller/migration.rs`
+  `vsock_target_refusal`, test `a_vsock_guest_is_refused_a_node_without_the_relay`).
 
 ## 6. The relay
 

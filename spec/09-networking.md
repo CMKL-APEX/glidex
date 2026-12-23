@@ -4,7 +4,8 @@
 ports (2026-11-04), loose and strict `rp_filter` (2026-11-05);
 hyperstor's check with endpoints not run yet. M10, port security on
 host bridges (§9.1): built (the default rules, `port_security: false`,
-`allowed_addresses`); not run on a host yet.** The design questions are decided (§1).
+`allowed_addresses`); its OVS test passed on the single-A100 host
+(2026-11-14, §0); netd with VMs on a host not run yet.** The design questions are decided (§1).
 This document is the implementation spec: component boundaries, wire
 protocol, data models, host commands, and milestones with acceptance
 tests (§15). §0 records what was verified on a real host and what host
