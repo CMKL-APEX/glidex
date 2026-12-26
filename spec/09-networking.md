@@ -155,7 +155,7 @@ during the milestone that uses them.
 | 26 | Host routes, not a prefix (#975) | **The RoCE address is a `/32` (`/128`) with `noprefixroute`, plus a host route to each peer through the uplink's interface** (§8.7.2). | A prefix shared with the host address on the OVS internal interface gives the subnet two routes. TCP could then leave by the Linux bridge, and OVS would take the replies (§8.6's problem). Host routes send RDMA's route lookup to the GID's netdev and leave all other traffic as it is. |
 | 27 | Permanent neighbour entries kept by netd (#975) | **One permanent entry per peer on the uplink's interface**, marked with protocol `glidex` and recorded in `roce`, kept from the peer list (§8.7.3) and restored at start. The kernel's dynamic entries there are replaced; another manager's permanent entries are a conflict unless `roce.adopt`. | ARP replies to that interface go to OVS, so dynamic entries stay `FAILED`. Entries kept by hand in netplan break silently when a MAC changes or a host joins. |
 | 28 | Who knows the peers (#975) | **The control plane.** Each node publishes its RoCE address and MAC in `status.roce`, and each node's control plane sends its netd the peers in the same subnet (`ensure_roce_peers`). netd applies the list as the whole set. | netd is a per-host daemon with no cluster view. The node records already replicate, and per node, what each host reports about itself. |
-| 29 | The NIC's PFC and trust (#975) | **Optional `roce.dcb`, applied with iproute2's `dcb`** to each physical port under the uplink, with the previous values recorded in `dcb_saved` and put back when cleared (§8.7.4). | netplan can't set them, and they must match the switch's policy, so glidex applies only what it is given. `dcb` avoids a vendor tool, and recording the values follows §8.6.6. |
+| 29 | The NIC's PFC and trust (#975) | **Optional `roce.dcb`, applied with iproute2's `dcb`** to each physical port under the uplink, set to DCBX host mode first and changed one bond member at a time, with the previous values recorded in `dcb_saved` and put back when cleared (§8.7.4). | netplan can't set them, and they must match the switch's policy, so glidex applies only what it is given. `dcb` avoids a vendor tool, and recording the values follows §8.6.6. |
 | 30 | RoCE on an untagged network at all (#975) | **Supported, as an opt-in uplink setting.** A tagged VLAN remains the preferred layout and needs nothing from glidex. | Some sites carry RoCE only on the hosts' untagged network, and the layout was measured to work with these settings (§8.7). |
 
 ## 2. Background
@@ -591,7 +591,7 @@ ReDB tables with JSON values:
 | `source_tables` | ifname | the routing table number given to the port (§8.6.3) |
 | `arp_saved` | ifname | the `arp_ignore` and `arp_announce` the port had before netd set them (§8.6.6) |
 | `roce` | `bridge/uplink` | the address netd added, the peers it was given (node, address, MAC), and the routes and neighbour entries it made for them (§8.7.2, §8.7.3) |
-| `dcb_saved` | ifname | the PFC, trust and DSCP mappings the port had before netd set them (§8.7.4) |
+| `dcb_saved` | ifname | the DCBX mode, PFC, trust and DSCP mappings the port had before netd set them (§8.7.4) |
 
 ### 7.5 Configuration (`/etc/glidex/netd.json`, optional)
 
@@ -1158,19 +1158,46 @@ DSCP. It uses `dcb apptrust` only on a driver that implements it.
 mappings. When the port had PCP trust before, that means deleting every
 DSCP entry, including the ones the driver listed itself.
 
-**DCBX mode.** Changing DCBX settings switches the port to host mode
-(`mlx5e_dcbnl_switch_to_host_mode`), which takes DCBX from the NIC's
-firmware agent. Whether the firmware's LLDP agent later overrides
-host-set PFC, on hosts where it is enabled, is the host check's to show
-(M11) **(verify** on the ConnectX hosts**)**.
+**DCBX mode.** A ConnectX port is either in host mode or controlled by
+the NIC's firmware DCBX agent. When that agent receives LLDP and is
+willing, it takes the switch's PFC settings and overwrites the host's.
+Setting PFC or a DSCP mapping does **not** move a port to host mode on
+mlx5: only an explicit DCBX change does (`mlx5e_dcbnl_setdcbx`, the one
+caller of `mlx5e_dcbnl_switch_to_host_mode`). So, before setting
+anything, netd reads `dcb dcbx show dev <port>`. When `host` is
+missing, it records the mode in `dcb_saved` and runs
+`dcb dcbx set dev <port> host <versions>`, keeping the `cee` and `ieee`
+the port reported, since mlx5 keeps exactly the bits it is given.
+Restoring puts the old mode back.
+Checked on a ConnectX-6 host: with the firmware's LLDP agent off
+(`mlxconfig`'s `LLDP_NB_RX_MODE` and `LLDP_NB_TX_MODE` `OFF`), the
+driver reports host mode and nothing overrides host-set PFC.
+
+**Changing PFC flaps the link.** When a port's set of PFC priorities
+changes, mlx5 takes the link down and up (`mlx5e_dcbnl_ieee_setpfc`
+calls `mlx5_toggle_port_link`). So netd:
+- writes PFC only on a port whose values differ;
+- changes one bond member at a time, and waits for it to be back in the
+  bond (`/proc/net/bonding`, or the bond's `ip -d link` details) before
+  the next, up to 30 s, reporting a member that doesn't return;
+- restores the same way.
 
 - Before the first change, netd records each port's values in
   `dcb_saved` (§7.4). It puts them back when `dcb` or `roce` is cleared,
   or the uplink is deleted, as §8.6.6 does with `arp_saved`.
 - Each pass sets them again if something else changed them, and reports
   that it did.
-- The values must match the switch's policy. glidex can't check that.
-  On an untagged network the trust must be DSCP, because there is no
+- The values must match the switch's policy. PFC set only on the host
+  does nothing: the switch must enable PFC on the same priorities. When
+  `lldpd` runs on the host, netd reads the switch's IEEE DCBX TLVs from
+  `lldpctl -f json` (`unknown-tlvs`, OUI 00-80-C2 subtype 11, PFC
+  configuration, whose second byte is the enabled priorities; the
+  `interface` key is an object for one interface and a list for more) and
+  reports `switch_pfc` as the switch's enabled priorities, with a
+  warning when a priority in `pfc` is missing there. Without `lldpd`
+  it reports `switch_pfc: unknown`; netd doesn't run an LLDP agent
+  itself.
+- On an untagged network the trust must be DSCP, because there is no
   tag to carry a PCP.
 - The DSCP that hyperstor's sessions use must map to a lossless
   priority. That is hyperstor's setting, not netd's.
@@ -1193,10 +1220,13 @@ host-set PFC, on hosts where it is enabled, is the host check's to show
   22-host-topology.md H40);
 - `<if>`'s MAC and MTU;
 - the peers, each `ok`, `missing` or `conflict`;
-- for `dcb`, each port's values and whether they match.
+- for `dcb`, each port's DCBX mode and values, whether they match, and
+  `switch_pfc` (§8.7.4).
 
 The host page and `gxctl ovs uplinks` show a warning when there is no
-GID, a peer is missing or conflicting, or the DCB settings don't match.
+GID, a peer is missing or conflicting, the DCB settings don't match, a
+port isn't in host mode, or the switch doesn't enable PFC on a priority
+in `pfc`.
 hyperstor's `neighbour` readiness check (hyperstor#758) reads the same
 host state on its own, and agrees with this report.
 
@@ -1666,7 +1696,7 @@ its tests passing in CI.
 | **M8** AF_XDP + source build | `Afxdp` uplinks, effective-mode reporting, pinned source build | Unit tests for build steps and checksum failure; ignored e2e: AF_XDP generic mode over a veth pair. |
 | **M9** source routes (§8.6) | `glidex-ovs` `srcroute.rs`: plan (addresses → wanted rules and routes), diff against `ip -j rule`/`ip -j route show table all` filtered to protocol `glidex`, apply; netd: `source_routes` config (`subnets`, `rule_priority`, `table_range`), `source_tables` and `arp_saved`, the ARP settings (§8.6.6), IPv4 and IPv6, the reconcile step, the address watcher and 60 s pass, `list_source_routes`; the installer's `rt_protos.d` file; the host status in the control plane and a warning on the host page | Unit tests with `RecordingExec` and canned `ip -j` output: one port gets nothing; two ports get two tables and rules; a removed address loses its rule; another manager's rule is a `conflict` and left alone; a non-glidex route in a candidate table skips that number; a priority in use by others, or a range touching 253–255, stops netd; IPv6 gets `ip -6` rules; ARP settings are saved, set on managed ports only, and restored when a port stops being managed. Ignored e2e in a netns: two veth ports in one subnet towards a peer namespace with `rp_filter=1`, traffic from each address leaves by its own port and a connection to the second address succeeds, then delete the address and see its rule removed. On a pilot GPU host: hyperstor's `check` passes. |
 | **M10** port security on host bridges (§9.1) | Three tasks, one PR each. **1.** Decision 18: the rules per mode in `glidex-ovs`, netd adding them at attach, removing them at detach and putting them back at start and after an `ovs-vswitchd` restart; the metadata flow behind them. **2.** Decision 19: `port_security` on `NetworkAttachment`, the `setPortSecurity` action (schema, policies, `ui_capabilities.rs`, 11-security.md's action list), the API, `gxctl` and the VM form, and netd leaving the port without rules. **3.** Decision 20: `allowed_addresses`, its validation in the API and the cluster IPAM, and the rules for each mode | Unit tests with `RecordingExec`: the exact flows per mode, with and without a list, with `port_security: false`, removed by cookie; API tests: `setPortSecurity` refused without the permission and on another project's network, `allowed_addresses` outside the subnet or overlapping another VM's refused. Ignored e2e in a netns, per mode: a guest sending from another MAC (and, on NAT, another address) is dropped and from its own passes; DHCP works; a DHCP server and a router advertisement from a guest are dropped; with `port_security: false` all pass |
-| **M11** RoCE on uplinks (§8.7) | Decisions 24–30. **1.** glidex-commons 0.4.0 (22-host-topology.md HT13) pinned; it is released with hyperstor's PR adapting its literals (glidex-commons AGENTS.md, "Compatibility"). **2.** netd: `roce` on `UplinkSpec` with its validation and `adopt`; the address, peer routes and neighbour entries with their markers, dynamic entries replaced; the `roce` and `dcb_saved` tables; `ensure_roce_peers`; the start step and the 60 s pass; §8.6's pass skipping table `main`; `dcb`, with mlx5's trust through DSCP mappings; the installer's `rt_addrprotos.d/glidex.conf`; the report in `list_uplinks` (GID, MAC, MTU, peers, DCB). **3.** Control plane: `status.roce` refreshed from `list_uplinks` on the status tick and written on change; peers computed per node and sent on change and after a netd restart; REST, `gxctl ovs uplink-add --roce-address --roce-subnet [--roce-dcb …] [--roce-adopt]`, the host page's form and warnings; docs, with the move from the stopgap and the TCP limit (§8.7.2). | **netd unit tests** with `RecordingExec`: exact commands; `Dpdk` refused; an address in the snapshot refused; a netplan address left alone as `conflict`, and taken over with `adopt`; an unmarked permanent entry a `conflict`, a `FAILED` one replaced; peers added, a MAC changed, a peer removed; an unmarked address on `<if>` never deleted (no `flush`); §8.6's pass leaving the RoCE routes in `main` and still deleting its routes in a table left outside a changed `table_range`; `dcb` values recorded and restored; IPv6 (`/128`, `ip -6 route`, `ip -6 neigh`). **Control-plane tests:** a third node joining adds an entry on both others; a departing node is removed from both; a node with no `status.roce` (an older version) gets none; a MAC change in `list_uplinks` reaches the peers; `check_status_write` accepts a node's own `status.roce`. **Ignored e2e** in a netns with a veth "bond" under a Linux bridge on OVS: the address, routes and entries kept across a netd restart and the 60 s pass. **Host check** on the RoCE hosts: RoCE between two hosts survives a glidex restart and a reboot; a third host joining gets entries on both; latency and bandwidth near issue #975's (1.58 µs write, 81 Gb/s on one queue pair, 189 Gb/s on four); TCP, OVS and OVN unaffected; whether the NIC firmware's LLDP agent overrides PFC set from the host (§8.7.4). |
+| **M11** RoCE on uplinks (§8.7) | Decisions 24–30. **1.** glidex-commons 0.4.0 (22-host-topology.md HT13) pinned; it is released with hyperstor's PR adapting its literals (glidex-commons AGENTS.md, "Compatibility"). **2.** netd: `roce` on `UplinkSpec` with its validation and `adopt`; the address, peer routes and neighbour entries with their markers, dynamic entries replaced; the `roce` and `dcb_saved` tables; `ensure_roce_peers`; the start step and the 60 s pass; §8.6's pass skipping table `main`; `dcb`, with mlx5's trust through DSCP mappings, the DCBX mode set to host, and PFC changed one bond member at a time; `switch_pfc` from `lldpd`; the installer's `rt_addrprotos.d/glidex.conf`; the report in `list_uplinks` (GID, MAC, MTU, peers, DCB, `switch_pfc`). **3.** Control plane: `status.roce` refreshed from `list_uplinks` on the status tick and written on change; peers computed per node and sent on change and after a netd restart; REST, `gxctl ovs uplink-add --roce-address --roce-subnet [--roce-dcb …] [--roce-adopt]`, the host page's form and warnings; docs, with the move from the stopgap and the TCP limit (§8.7.2). | **netd unit tests** with `RecordingExec`: exact commands; `Dpdk` refused; an address in the snapshot refused; a netplan address left alone as `conflict`, and taken over with `adopt`; an unmarked permanent entry a `conflict`, a `FAILED` one replaced; peers added, a MAC changed, a peer removed; an unmarked address on `<if>` never deleted (no `flush`); §8.6's pass leaving the RoCE routes in `main` and still deleting its routes in a table left outside a changed `table_range`; `dcb` values recorded and restored; a port not in host mode set to `host` first and put back on restore; PFC written only on a port whose values differ, one bond member at a time, the next waiting until the first is back in the bond; `switch_pfc` read from a recorded `lldpctl -f json`, and `unknown` without `lldpd`; IPv6 (`/128`, `ip -6 route`, `ip -6 neigh`). **Control-plane tests:** a third node joining adds an entry on both others; a departing node is removed from both; a node with no `status.roce` (an older version) gets none; a MAC change in `list_uplinks` reaches the peers; `check_status_write` accepts a node's own `status.roce`. **Ignored e2e** in a netns with a veth "bond" under a Linux bridge on OVS: the address, routes and entries kept across a netd restart and the 60 s pass. **Host check** on the RoCE hosts: RoCE between two hosts survives a glidex restart and a reboot; a third host joining gets entries on both; latency and bandwidth near issue #975's (1.58 µs write, 81 Gb/s on one queue pair, 189 Gb/s on four); TCP, OVS and OVN unaffected; on each RoCE host, the firmware's LLDP settings (`mlxconfig` query) and the DCBX mode netd reports; with PFC enabled on the switch, PFC set from the host still in place after a day, `switch_pfc` matching, and the bond staying up while netd changes PFC (§8.7.4). |
 
 Every ignored e2e test runs in a throwaway network namespace, uses veth
 pairs instead of real NICs, and tears down its bridges, the `inet
