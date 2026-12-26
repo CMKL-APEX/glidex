@@ -81,6 +81,7 @@ and pools for GPUs, DPUs and NICs.
 | H37 | 1 GiB pages are reserved at boot, per NUMA node, by the installer | `glidex-install --vm-hugepages 1G=<node>:<count>[,<node>:<count>…]` writes the kernel command line `hugepagesz=1G hugepages=<node>:<count>,…` (the per-node form, Linux 5.16 and later) to a GRUB drop-in (`/etc/default/grub.d/glidex-hugepages.cfg`) and runs `update-grub`. It takes effect at the next reboot; the installer says so and doesn't reboot. `--vm-hugepages none` removes the drop-in. The installer doesn't size the reservation: the operator, or the deployment's host tooling, chooses the counts (typically the memory of the GPU VMs each GPU's NUMA node should hold). Glidex still never changes `nr_hugepages` at run time (§8a.6). | 1 GiB pages need physically contiguous, aligned gigabytes; on a host that has run for weeks, run-time allocation fails or only partly succeeds (the same fragmentation that made pinning slow). The kernel's per-node boot format reserves them before anything else uses memory. A per-node count, rather than host-wide, puts the pages where the GPUs are. Sizing is policy, so it belongs with whoever plans the cluster's hosts. |
 | H38 | A reservation short of its count is a warning | The node reads the drop-in's counts with its topology (H14) and compares them with `nr_hugepages` per NUMA node. Fewer pages than asked gives the warning `hugepages_short` (`NUMA node 5: 1G 20 of 32`), which also covers "not rebooted yet". Not a readiness condition: the node runs VMs on ordinary memory meanwhile (H36). | The operator sees why passthrough VMs still start slowly, without a reboot being forced. |
 | H39 | Hugepage sizes by architecture | `hugepage_size` is any power of two of 64 KiB or more, written `64K`, `2M`, `32M`, `512M`, `1G`, `16G`; the node's pools (§8a.2) say which it has. x86_64 has 2M and 1G. An aarch64 kernel with 4K pages has 64K, 2M, 32M and 1G; one with 64K pages has 2M, 512M and 16G, and its default is 512M. The installer's OVS-DPDK pool (09-networking.md §6) is 12 GiB in the default size, so 24 pages of 512 MiB on a 64K-page kernel, and `glidex_ovs::tuning` looks for that size per NUMA node. Settled 2026-12-14 (#750). |
+| H40 | RoCE GIDs and MACs in `glidex-topology` (glidex#975) | **Each Ethernet RDMA port carries its GID table, and each port carries its MAC** (§3.5.1). A GID entry has the index, the address, the kind (RoCE v1 or v2), and the netdev it belongs to with that netdev's MAC and master. The crate stays read-only: it reads sysfs and changes nothing on the host. | The GID table, not the master chain, says which addresses RoCE can use: it covers VLANs and leaves out an OVS internal interface. netd needs the netdev and its MAC for RoCE uplinks' neighbour entries (09-networking.md §8.7), and hyperstor's readiness checks read the same files. |
 
 ## 3. Model
 
@@ -237,9 +238,63 @@ the tree.
   of `gids/0`) and `sm_lid`, which together name the fabric. A RoCE
   port is found by `gid_attrs/ndevs/0`, a bond's member by its PCI
   function (only the first member carries the bond's RDMA device).
+  **Planned (H40, HT13):** each Ethernet RDMA port's GID table and each
+  port's MAC (§3.5.1).
 - **`Host::closeness`:** `switch` when any switch port is above both
   functions, however deep (on an HGX board a GPU and its NIC meet two
   levels up, `nvidia-smi topo`'s `PXB`), then `numa`, `socket`, `far`.
+
+#### 3.5.1 RoCE GIDs and MACs (H40; design, not built)
+
+The crate is in glidex-commons, so this ships as a glidex-commons release
+that glidex and hyperstor then pin.
+
+**Why.** Which addresses RoCE can use isn't the same as which addresses
+are on the port's chain. The kernel gives an RDMA port a GID for each
+address on its netdev and on each upper device: its bond, the bond's
+bridge, a VLAN on any of them. It gives none to an OVS bridge's internal
+interface, which isn't an upper device. Two things follow:
+- After an IP migration (09-networking.md §8.5), the port reports no
+  address, and nothing shows that RoCE has none either.
+- A VLAN's address does have a GID, but the master chain misses it
+  (hyperstor#678).
+
+The kernel's own table answers both questions. hyperstor#758 reads it
+itself for its `neighbour` check.
+
+**Fields.** Each new field is additive and carries
+`#[serde(default, skip_serializing_if = …)]`, so older readers ignore it
+and older writers' JSON still reads.
+
+- `NetPort.mac`: `/sys/class/net/<if>/address`, lower case.
+- `RdmaPort.gids`, Ethernet link layer only: one entry per non-empty GID.
+  `gids/N` is skipped when it is all zeros, or when its type or netdev
+  can't be read. Each entry has:
+  - `index`: N;
+  - `gid`: the address, an `IpAddr`, with IPv4-mapped GIDs given as IPv4;
+  - `kind`: `gid_attrs/types/N`, either `roce_v1` (`IB/RoCE v1`) or
+    `roce_v2` (`RoCE v2`);
+  - `ndev`: `gid_attrs/ndevs/N`;
+  - `ndev_mac`: that netdev's MAC;
+  - `ndev_master`: that netdev's master, if any (`ovs-system` when it is
+    an OVS port).
+
+An InfiniBand port keeps `subnet_prefix` and `sm_lid` and gets no
+`gids`: its table is the fabric's, not addresses.
+
+**Compatibility.** Exhaustive structs that gain fields break dependents
+that build them with literals. hyperstor's tests do this, in
+`hyperstor-daemon/src/ports.rs` and `hyperstor-fabric/src/readiness.rs`.
+So the change is a minor version bump of glidex-commons (0.4.0), and it
+comes with the hyperstor PR that adapts. Stored formats don't change:
+node status gets new fields, and the node summary (§3.1) doesn't carry
+`net`.
+
+**Users.**
+- netd's RoCE uplinks (09-networking.md §8.7) take the uplink's address,
+  GID and MAC from it.
+- The control plane publishes each node's RoCE address and MAC from it.
+- hyperstor's readiness checks can use it in place of their own reads.
 
 ## 4. Reporting
 
@@ -1186,6 +1241,7 @@ is a device of class `dpu`:
 | **HT10** Switch-local P2P | H31, H32, §5.2a: netd's `acs_above` also answers ATS for the given devices and Direct Translated P2P and Translation Blocking for the ports above them (additive fields; an older netd's answer has none); `ats`, `direct_translated`, `translation_blocking` on functions and the tree's `p2p` pairs (full tree, `GetNodeTopology`, `gxctl node topology --devices`, the node page); docs | Unit tests: the ATS parser and the two new ACS bits on byte fixtures (no ATS, ATS off and on, DT and TB on and off), the pairs on fixture trees (a switch with two devices: each condition failing in turn, nested switches, a pair under a root port only not listed, a port netd couldn't read giving unknown), an older netd's answer giving no fields and no pairs. netd test: the op still writes nothing. UI e2e for the node page's list. On a host with a switch and two devices on `vfio-pci`: ATS and the ACS bits match `lspci -vvv` (`ATSCtl`, `ACSCtl` `DirectTrans`, `TransBlk`). |
 | **HT11** Switch-local P2P for trusted pools | H33–H35, §5.3b: netd's `switch_p2p` op (bit 6 of ACS Control only, the previous value kept in `acs_dt` and put back) and `prepare` with `rescan: true`; `switch_p2p` on pools (setting, `pci.overrides`, `gxctl pci pool set`, shown in the device pools list) implying D0; the set of ports from the VMs holding pairs, sent before a launch, after an exit and with each report; `direct_translated_set`, `set_for` and the `switch_p2p_blocked` warning (full tree, `GetNodeTopology`, `gxctl node topology --devices`, the node page); operator guide | netd tests on a fake sysfs and config space: bit 6 set on the given ports only, other bits untouched, values put back when a port leaves the set, the same set writes nothing, a port with ACS off or without the capability left alone and reported; rescan refused while held and on a host driver, and rebinding to `vfio-pci`. Unit tests: the port set (a pair in one VM, devices in two VMs, one end not trusted, a requester without ATS, nested switches, a shared port with another ATS function below), the warning's reasons, D0 implied. Controller tests: the set sent before launch and after exit. UI e2e for the pools list and the node page. On a host with a switch, a GPU and an ATS-capable NIC in a `switch_p2p` pool: `DirectTrans+` only on the expected ports while the VM runs, and `DirectTrans-` again after it stops; HT10 says `direct` with `set_for`; #527's read case passes in the VM. |
 | **HT12** Hugepages for passthrough VMs | H36–H38, §8a.3, §8a.6: `passthrough` in the scheduler's request, 1 GiB then 2 MiB then 4 KiB in `page_kib` and `fit_on_numa`; `glidex-install --vm-hugepages` (GRUB drop-in, `none` to remove, "takes effect at the next reboot"); the node reads the drop-in's counts and warns `hugepages_short`; the PCI passthrough guide and the installer's help | Scheduler unit tests: a passthrough VM takes 1 GiB pages on a node that has them, 2 MiB or 4 KiB when it doesn't or when its memory isn't whole GiB, 4 KiB with `hugepages: false`, per share for `aligned`; a VM without devices is unchanged. Installer tests for the drop-in's text, its removal and a bad argument. A fixture test for `hugepages_short`. Host check (not run yet): on an HGX host with 1 GiB pages reserved on a GPU's node, a 32 GiB VM with that GPU and a NIC gets `page_kib` 1 GiB in its placement, `hugepages=on,hugepage_size=1G` on its command line, and answers sooner than with 4 KiB pages (both times recorded). |
+| **HT13** RoCE GIDs and MACs | H40, §3.5.1, in glidex-commons: `NetPort.mac`, `RdmaPort.gids` (index, address, kind, netdev, its MAC and master), released as glidex-commons 0.4.0; glidex and hyperstor move their pins, hyperstor adapting its literals | Fixture sysfs trees: a bond under a Linux bridge that is an OVS port, with GIDs on the bond and bridge and none on the OVS internal interface; a VLAN on the bond; an IPv4-mapped GID given as IPv4; an all-zero GID skipped; an InfiniBand port with no `gids`; JSON from 0.3.0 still reading. |
 
 HT0 is a fix and can merge alone. HT1 changes nothing for VMs. HT1b
 fixes hugepage accounting without NUMA and can follow HT0 directly. HT2
