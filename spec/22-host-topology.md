@@ -283,9 +283,10 @@ An InfiniBand port keeps `subnet_prefix` and `sm_lid` and gets no
 `gids`: its table is the fabric's, not addresses.
 
 **Compatibility.** Exhaustive structs that gain fields break dependents
-that build them with literals. One of hyperstor's tests does this
-(`ib_port` in `hyperstor-fabric/src/tests.rs`); its other builders end
-with `..Default::default()`, and glidex builds none.
+that build them with literals. Two of hyperstor's test helpers build
+`RdmaPort` in full (`ib_port` in `hyperstor-fabric/src/tests.rs` and in
+`…/readiness.rs`); its other builders end with `..Default::default()`,
+and glidex builds none.
 So the change is a minor version bump of glidex-commons (0.4.0), and it
 comes with the hyperstor PR that adapts. Stored formats don't change:
 node status gets new fields, and the node summary (§3.1) doesn't carry
