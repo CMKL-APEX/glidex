@@ -2072,6 +2072,17 @@ impl Netd {
         Ok(applied)
     }
 
+    /// Whether a line of `ip -o monitor link` is about an uplink with
+    /// `roce` (or a port of one).
+    pub fn is_roce_link_event(&self, line: &str) -> bool {
+        self.uplinks().is_ok_and(|u| {
+            u.iter()
+                .filter(|r| r.spec.roce.is_some())
+                .filter_map(|r| r.spec.ifname())
+                .any(|i| crate::dpu::is_link_event(line, i))
+        })
+    }
+
     /// One pass over every uplink, and over rows a removed one left: puts
     /// back what a link going down, a reboot or a person took away.
     pub fn roce_pass(&self) -> roce::Applied {

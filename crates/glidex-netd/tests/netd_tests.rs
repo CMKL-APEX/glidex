@@ -1267,6 +1267,10 @@ fn roce_on_an_uplink_that_is_there() {
     let res = set_peers(&netd, peers).unwrap();
     assert_eq!(roce_changes(&exec), Vec::<String>::new(), "idempotent");
     assert_eq!(res.roce.unwrap().peers[0].state, RoceState::Ok);
+    // Link events on it, or on a port of it, ask for a pass; others don't.
+    assert!(netd.is_roce_link_event("7: gxup0: <BROADCAST,MULTICAST> mtu 9000 state DOWN"));
+    assert!(netd.is_roce_link_event("5: bond0: <UP> mtu 9000 master gxup0 state UP"));
+    assert!(!netd.is_roce_link_event("9: gxup01: <UP> mtu 1500 state UP"));
     // The §8.6 pass and a RoCE pass leave it all alone.
     netd.source_routes_pass();
     assert_eq!(netd.roce_pass().done, Vec::<String>::new());
