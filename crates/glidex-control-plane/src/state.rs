@@ -2053,6 +2053,11 @@ impl VmManager {
     /// `DETACH_WAIT` rather than leave the next open to fail (glidex#631).
     /// Other holders of the runtime (an agent's link) are waited for as
     /// long, but don't hold any file.
+    ///
+    /// The member going isn't enough: openraft's shutdown joins its core
+    /// task only, and its other tasks, or a read or write of the log still
+    /// running, hold the file a little longer (glidex#657). So this then
+    /// waits for the file itself to close.
     pub async fn detach_cluster(&self) -> Result<(), String> {
         const DETACH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
         let Some(c) = self.cluster.swap(None) else {
@@ -2062,16 +2067,29 @@ impl VmManager {
         c.stop().await;
         let runtime = Arc::downgrade(&c);
         let member = c.node.as_ref().map(Arc::downgrade);
+        let log = c.node.as_ref().map(|n| n.dir.join("log.redb"));
         drop(c);
         let member_held = || member.as_ref().is_some_and(|n| n.strong_count() > 0);
         let until = std::time::Instant::now() + DETACH_WAIT;
         while (member_held() || runtime.strong_count() > 0) && std::time::Instant::now() < until {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        if member_held() {
+        let mut held = member_held();
+        if let (false, Some(log)) = (held, log) {
+            // Its own wait: the one above may have used all of its time on
+            // a holder that keeps no file.
+            let until = std::time::Instant::now() + DETACH_WAIT;
+            held = crate::cluster::raft::log_is_open(&log).await;
+            while held && std::time::Instant::now() < until {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                held = crate::cluster::raft::log_is_open(&log).await;
+            }
+        }
+        if held {
             tracing::error!(
                 runtime = runtime.strong_count(),
-                "the old cluster runtime's Raft member is still held"
+                member = member_held(),
+                "the old cluster runtime's Raft log is still held"
             );
             return Err(format!(
                 "the old cluster runtime still holds its Raft log after {}s; restart the control plane and try again",

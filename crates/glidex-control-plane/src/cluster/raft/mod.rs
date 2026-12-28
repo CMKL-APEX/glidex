@@ -44,6 +44,21 @@ pub async fn start_node(
     Ok(node)
 }
 
+/// Whether a runtime of this process still has the Raft log at `path` open.
+/// Opened read-only, so that looking changes nothing; any other failure (no
+/// file, one that needs a repair) is for the next [`start_node`] to handle.
+pub(crate) async fn log_is_open(path: &Path) -> bool {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        matches!(
+            redb::ReadOnlyDatabase::open(&path),
+            Err(redb::DatabaseError::DatabaseAlreadyOpen)
+        )
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// The Raft id of a node UUID: its first eight bytes (never zero), recorded
 /// in the node's status and checked for collisions when the node joins.
 pub fn raft_id_of(node_id: &str) -> RaftId {
