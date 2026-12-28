@@ -407,6 +407,9 @@ sudo ovs-vsctl show
 | An uplink is held off the bridge after a reboot | The gateway didn't answer at boot. Fix it, then `gxctl uplink-reapply <bridge> <uplink>`. |
 | vhost-user NICs fail | The host needs the `dpdk` profile, DPDK initialized and hugepages: `gxctl ovs status`. |
 | The installer says `OVS still runs DPDK from an earlier dpdk profile` | The kernel profile turns DPDK off by restarting `ovs-vswitchd`. Re-run with `--allow-ovs-restart`, or with `--ovs-profile dpdk` to keep DPDK. See [Back to the kernel profile](host-networking.md#back-to-the-kernel-profile). |
+| An uplink warns that its RoCE address has no RoCE v2 GID | The uplink's interface isn't on an RDMA device, or its driver isn't loaded: `rdma link` lists the devices. |
+| An uplink warns about a RoCE conflict | The address, or an entry for a peer, was set by hand. Remove it, or [hand it over](host-networking.md#moving-from-addresses-set-by-hand). |
+| `ping` to a RoCE address fails | It can, while RoCE works: the address [carries RDMA only](host-networking.md#roce-between-hosts). |
 | The installer says `OVS-DPDK stays on: DPDK ports need DPDK: …` | A DPDK uplink or vhost-user VM NIC is still on OVS. Remove the uplink and stop or move those VMs, then re-run. |
 | `br-int` stays userspace (netdev) after going back to the kernel profile | It switches only while no VM port is on `br-int`: stop or move the node's VMs on cluster networks. |
 | Cluster VMs on different nodes can't reach each other | UDP 6081 (Geneve) between the nodes' tunnel addresses; the **OVN** card on the Cluster page shows the tunnels. |

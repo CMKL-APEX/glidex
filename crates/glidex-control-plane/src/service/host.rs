@@ -15,6 +15,7 @@ use glidex_netd::proto::{
 };
 use glidex_ovs::bridge::{BridgeSpec, Datapath};
 use glidex_ovs::install::{DpdkSettings, InstallReport, InstallRequest, Profile};
+use glidex_ovs::roce::{RoceReport, RoceSpec, RoceState};
 use glidex_ovs::uplink::{UplinkKind, UplinkSpec, XdpMode};
 
 pub(crate) fn manager_err(e: VmManagerError) -> ServiceError {
@@ -62,6 +63,7 @@ fn host(call: &Call) -> ServiceResult<()> {
 fn report_soon(call: &Call) {
     let m = call.app.manager.clone();
     tokio::task::spawn_blocking(move || {
+        m.forget_roce_sent();
         if let Err(e) = m.report_self() {
             tracing::warn!("reporting this node after an uplink change: {}", e);
         }
@@ -181,6 +183,15 @@ fn uplink_spec_pb(s: &UplinkSpec) -> pb::UplinkSpec {
         migrate_ip: Some(s.migrate_ip),
         ..Default::default()
     };
+    if let Some(r) = &s.roce {
+        out.roce = pb::RoceSpec {
+            address: r.address.to_string(),
+            subnet: r.subnet.to_string(),
+            adopt: r.adopt,
+            ..Default::default()
+        }
+        .into();
+    }
     match &s.kind {
         UplinkKind::Kernel { ifname } => {
             out.kind = pb::UplinkKind::UPLINK_KIND_KERNEL.into();
@@ -203,6 +214,64 @@ fn uplink_spec_pb(s: &UplinkSpec) -> pb::UplinkSpec {
         }
     }
     out
+}
+
+fn roce_state_pb(s: RoceState) -> pb::RoceState {
+    match s {
+        RoceState::Ok => pb::RoceState::ROCE_STATE_OK,
+        RoceState::Missing => pb::RoceState::ROCE_STATE_MISSING,
+        RoceState::Conflict => pb::RoceState::ROCE_STATE_CONFLICT,
+    }
+}
+
+fn roce_pb(r: &RoceReport) -> pb::RoceStatus {
+    pb::RoceStatus {
+        address: r.address.to_string(),
+        subnet: r.subnet.to_string(),
+        state: roce_state_pb(r.state).into(),
+        detail: r.detail.clone(),
+        mac: r.mac.clone(),
+        mtu: r.mtu,
+        gid_v2: r.gid_v2,
+        peers: r
+            .peers
+            .iter()
+            .map(|p| pb::RocePeer {
+                node: p.node.clone(),
+                address: p.address.to_string(),
+                mac: p.mac.clone(),
+                state: roce_state_pb(p.state).into(),
+                detail: p.detail.clone(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// The request's `roce`, when no other node has its address: two hosts with
+/// one address would each lose RoCE to the other's peers.
+fn roce_of(call: &Call, req: &pb::EnsureUplinkRequest) -> ServiceResult<Option<RoceSpec>> {
+    let Some(r) = req.roce.as_option() else {
+        return Ok(None);
+    };
+    let spec = RoceSpec {
+        address: r
+            .address
+            .parse()
+            .map_err(|_| invalid("roce.address must be an IP address"))?,
+        subnet: r
+            .subnet
+            .parse()
+            .map_err(|_| invalid("roce.subnet must be a subnet, address/prefix"))?,
+        adopt: r.adopt,
+    };
+    if let Some(name) = call.manager().roce_address_taken(spec.address) {
+        return Err(manager_err(VmManagerError::Network(NetError::Conflict(
+            format!("{} is node '{name}'s RoCE address", spec.address),
+        ))));
+    }
+    Ok(Some(spec))
 }
 
 fn uplink_pb(u: &UplinkResult) -> pb::Uplink {
@@ -274,6 +343,7 @@ fn uplink_pb(u: &UplinkResult) -> pb::Uplink {
                 ..Default::default()
             })
             .into(),
+        roce: u.roce.as_ref().map(roce_pb).into(),
         ..Default::default()
     }
 }
@@ -566,10 +636,10 @@ pub async fn ensure_uplink(
     let args = EnsureUplinkArgs {
         spec: UplinkSpec {
             kind: uplink_kind_of(&req)?,
+            roce: roce_of(call, &req)?,
             name: req.name,
             bridge: req.bridge,
             migrate_ip: req.migrate_ip,
-            roce: None,
         },
         confirm: req.confirm,
         accept_dhcp: req.accept_dhcp,

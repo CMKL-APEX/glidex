@@ -215,6 +215,7 @@ Routers have no `gxctl` command yet: use the web UI or the
 | `uplink-add <bridge> --kernel <if> [--migrate-ip] [--force] [--accept-dhcp]` | Add a NIC as an uplink. `--migrate-ip` moves the NIC's address to the bridge, rolled back unless confirmed in time |
 | `uplink-add <bridge> --afxdp <if> [--xdp-mode best_effort\|native\|native_with_zerocopy\|generic] [--rxq N]` | Add an AF_XDP uplink |
 | `uplink-add <bridge> --dpdk <pci-address> --name <port> [--rxq N]` | Add a DPDK uplink |
+| `uplink-add … --roce-address A --roce-subnet S [--roce-adopt]` | Carry RoCE on a kernel or AF_XDP uplink. On an uplink that is there, repeat its command with these to set or change RoCE, and without them to turn it off. See [RoCE between hosts](../operator-guide/host-networking.md#roce-between-hosts) |
 | `uplink-reapply <bridge> <name>` | Set up again an uplink rolled back at start |
 | `uplink-rm <bridge> <name>` | Remove an uplink, restoring the NIC |
 | `pci`, `pci-devices` | List the host's PCI devices, with their NUMA node and whether each is ready for passthrough |

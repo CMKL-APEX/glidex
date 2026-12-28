@@ -12111,6 +12111,9 @@ struct DpuNetd {
     run_dir: std::path::PathBuf,
     requests: Arc<std::sync::Mutex<Vec<String>>>,
     probe: Arc<std::sync::Mutex<Value>>,
+    /// The uplinks it was asked for; RoCE ones report `mac`.
+    uplinks: Arc<std::sync::Mutex<Vec<glidex_ovs::uplink::UplinkSpec>>>,
+    mac: Arc<std::sync::Mutex<String>>,
     dpu: Arc<glidex_netd::dpu_chassis::RecordingDpuChassis>,
     dpu_key_pem: String,
     _dir: tempfile::TempDir,
@@ -12133,12 +12136,16 @@ impl DpuNetd {
         *dpu.csr_pem.lock().unwrap() = key.csr(&[], &[]).unwrap();
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let probe = Arc::new(std::sync::Mutex::new(json!({})));
+        let uplinks = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mac = Arc::new(std::sync::Mutex::new("02:00:00:00:00:01".to_string()));
         for name in ["netd.sock", "netd-ro.sock"] {
             let listener = std::os::unix::net::UnixListener::bind(run_dir.join(name)).unwrap();
             let (requests, dpu, probe) = (requests.clone(), dpu.clone(), probe.clone());
+            let (uplinks, mac) = (uplinks.clone(), mac.clone());
             std::thread::spawn(move || {
                 for stream in listener.incoming().flatten() {
                     let (requests, dpu, probe) = (requests.clone(), dpu.clone(), probe.clone());
+                    let (uplinks, mac) = (uplinks.clone(), mac.clone());
                     std::thread::spawn(move || {
                         let mut w = stream.try_clone().unwrap();
                         for line in BufReader::new(stream).lines().map_while(Result::ok) {
@@ -12150,10 +12157,26 @@ impl DpuNetd {
                                 json!({ "chassis": chassis, "controller_running": true, "sb_remotes": [],
                                         "br_int": true, "datapath": "system", "ports": [] })
                             };
+                            let uplink = |s: &glidex_ovs::uplink::UplinkSpec| {
+                                let mut u = json!({ "record": { "spec": s }, "phase": "active", "live": {} });
+                                if let Some(r) = &s.roce {
+                                    u["roce"] = json!({ "address": r.address, "subnet": r.subnet, "state": "ok",
+                                                        "mac": *mac.lock().unwrap(), "mtu": 9000, "gid_v2": 3 });
+                                }
+                                u
+                            };
                             let ok: Result<Value, glidex_ovs::OvsError> = match &req.op {
                                 Op::Hello { .. } => {
                                     Ok(json!({ "protocol": 1, "netd_version": "test" }))
                                 }
+                                Op::ListUplinks => {
+                                    Ok(uplinks.lock().unwrap().iter().map(uplink).collect())
+                                }
+                                Op::EnsureUplink(a) => {
+                                    *uplinks.lock().unwrap() = vec![a.spec.clone()];
+                                    Ok(uplink(&a.spec))
+                                }
+                                Op::EnsureRocePeers(_) => Ok(uplink(&uplinks.lock().unwrap()[0])),
                                 Op::EnsureOvnChassis(a) => Ok(status(&a.spec.chassis)),
                                 Op::DpuChassisCsr { id, chassis } => {
                                     dpu.csr(id, chassis).map(|csr| json!({ "csr": csr }))
@@ -12187,6 +12210,8 @@ impl DpuNetd {
             run_dir,
             requests,
             probe,
+            uplinks,
+            mac,
             dpu,
             dpu_key_pem: key.key_pem().to_string(),
             _dir: dir,
@@ -12222,6 +12247,179 @@ impl DpuNetd {
             .filter(|v| v["op"] == op)
             .collect()
     }
+}
+
+/// spec/09-networking.md §8.7.3: each node's netd gets the other nodes'
+/// RoCE addresses, and again when a node joins, its MAC changes or it goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn roce_peers_follow_the_nodes() {
+    let _one = serial().await;
+    let cfg = test_config();
+    let netds = [DpuNetd::start(), DpuNetd::start(), DpuNetd::start()];
+    for (i, n) in netds.iter().enumerate() {
+        *n.mac.lock().unwrap() = format!("02:00:00:00:00:0{i}");
+    }
+    // The last list `n` was given: (address, MAC), or none.
+    let given = |n: usize| -> Option<Vec<(String, String)>> {
+        let r = netds[n].ops("ensure_roce_peers").pop()?;
+        assert_eq!(
+            (&r["args"]["bridge"], &r["args"]["uplink"]),
+            (&json!("gxbr-up"), &json!("br0"))
+        );
+        let s = |v: &Value| v.as_str().unwrap().to_string();
+        Some(
+            r["args"]["peers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (s(&p["address"]), s(&p["mac"])))
+                .collect(),
+        )
+    };
+    let peer = |i: usize, mac: &str| (format!("192.0.2.{i}"), mac.to_string());
+
+    let server = netds[0].cp();
+    server.manager.configure(&cfg);
+    manage::init(
+        &server.manager,
+        &cfg,
+        InitOptions {
+            advertise: Some(server.addr),
+            tunnel_ip: None,
+            listen: Some(server.addr),
+        },
+    )
+    .await
+    .unwrap();
+    server.manager.initialize().await.unwrap();
+    server.manager.start_controllers();
+    let body = |address: &str| {
+        json!({ "name": "br0", "kind": "UPLINK_KIND_KERNEL", "ifname": "br0",
+                "roce": { "address": address, "subnet": "192.0.2.0/24" } })
+    };
+    let uplinks = "/ovs/bridges/gxbr-up/uplinks";
+    let (s, r) = call(&server, "POST", uplinks, Some(body("192.0.2.0.1")), &[]).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    let (s, r) = call(&server, "POST", uplinks, Some(body("192.0.2.10")), &[]).await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    assert_eq!(r["uplink"]["roce"]["gid_v2"], 3, "{r}");
+    wait_for("the server alone to have no peers", || async {
+        given(0) == Some(vec![])
+    })
+    .await;
+
+    // Agents with an uplink of their own join.
+    let mut agents = Vec::new();
+    for i in [1, 2] {
+        let agent = netds[i].cp();
+        agent.manager.configure(&cfg);
+        netds[i].uplinks.lock().unwrap().push(
+            serde_json::from_value(json!({
+                "name": "br0", "bridge": "gxbr-up", "kind": "kernel", "ifname": "br0",
+                "roce": { "address": format!("192.0.2.1{i}"), "subnet": "192.0.2.0/24" },
+            }))
+            .unwrap(),
+        );
+        let token = manage::join_token(&cluster(&server), NodeRole::Agent, 600, false, "test")
+            .await
+            .unwrap();
+        manage::join(
+            &agent.manager,
+            &cfg,
+            JoinOptions {
+                server: server.addr,
+                token,
+                role: NodeRole::Agent,
+                advertise: Some(agent.addr),
+                tunnel_ip: None,
+                name: Some(format!("agent{i}")),
+                listen: Some(agent.addr),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            agent
+                .manager
+                .node_link()
+                .unwrap()
+                .wait_ready(Duration::from_secs(20))
+                .await
+        );
+        agent.manager.initialize().await.unwrap();
+        agent.manager.start_controllers();
+        let m = agent.manager.clone();
+        tokio::task::spawn_blocking(move || m.report_self())
+            .await
+            .unwrap()
+            .unwrap();
+        agents.push(agent);
+    }
+    let (m0, m1, m2) = (
+        "02:00:00:00:00:00",
+        "02:00:00:00:00:01",
+        "02:00:00:00:00:02",
+    );
+    wait_for("each node to have the two others", || async {
+        given(0) == Some(vec![peer(11, m1), peer(12, m2)])
+            && given(1) == Some(vec![peer(10, m0), peer(12, m2)])
+            && given(2) == Some(vec![peer(10, m0), peer(11, m1)])
+    })
+    .await;
+
+    // A node's address isn't another's.
+    let (s, r) = call(&server, "POST", uplinks, Some(body("192.0.2.11")), &[]).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{r}");
+    assert!(r.to_string().contains("agent1"), "{r}");
+
+    // A new MAC reaches the others, through the agent's next report.
+    *netds[1].mac.lock().unwrap() = "02:00:00:00:00:a1".into();
+    let m = agents[0].manager.clone();
+    tokio::task::spawn_blocking(move || m.report_self())
+        .await
+        .unwrap()
+        .unwrap();
+    let moved = "02:00:00:00:00:a1";
+    wait_for("the new MAC", || async {
+        given(0) == Some(vec![peer(11, moved), peer(12, m2)])
+            && given(2) == Some(vec![peer(10, m0), peer(11, moved)])
+    })
+    .await;
+
+    // Nothing changes, nothing is sent.
+    let calls = || {
+        netds
+            .iter()
+            .map(|n| n.ops("ensure_roce_peers").len())
+            .sum::<usize>()
+    };
+    let before = calls();
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert_eq!(calls(), before);
+
+    // RoCE set again on an uplink: netd may have dropped the peers.
+    let had = netds[0].ops("ensure_roce_peers").len();
+    let (s, r) = call(&server, "POST", uplinks, Some(body("192.0.2.10")), &[]).await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    wait_for("the peers sent again", || async {
+        netds[0].ops("ensure_roce_peers").len() > had
+    })
+    .await;
+
+    // A removed node leaves both others.
+    let (s, r) = call(
+        &server,
+        "POST",
+        "/nodes/agent2/remove",
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    wait_for("the removed node to be nobody's peer", || async {
+        given(0) == Some(vec![peer(11, moved)]) && given(1) == Some(vec![peer(10, m0)])
+    })
+    .await;
 }
 
 /// The CN of a PEM certificate.

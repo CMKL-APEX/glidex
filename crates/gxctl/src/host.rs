@@ -859,6 +859,35 @@ fn uplink_line(u: &Uplink) -> String {
     )
 }
 
+/// An uplink's RoCE address and how many peers are set up, under its line.
+fn roce_line(u: &Uplink) -> Option<String> {
+    let r = u.roce.as_option()?;
+    let ok = |s: &buffa::EnumValue<RoceState>| s.as_known() == Some(RoceState::ROCE_STATE_OK);
+    Some(format!(
+        "    RoCE {} in {}: {}, {}/{} peers ok",
+        r.address.cyan(),
+        r.subnet,
+        match r.gid_v2 {
+            _ if !ok(&r.state) => enum_word(&r.state, "ROCE_STATE_"),
+            Some(i) => format!("GID {i}"),
+            None => "no GID".into(),
+        },
+        r.peers.iter().filter(|p| ok(&p.state)).count(),
+        r.peers.len()
+    ))
+}
+
+fn print_warnings(u: &Uplink) {
+    for w in u
+        .live
+        .as_option()
+        .map(|l| l.warnings.as_slice())
+        .unwrap_or_default()
+    {
+        println!("{} {}", "Warning:".yellow(), w);
+    }
+}
+
 /// `uplinks <bridge>`
 pub async fn uplinks(client: &ApiClient, args: &[&str]) {
     let Some(bridge) = args.first() else {
@@ -878,13 +907,17 @@ pub async fn uplinks(client: &ApiClient, args: &[&str]) {
             }
             for u in &list {
                 println!("{}", uplink_line(u));
+                if let Some(l) = roce_line(u) {
+                    println!("{l}");
+                }
+                print_warnings(u);
             }
         }
         Err(e) => err(rpc_err(e)),
     }
 }
 
-const UPLINK_ADD_USAGE: &str = "Usage: uplink-add <bridge> (--kernel <if> | --afxdp <if> [--xdp-mode best_effort|native|native_with_zerocopy|generic] [--rxq N] | --dpdk <bdf> --name <port> [--rxq N]) [--migrate-ip] [--force] [--accept-dhcp]";
+const UPLINK_ADD_USAGE: &str = "Usage: uplink-add <bridge> (--kernel <if> | --afxdp <if> [--xdp-mode best_effort|native|native_with_zerocopy|generic] [--rxq N] | --dpdk <bdf> --name <port> [--rxq N]) [--migrate-ip] [--force] [--accept-dhcp] [--roce-address A --roce-subnet S [--roce-adopt]]";
 
 /// The body of `uplink-add <bridge> …`; `Err` with what to print.
 fn uplink_request(args: &[&str]) -> Result<EnsureUplinkRequest, String> {
@@ -929,6 +962,22 @@ fn uplink_request(args: &[&str]) -> Result<EnsureUplinkRequest, String> {
         req.n_rxq = Some(rxq);
     } else {
         return Err(UPLINK_ADD_USAGE.into());
+    }
+    match (
+        flag_value(args, "--roce-address"),
+        flag_value(args, "--roce-subnet"),
+    ) {
+        (Some(address), Some(subnet)) => {
+            req.roce = RoceSpec {
+                address: address.to_string(),
+                subnet: subnet.to_string(),
+                adopt: has_flag(args, "--roce-adopt"),
+                ..Default::default()
+            }
+            .into();
+        }
+        (None, None) if !args.iter().any(|a| a.starts_with("--roce-")) => {}
+        _ => return Err("RoCE needs both --roce-address and --roce-subnet".into()),
     }
     Ok(req)
 }
@@ -991,14 +1040,7 @@ fn pending_commit(u: &Uplink) -> Option<(String, String)> {
 /// still answers (netd rolls it back otherwise).
 async fn finish_uplink(client: &ApiClient, bridge: &str, u: &Uplink) {
     let name = uplink_name(u);
-    for w in u
-        .live
-        .as_option()
-        .map(|l| l.warnings.as_slice())
-        .unwrap_or_default()
-    {
-        println!("{} {}", "Warning:".yellow(), w);
-    }
+    print_warnings(u);
     let Some((token, deadline)) = pending_commit(u) else {
         return println!("{} uplink {} on {}", "Added:".green(), name, bridge);
     };
@@ -1155,6 +1197,25 @@ mod tests {
         assert_eq!(r.pci.as_deref(), Some("0000:3b:00.0"));
         assert_eq!(r.ifname, None);
 
+        let roce = [
+            "--roce-address",
+            "192.0.2.10",
+            "--roce-subnet",
+            "192.0.2.0/24",
+        ];
+        let args = [&["br0", "--kernel", "eth1"][..], &roce].concat();
+        let r = uplink_request(&args).unwrap().roce;
+        let r = r.as_option().unwrap();
+        assert_eq!(
+            (r.address.as_str(), r.subnet.as_str(), r.adopt),
+            ("192.0.2.10", "192.0.2.0/24", false)
+        );
+        let r = uplink_request(&[&args[..], &["--roce-adopt"]].concat()).unwrap();
+        assert!(r.roce.as_option().unwrap().adopt);
+        for half in [&args[..5], &["br0", "--kernel", "eth1", "--roce-adopt"]] {
+            assert!(uplink_request(half).unwrap_err().contains("both"));
+        }
+
         for bad in [
             &["br0", "--dpdk", "0000:3b:00.0"][..],
             &["br0"][..],
@@ -1163,6 +1224,41 @@ mod tests {
         ] {
             assert_eq!(uplink_request(bad).unwrap_err(), UPLINK_ADD_USAGE);
         }
+    }
+
+    #[test]
+    fn an_uplink_shows_its_roce_side() {
+        let peer = |state: RoceState| RocePeer {
+            state: state.into(),
+            ..Default::default()
+        };
+        let mut r = RoceStatus {
+            address: "192.0.2.10".into(),
+            subnet: "192.0.2.0/24".into(),
+            state: RoceState::ROCE_STATE_OK.into(),
+            gid_v2: Some(3),
+            peers: vec![
+                peer(RoceState::ROCE_STATE_OK),
+                peer(RoceState::ROCE_STATE_MISSING),
+            ],
+            ..Default::default()
+        };
+        let line = |r: &RoceStatus| {
+            let u = Uplink {
+                roce: r.clone().into(),
+                ..Default::default()
+            };
+            plain(&roce_line(&u).unwrap())
+        };
+        assert_eq!(
+            line(&r),
+            "    RoCE 192.0.2.10 in 192.0.2.0/24: GID 3, 1/2 peers ok"
+        );
+        r.gid_v2 = None;
+        assert!(line(&r).contains("no GID"));
+        r.state = RoceState::ROCE_STATE_CONFLICT.into();
+        assert!(line(&r).contains("conflict"));
+        assert_eq!(roce_line(&Uplink::default()), None);
     }
 
     #[test]

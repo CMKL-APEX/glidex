@@ -414,6 +414,10 @@ pub struct NodeStatus {
     /// to a node without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<NodeCpu>,
+    /// Its uplinks' RoCE addresses, which the other nodes make their peers
+    /// (spec/09-networking.md §8.7.3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roce: Vec<NodeRoce>,
     /// Last `Ready` transition write only (D7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heartbeat: Option<u64>,
@@ -425,6 +429,60 @@ pub struct NodeStatus {
     /// which leaves the node `Draining` until an undrain.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_confirmation: bool,
+}
+
+/// A node's RoCE address on one uplink (spec/09-networking.md §8.7.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeRoce {
+    pub bridge: String,
+    pub uplink: String,
+    pub address: IpAddr,
+    pub subnet: glidex_ovs::srcroute::IpNet,
+    /// The uplink's interface's; peers can't have an entry without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    /// Whether the address has a RoCE v2 GID.
+    #[serde(default)]
+    pub gid_v2: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u32>,
+}
+
+impl NodeRoce {
+    /// What netd's uplinks say, given what was published `before`: a MAC
+    /// or MTU that couldn't be read now stands, so the peers keep their
+    /// entries. An uplink held off its bridge has no RoCE.
+    pub fn of(uplinks: &[glidex_netd::proto::UplinkResult], before: &[NodeRoce]) -> Vec<NodeRoce> {
+        let mut out: Vec<NodeRoce> = uplinks
+            .iter()
+            .filter(|u| u.record.boot_rollback.is_none())
+            .filter_map(|u| {
+                let spec = &u.record.spec;
+                let roce = spec.roce.as_ref()?;
+                let old = before.iter().find(|b| {
+                    (&b.bridge, &b.uplink, b.address, b.subnet)
+                        == (&spec.bridge, &spec.name, roce.address, roce.subnet)
+                });
+                let now = u.roce.as_ref();
+                Some(NodeRoce {
+                    bridge: spec.bridge.clone(),
+                    uplink: spec.name.clone(),
+                    address: roce.address,
+                    subnet: roce.subnet,
+                    mac: now
+                        .and_then(|r| r.mac.clone())
+                        .or_else(|| old.and_then(|o| o.mac.clone())),
+                    gid_v2: match now {
+                        Some(r) => r.gid_v2.is_some(),
+                        None => old.is_some_and(|o| o.gid_v2),
+                    },
+                    mtu: now.and_then(|r| r.mtu).or_else(|| old.and_then(|o| o.mtu)),
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| (&a.bridge, &a.uplink).cmp(&(&b.bridge, &b.uplink)));
+        out
+    }
 }
 
 /// Where the boot step's file is: `GLIDEX_KVM_CPUID_FILE` in tests.
@@ -551,6 +609,7 @@ impl Node {
                 topology: None,
                 dpus: Vec::new(),
                 cpu: None,
+                roce: Vec::new(),
                 heartbeat: None,
                 awaiting_confirmation: false,
             },
@@ -759,6 +818,9 @@ impl NodeStore {
         if let Some(dpus) = probe.dpus {
             node.status.dpus = dpus;
         }
+        if let Some(uplinks) = &probe.uplinks {
+            node.status.roce = NodeRoce::of(uplinks, &before.status.roce);
+        }
         if node != before || self.get(id)?.is_none() {
             node.meta.resource_version += 1;
             self.put(&node)?;
@@ -788,6 +850,9 @@ pub struct SelfProbe {
     /// `None` when netd didn't say (unreachable, or older than DPUs), which
     /// keeps what was reported before.
     pub dpus: Option<Vec<DpuStatus>>,
+    /// netd's uplinks, for `status.roce`; `None` when netd didn't say, which
+    /// keeps what was reported before.
+    pub uplinks: Option<Vec<glidex_netd::proto::UplinkResult>>,
     /// From the boot step's file (spec/32-live-migration.md decision 11).
     pub cpu: Option<NodeCpu>,
     /// From the installer's record (decision 28).
@@ -961,6 +1026,7 @@ impl SelfProbe {
             api_pin: None,
             api_pin_pending: None,
             dpus: None,
+            uplinks: None,
             cpu: NodeCpu::read(),
             vmm: installed_vmm(std::path::Path::new(glidex_hv_client::vmm::VMM_RECORD_FILE)),
         }

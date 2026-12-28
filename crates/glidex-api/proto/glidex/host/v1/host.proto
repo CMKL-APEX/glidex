@@ -343,6 +343,50 @@ message UplinkSpec {
   optional uint32 n_rxq = 7 [json_name = "n_rxq"];
   // Move the NIC's addresses and routes onto the bridge.
   optional bool migrate_ip = 8 [json_name = "migrate_ip"];
+  RoceSpec roce = 9;
+}
+
+// RoCE on an uplink (spec/09-networking.md §8.7).
+message RoceSpec {
+  // This host's RoCE address, for RDMA only: TCP and ping to it are
+  // unreliable.
+  string address = 1;
+  // The subnet the hosts' RoCE addresses are in, `192.0.2.0/24`.
+  string subnet = 2;
+  // Take over the address and permanent neighbour entries set by hand.
+  bool adopt = 3;
+}
+
+enum RoceState {
+  ROCE_STATE_UNSPECIFIED = 0;
+  ROCE_STATE_OK = 1;
+  // Not on the host.
+  ROCE_STATE_MISSING = 2;
+  // Something glidex didn't set is in the way (`detail`).
+  ROCE_STATE_CONFLICT = 3;
+}
+
+// Another host's RoCE address, as this host has it.
+message RocePeer {
+  // The node's id.
+  string node = 1;
+  string address = 2;
+  string mac = 3;
+  RoceState state = 4;
+  optional string detail = 5;
+}
+
+// An uplink's RoCE side as it is on the host.
+message RoceStatus {
+  string address = 1;
+  string subnet = 2;
+  RoceState state = 3;
+  optional string detail = 4;
+  optional string mac = 5;
+  optional uint32 mtu = 6;
+  // The index of the address's RoCE v2 GID; without one RDMA can't use it.
+  optional uint32 gid_v2 = 7 [json_name = "gid_v2"];
+  repeated RocePeer peers = 8;
 }
 
 message Route {
@@ -406,6 +450,8 @@ message Uplink {
   UplinkPhase phase = 2;
   UplinkState live = 3;
   Classification classification = 4;
+  // With `spec.roce`.
+  RoceStatus roce = 5;
 }
 
 message ListUplinksRequest {
@@ -430,6 +476,9 @@ message EnsureUplinkRequest {
   // Migrate a DHCP-managed address anyway (it may last only until the
   // lease ends).
   bool accept_dhcp = 10 [json_name = "accept_dhcp"];
+  // RoCE on the uplink. On an uplink that is there, a request that differs
+  // only here changes it, and one without it turns RoCE off.
+  RoceSpec roce = 11;
 }
 message EnsureUplinkResponse {
   Uplink uplink = 1;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
-import type { BridgeRecord, Datapath, EntityRef, UplinkKind, UplinkResult } from "../types";
+import type { BridgeRecord, Datapath, EntityRef, RoceSpec, UplinkKind, UplinkResult } from "../types";
 import { datapathLabel, formatTimestamp, uplinkKindLabel } from "../types";
 import { useAllowed } from "../nodes";
 import ConfirmDialog from "./ConfirmDialog";
@@ -19,7 +19,98 @@ async function commitWhenReachable(r: UplinkResult, node?: string): Promise<stri
   return "The host's address moved to the bridge and was committed.";
 }
 
-function UplinkRow({ u, node, canChange, onChanged }: { u: UplinkResult; node?: string; canChange: boolean; onChanged: () => void }) {
+/** A RoCE address, its subnet, and whether to take over one set by hand. */
+function RoceFields({ value, onChange }: { value: RoceSpec; onChange: (v: RoceSpec) => void }) {
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label htmlFor="roce-address" className="block text-xs text-gray-500">
+            This host's RoCE address
+          </label>
+          <input id="roce-address" className={inputClass} value={value.address} placeholder="192.0.2.10" onChange={(e) => onChange({ ...value, address: e.target.value.trim() })} />
+        </div>
+        <div>
+          <label htmlFor="roce-subnet" className="block text-xs text-gray-500">
+            Subnet of the hosts' RoCE addresses
+          </label>
+          <input id="roce-subnet" className={inputClass} value={value.subnet} placeholder="192.0.2.0/24" onChange={(e) => onChange({ ...value, subnet: e.target.value.trim() })} />
+        </div>
+      </div>
+      <p className="text-xs text-gray-500">
+        Use an address that nothing else has. It carries RDMA only: TCP and ping to it are unreliable. The cluster's other nodes with an address in this subnet become its peers.
+      </p>
+      <label className="flex items-start gap-2">
+        <input type="checkbox" className="mt-1" checked={!!value.adopt} onChange={(e) => onChange({ ...value, adopt: e.target.checked })} />
+        <span>
+          Take over this address and neighbour entries set by hand.
+          <span className="block text-xs text-gray-500">Remove them from the host's own network configuration first, or they come back at the next boot.</span>
+        </span>
+      </label>
+    </div>
+  );
+}
+
+const noRoce: RoceSpec = { address: "", subnet: "", adopt: false };
+
+/** Set, change or turn off RoCE on an uplink that is there. */
+function RoceDialog({ u, node, onClose, onDone }: { u: UplinkResult; node?: string; onClose: () => void; onDone: () => void }) {
+  const spec = u.record.spec;
+  const [roce, setRoce] = useState<RoceSpec>({ ...noRoce, ...spec.roce });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async (to?: RoceSpec) => {
+    setBusy(true);
+    setError(null);
+    try {
+      // The same uplink, so that only `roce` changes.
+      const same = { name: spec.name, migrate_ip: !!spec.migrate_ip, confirm: false, accept_dhcp: !!u.record.accept_dhcp };
+      const kind = { kind: spec.kind, ifname: spec.ifname, xdp_mode: spec.xdp_mode, n_rxq: spec.n_rxq } as UplinkKind;
+      await api.addUplink(spec.bridge, { ...same, ...kind, roce: to }, node);
+      onDone();
+      onClose();
+    } catch (e) {
+      setError(errorMessage(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={`RoCE on ${spec.name}`} onClose={busy ? () => {} : onClose}>
+      <div className="space-y-4 text-sm">
+        <ErrorBanner error={error} onDismiss={() => setError(null)} />
+        <RoceFields value={roce} onChange={setRoce} />
+        <div className="flex justify-end gap-2">
+          {spec.roce && (
+            <button className="mr-auto text-red-600 hover:underline disabled:opacity-50" disabled={busy} onClick={() => save()}>
+              Turn off RoCE
+            </button>
+          )}
+          <button className={secondaryButton} onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button className={primaryButton} onClick={() => save(roce)} disabled={busy || !roce.address || !roce.subnet}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function UplinkRow({
+  u,
+  node,
+  canChange,
+  canRemove,
+  onChanged,
+}: {
+  u: UplinkResult;
+  node?: string;
+  canChange: boolean;
+  canRemove: boolean;
+  onChanged: () => void;
+}) {
+  const [editingRoce, setEditingRoce] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
@@ -50,6 +141,13 @@ function UplinkRow({ u, node, canChange, onChanged }: { u: UplinkResult; node?: 
         <Badge kind={live.error ? "denied" : "ok"}>{live.error ? "error" : (live.link_state ?? "active")}</Badge>
       )}
       {r.spec.migrate_ip && <span className="text-xs text-gray-500"> · carries the host's address</span>}
+      {u.roce && (
+        <p className="text-xs text-gray-600" data-testid="roce">
+          RoCE <span className="font-mono">{u.roce.address}</span>
+          {u.roce.gid_v2 === undefined ? "" : ` (GID ${u.roce.gid_v2})`} · {(u.roce.peers ?? []).filter((p) => p.state === "ROCE_STATE_OK").length} of{" "}
+          {(u.roce.peers ?? []).length} peers set up
+        </p>
+      )}
       {held && (
         <p className="text-xs text-red-700 mt-1">
           At start {formatTimestamp(held.at)} it was rolled back so the host stayed reachable: {held.reason}. Fix the cause, then re-apply.
@@ -62,18 +160,26 @@ function UplinkRow({ u, node, canChange, onChanged }: { u: UplinkResult; node?: 
         </p>
       ))}
       {error && <p className="text-xs text-red-700">{error}</p>}
-      {canChange && (
+      {(canChange || canRemove) && (
         <span className="ml-2 space-x-3 text-xs">
-          {held && (
+          {canRemove && held && (
             <button className="text-sky-700 hover:underline disabled:opacity-50" disabled={busy} onClick={reapply}>
               {busy ? "Re-applying…" : "Re-apply"}
             </button>
           )}
-          <button className="text-red-600 hover:underline" onClick={() => setRemoving(true)}>
-            Remove
-          </button>
+          {canChange && !held && u.phase !== "UPLINK_PHASE_PENDING_COMMIT" && r.spec.kind !== "UPLINK_KIND_DPDK" && (
+            <button className="text-sky-700 hover:underline" onClick={() => setEditingRoce(true)}>
+              RoCE…
+            </button>
+          )}
+          {canRemove && (
+            <button className="text-red-600 hover:underline" onClick={() => setRemoving(true)}>
+              Remove
+            </button>
+          )}
         </span>
       )}
+      {editingRoce && <RoceDialog u={u} node={node} onClose={() => setEditingRoce(false)} onDone={onChanged} />}
       {removing && (
         <ConfirmDialog
           title={`Remove uplink ${r.spec.name}`}
@@ -97,17 +203,20 @@ function AddUplinkDialog({ bridge, node, onClose, onDone }: { bridge: string; no
   const [port, setPort] = useState("");
   const [migrate, setMigrate] = useState(false);
   const [acceptDhcp, setAcceptDhcp] = useState(false);
+  const [withRoce, setWithRoce] = useState(false);
+  const [roce, setRoce] = useState<RoceSpec>(noRoce);
   const [step, setStep] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
+  const useRoce = withRoce && kind !== "UPLINK_KIND_DPDK";
   const add = async () => {
     setError(null);
     setStep(migrate ? "Moving the host's address to the bridge and checking the gateway…" : "Adding…");
     try {
       const name = kind === "UPLINK_KIND_DPDK" ? port : nic;
       const k: UplinkKind = kind === "UPLINK_KIND_DPDK" ? { kind, pci: nic } : { kind, ifname: nic };
-      const r = await api.addUplink(bridge, { name, migrate_ip: migrate, confirm: migrate, accept_dhcp: acceptDhcp, ...k }, node);
+      const r = await api.addUplink(bridge, { name, migrate_ip: migrate, confirm: migrate, accept_dhcp: acceptDhcp, roce: useRoce ? roce : undefined, ...k }, node);
       setStep("Checking the host still answers through the bridge, then committing…");
       setDone(await commitWhenReachable(r, node));
       onDone();
@@ -177,12 +286,19 @@ function AddUplinkDialog({ bridge, node, onClose, onDone }: { bridge: string; no
               </span>
             </label>
           )}
+          {kind !== "UPLINK_KIND_DPDK" && (
+            <label className="flex items-start gap-2">
+              <input type="checkbox" className="mt-1" checked={withRoce} onChange={(e) => setWithRoce(e.target.checked)} />
+              <span>Carry RoCE between the cluster's hosts on this NIC.</span>
+            </label>
+          )}
+          {useRoce && <RoceFields value={roce} onChange={setRoce} />}
           {step && <p className="text-sky-700">{step}</p>}
           <div className="flex justify-end gap-2">
             <button className={secondaryButton} onClick={onClose} disabled={!!step}>
               Cancel
             </button>
-            <button className={primaryButton} onClick={add} disabled={!!step || !nic || (kind === "UPLINK_KIND_DPDK" && !port)}>
+            <button className={primaryButton} onClick={add} disabled={!!step || !nic || (kind === "UPLINK_KIND_DPDK" && !port) || (useRoce && (!roce.address || !roce.subnet))}>
               Add uplink
             </button>
           </div>
@@ -264,7 +380,7 @@ export default function BridgesCard({
             {(uplinks[b.spec.name] ?? []).length > 0 && (
               <ul className="ml-4 mt-1">
                 {uplinks[b.spec.name].map((u) => (
-                  <UplinkRow key={u.record.spec.name} u={u} node={node} canChange={canRemove} onChanged={changed} />
+                  <UplinkRow key={u.record.spec.name} u={u} node={node} canChange={canUplink} canRemove={canRemove} onChanged={changed} />
                 ))}
               </ul>
             )}

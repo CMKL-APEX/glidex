@@ -250,6 +250,55 @@ as a new uplink.
 `gxctl uplink-rm` on an uplink that carries the host's address moves the
 address back to the NIC. Networks on that bridge lose their way out.
 
+## RoCE between hosts
+
+Storage traffic between hosts (hyperstor) can use RoCE v2, RDMA over the
+Ethernet network. When the NIC is an uplink that carries the host's
+address, the address is on the glidex bridge, where the RDMA device can't
+use it. Give the uplink a RoCE address of its own:
+
+```bash
+gxctl uplink-add gxbr-up --kernel br0 --migrate-ip --force \
+  --roce-address 192.0.2.50 --roce-subnet 192.0.2.0/24
+gxctl uplinks gxbr-up                # the address, its GID and its peers
+```
+
+For an uplink that is there, repeat the command that added it with the
+RoCE options: only RoCE changes, and the host's address stays where it
+is. The same command without them turns RoCE off. In the web UI, use
+**RoCE…** next to the uplink on the host's page.
+
+If the network has a VLAN for RoCE, you don't need this: declare the VLAN
+interface in the host's own network configuration.
+
+- **Do it on each host**, with a different address each. The address must
+  be one nothing else uses, and not the host's own. The nodes of the
+  cluster whose addresses are in the same subnet become each other's
+  peers: `glidex-netd` adds a route and a permanent neighbour entry for
+  each, and updates them as nodes join and leave. It takes a few seconds,
+  or up to two minutes when a host's MAC address changes.
+- **For hyperstor**, choose the addresses inside the subnet of its
+  storage network.
+- **The address carries RDMA only.** TCP and `ping` to it are
+  unreliable, so a failed `ping` says nothing. Look at `gxctl uplinks`,
+  or test with an RDMA tool such as `ib_write_lat`.
+- **Ubuntu 26.04 is needed.** The `ip` command of older releases can't
+  mark the address as glidex's. On those the uplink shows a warning and
+  RoCE stays off.
+- glidex doesn't set priority flow control (PFC) on the NIC. Set it on
+  the NICs and the switch as the network needs.
+
+### Moving from addresses set by hand
+
+If the host has a RoCE address on the uplink's interface and permanent
+neighbour entries from its own configuration, glidex leaves them alone
+and reports a conflict. To hand them over, on each host:
+
+1. Remove them from the host's configuration (netplan, a systemd unit),
+   without applying it, so that they don't come back at the next boot.
+2. Set RoCE with the same address and `--roce-adopt`. RoCE to the host
+   may stop for a moment.
+
 ## NAT networks
 
 A NAT network is a private subnet on its own bridge. `glidex-netd` puts

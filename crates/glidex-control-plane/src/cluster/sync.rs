@@ -1544,6 +1544,10 @@ mod tests {
         };
         let mut report = cur.clone();
         report["status"]["uptime"] = 2.into();
+        report["status"]["roce"] = serde_json::json!([{
+            "bridge": "gxbr-up", "uplink": "br0", "address": "192.0.2.1",
+            "subnet": "192.0.2.0/24", "mac": "02:00:00:00:00:01", "gid_v2": true,
+        }]);
         assert_eq!(check(&report), Ok(()));
         let mut moved = cur.clone();
         moved["status"]["advertise"] = "10.0.0.2:7443".into();

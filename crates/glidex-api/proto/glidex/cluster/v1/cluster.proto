@@ -1085,6 +1085,21 @@ message NodeStatus {
   // a migration compares (spec/32-live-migration.md §9). Unset until the
   // node's boot step has read them.
   NodeCpu cpu = 16;
+  // Its RoCE addresses (spec/09-networking.md §8.7.3).
+  repeated NodeRoce roce = 17;
+}
+
+// A node's RoCE address on one of its uplinks.
+message NodeRoce {
+  string bridge = 1;
+  string uplink = 2;
+  string address = 3;
+  string subnet = 4;
+  // Peers reach the address at it; without it they have no entry for it.
+  optional string mac = 5;
+  // Whether the address has a RoCE v2 GID.
+  bool gid_v2 = 6 [json_name = "gid_v2"];
+  optional uint32 mtu = 7;
 }
 
 message NodeCpu {

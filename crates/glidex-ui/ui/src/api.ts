@@ -23,6 +23,7 @@ import type {
   BridgeRecord,
   CreateNetworkRequest,
   Network,
+  RoceSpec,
   Router,
   RouterSpec,
   NetworkShare,
@@ -1062,10 +1063,11 @@ export const deleteBridge = (name: string, node?: string) => rpc(HostNetworkServ
 export const listUplinks = (bridge: string, node?: string) =>
   rpc(HostNetworkService.method.listUplinks, { bridge }, on(node)).then((r) => (r.uplinks ?? []) as UplinkResult[]);
 const uplinkOf = (r: { uplink?: unknown }) => r.uplink as UplinkResult;
-/** Add an uplink; with `migrate_ip` the host's address moves to the bridge and must be committed. */
+/** Add an uplink; with `migrate_ip` the host's address moves to the bridge and must be committed.
+ * On an uplink that is there, a body that differs only in `roce` changes it, and none turns RoCE off. */
 export const addUplink = (
   bridge: string,
-  body: { name: string; migrate_ip: boolean; confirm: boolean; accept_dhcp: boolean } & UplinkKind,
+  body: { name: string; migrate_ip: boolean; confirm: boolean; accept_dhcp: boolean; roce?: RoceSpec } & UplinkKind,
   node?: string,
 ) => rpc(HostNetworkService.method.ensureUplink, { ...body, bridge }, on(node)).then(uplinkOf);
 export const commitUplink = (bridge: string, name: string, token: string, node?: string) =>
