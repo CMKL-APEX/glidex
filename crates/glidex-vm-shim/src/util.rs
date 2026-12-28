@@ -312,7 +312,44 @@ mod tests {
         let l = std::os::unix::net::UnixListener::bind(&p).unwrap();
         assert!(socket_accepts(&p).unwrap());
         drop(l);
-        assert!(!socket_accepts(&p).unwrap());
+        assert!(refuses_soon(&p));
+    }
+
+    /// Whether the socket at `p` stops accepting within a few seconds. A
+    /// dropped listener can still accept for a moment: a child that another
+    /// test forked meanwhile holds a copy of its descriptor until it execs
+    /// (#980).
+    fn refuses_soon(p: &Path) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if !socket_accepts(p).unwrap() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_dropped_listener_a_child_still_holds_refuses_once_the_child_lets_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.sock");
+        let l = std::os::unix::net::UnixListener::bind(&p).unwrap();
+        // SAFETY: the child only sleeps and exits, both async-signal-safe.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            unsafe {
+                libc::usleep(300_000);
+                libc::_exit(0);
+            }
+        }
+        drop(l);
+        assert!(refuses_soon(&p));
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
     }
 
     #[test]
