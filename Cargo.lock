@@ -1380,8 +1380,8 @@ dependencies = [
 
 [[package]]
 name = "glidex-auth"
-version = "0.3.0"
-source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.3.0#b15e83f6b50bdf47dda25c9ca93c22c951342cc4"
+version = "0.4.0"
+source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.4.0#e266ceec6537d8b0763aaa09f0b6e61fcb740fbb"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -1400,8 +1400,8 @@ dependencies = [
 
 [[package]]
 name = "glidex-authd"
-version = "0.3.0"
-source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.3.0#b15e83f6b50bdf47dda25c9ca93c22c951342cc4"
+version = "0.4.0"
+source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.4.0#e266ceec6537d8b0763aaa09f0b6e61fcb740fbb"
 dependencies = [
  "libc",
  "libloading",
@@ -1601,8 +1601,8 @@ dependencies = [
 
 [[package]]
 name = "glidex-ops"
-version = "0.3.0"
-source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.3.0#b15e83f6b50bdf47dda25c9ca93c22c951342cc4"
+version = "0.4.0"
+source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.4.0#e266ceec6537d8b0763aaa09f0b6e61fcb740fbb"
 dependencies = [
  "glidex-raftstore",
  "redb",
@@ -1635,8 +1635,8 @@ dependencies = [
 
 [[package]]
 name = "glidex-raftstore"
-version = "0.3.0"
-source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.3.0#b15e83f6b50bdf47dda25c9ca93c22c951342cc4"
+version = "0.4.0"
+source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.4.0#e266ceec6537d8b0763aaa09f0b6e61fcb740fbb"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1671,8 +1671,8 @@ dependencies = [
 
 [[package]]
 name = "glidex-tls"
-version = "0.3.0"
-source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.3.0#b15e83f6b50bdf47dda25c9ca93c22c951342cc4"
+version = "0.4.0"
+source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.4.0#e266ceec6537d8b0763aaa09f0b6e61fcb740fbb"
 dependencies = [
  "arc-swap",
  "http",
@@ -1697,8 +1697,8 @@ dependencies = [
 
 [[package]]
 name = "glidex-topology"
-version = "0.3.0"
-source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.3.0#b15e83f6b50bdf47dda25c9ca93c22c951342cc4"
+version = "0.4.0"
+source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.4.0#e266ceec6537d8b0763aaa09f0b6e61fcb740fbb"
 dependencies = [
  "nix 0.32.0",
  "serde",
@@ -1706,8 +1706,8 @@ dependencies = [
 
 [[package]]
 name = "glidex-trust"
-version = "0.3.0"
-source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.3.0#b15e83f6b50bdf47dda25c9ca93c22c951342cc4"
+version = "0.4.0"
+source = "git+https://github.com/CMKL-APEX/glidex-commons?tag=v0.4.0#e266ceec6537d8b0763aaa09f0b6e61fcb740fbb"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -1988,7 +1988,7 @@ dependencies = [
 [[package]]
 name = "hyperstor-api"
 version = "0.1.0"
-source = "git+https://github.com/CMKL-APEX/hyperstor?rev=63170f8d925c427ca25f10d7a18cf91e2f53a2fe#63170f8d925c427ca25f10d7a18cf91e2f53a2fe"
+source = "git+https://github.com/CMKL-APEX/hyperstor?tag=v0.0.9-rc3#42f714a44e911884af4bfc26eb60b326d012bcef"
 dependencies = [
  "buffa",
  "buffa-types",
@@ -2001,7 +2001,7 @@ dependencies = [
 [[package]]
 name = "hyperstor-pki"
 version = "0.1.0"
-source = "git+https://github.com/CMKL-APEX/hyperstor?rev=63170f8d925c427ca25f10d7a18cf91e2f53a2fe#63170f8d925c427ca25f10d7a18cf91e2f53a2fe"
+source = "git+https://github.com/CMKL-APEX/hyperstor?tag=v0.0.9-rc3#42f714a44e911884af4bfc26eb60b326d012bcef"
 dependencies = [
  "aws-lc-rs",
  "rcgen",

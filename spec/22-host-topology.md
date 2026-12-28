@@ -238,13 +238,13 @@ the tree.
   of `gids/0`) and `sm_lid`, which together name the fabric. A RoCE
   port is found by `gid_attrs/ndevs/0`, a bond's member by its PCI
   function (only the first member carries the bond's RDMA device).
-  **Planned (H40, HT13):** each Ethernet RDMA port's GID table and each
-  port's MAC (§3.5.1).
+  Each Ethernet RDMA port's GID table and each port's MAC are read too
+  (H40, HT13; §3.5.1).
 - **`Host::closeness`:** `switch` when any switch port is above both
   functions, however deep (on an HGX board a GPU and its NIC meet two
   levels up, `nvidia-smi topo`'s `PXB`), then `numa`, `socket`, `far`.
 
-#### 3.5.1 RoCE GIDs and MACs (H40; built in glidex-commons#28, not released)
+#### 3.5.1 RoCE GIDs and MACs (H40; glidex-commons#28, released in 0.4.0)
 
 The crate is in glidex-commons, so this ships as a glidex-commons release
 that glidex and hyperstor then pin.

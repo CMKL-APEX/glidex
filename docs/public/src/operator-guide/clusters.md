@@ -359,8 +359,9 @@ target's `hyperstor-vhost` could leave the requests a guest queued just
 before the switch untaken. The move ends `Migrated`, but the guest's
 disk then waits forever (its tasks report *blocked for more than 120
 seconds*), while its network works. Moving the VM back, or to another
-node, frees it. Run a `hyperstor-vhost` built with #739 on every node
-before you live-migrate VMs whose disks are busy.
+node, frees it. Run hyperstor v0.0.9-rc3 or later on every node, whose
+`hyperstor-vhost` has #739, before you live-migrate VMs whose disks are
+busy.
 
 `gxctl migrate <vm> --check [--node N]` says what would stop
 a migration, without moving anything:
