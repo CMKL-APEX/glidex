@@ -236,7 +236,7 @@ impl Cluster {
 
     /// When the state names the staged CA as the signing one, switch to it.
     /// This node's certificate, DER; `None` when it can't be read.
-    fn own_cert_der(&self) -> Option<Vec<u8>> {
+    pub(super) fn own_cert_der(&self) -> Option<Vec<u8>> {
         let pem = self.files.read(self.files.cert()).ok()?;
         pki::pem_bundle_ders(&pem).ok()?.into_iter().next()
     }

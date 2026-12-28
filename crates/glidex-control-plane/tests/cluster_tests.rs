@@ -11355,6 +11355,87 @@ async fn an_agent_refuses_certificates_the_cluster_did_not_issue_or_revoked() {
     assert_eq!(s, StatusCode::OK, "the server is still answered: {b}");
 }
 
+/// glidex#657: a rejoined server catches up from a registry older than its
+/// own certificate. The first rows from the CA of its new certificate may
+/// come before the leader's, and it must still take the leader's messages,
+/// or the row that vouches for the leader could never arrive. Its own row
+/// ends that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_registry_older_than_the_nodes_own_certificate_takes_its_cas_peers() {
+    use glidex_control_plane::cluster::net::PeerCert;
+    use glidex_control_plane::cluster::pki::{self, Ca, NodeKey};
+    use glidex_control_plane::store::{Origin, StoreError, TableId};
+    let _one = serial().await;
+    let cps = form(1).await;
+    let c = cluster(&cps[0]);
+    let own = pki::inspect_node_cert(
+        &pki::pem_bundle_ders(&c.files.read(c.files.cert()).unwrap()).unwrap()[0],
+    )
+    .unwrap();
+    let peer = |ca: &Ca, node: &str| {
+        let ip = ["127.0.0.1".parse().unwrap()];
+        let csr = NodeKey::generate().unwrap().csr(&ip, &[]).unwrap();
+        let (pem, info) = ca.sign_node(&csr, node, true, 1, &ip).unwrap();
+        PeerCert {
+            node_id: node.into(),
+            server: true,
+            serial: info.serial,
+            der: Arc::new(pki::pem_bundle_ders(&pem).unwrap().remove(0)),
+        }
+    };
+    let put = |table: TableId, serial: &str, v: Option<Value>| {
+        cps[0]
+            .manager
+            .database()
+            .write(Origin::Api, |tx| -> Result<(), StoreError> {
+                let mut t = tx.open_table(table.definition())?;
+                match &v {
+                    Some(v) => t.insert(serial, v.to_string().as_bytes())?,
+                    None => {
+                        t.remove(serial)?;
+                    }
+                };
+                Ok(())
+            })
+            .unwrap();
+    };
+    let ca = c.signing_ca().unwrap();
+    let row = |node: &str| Some(json!({ "node": node, "kind": "node", "issuer": c.signing_fp() }));
+    // The leader's certificate isn't here yet; another server's, from the
+    // same CA, is.
+    let leader = peer(&ca, "leader");
+    put(
+        TableId::IssuedCerts,
+        &peer(&ca, "other").serial,
+        row("other"),
+    );
+
+    // Our own is recorded: the registry can judge, and refuses it.
+    assert_eq!(
+        c.check_peer(&leader),
+        Err("certificate was not issued by this cluster")
+    );
+
+    // Ours isn't: the registry is older than our rejoin.
+    put(TableId::IssuedCerts, &own.serial, None);
+    assert_eq!(c.check_peer(&leader), Ok(()));
+    // Not for a CA other than the one that signed ours,
+    let stranger = peer(&Ca::generate("another").unwrap(), "leader");
+    assert!(c.check_peer(&stranger).is_err());
+    // nor for a revoked certificate.
+    let revoked = peer(&ca, "gone");
+    put(
+        TableId::NodeDenylist,
+        &revoked.serial,
+        Some(json!({ "node": "gone", "at": 1 })),
+    );
+    assert_eq!(c.check_peer(&revoked), Err("certificate revoked"));
+
+    // Caught up as far as our own: judged again.
+    put(TableId::IssuedCerts, &own.serial, row(&own.node_id));
+    assert!(c.check_peer(&leader).is_err());
+}
+
 /// spec/14-clustering.md D35: a request to a node known by id is refused
 /// when another node's certificate answers at its address.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
