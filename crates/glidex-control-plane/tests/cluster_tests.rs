@@ -70,7 +70,7 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// How long a test may take once it has its turn, its runtime's shutdown
 /// included: a few times the slowest, and longer than any one wait in it,
 /// so a failing test still fails with its own message.
-const TEST_DEADLINE: Duration = Duration::from_secs(90);
+const TEST_DEADLINE: Duration = Duration::from_secs(180);
 
 /// Take this test's turn (`SERIAL`) and give it `TEST_DEADLINE`: a test
 /// still running then aborts the run, rather than hang it until CI gives up.
@@ -8082,12 +8082,21 @@ async fn nodes_are_removed_forgotten_and_rejoin_as_themselves() {
     assert_eq!(s, StatusCode::CONFLICT);
 }
 
-async fn wait_until<F, Fut>(what: &str, mut f: F)
+async fn wait_until<F, Fut>(what: &str, f: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    wait_within(Duration::from_secs(60), what, f).await
+}
+
+/// `wait_until`, for at most `limit`.
+async fn wait_within<F, Fut>(limit: Duration, what: &str, mut f: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + limit;
     while !f().await {
         assert!(
             tokio::time::Instant::now() < deadline,
@@ -11751,13 +11760,20 @@ async fn a_forgotten_server_rejoins_with_its_raft_state_while_running() {
         .remove(0);
         glidex_control_plane::cluster::pki::issuer_of(&der, &c.files.read(c.files.trust()).unwrap())
     };
-    wait_until("the remaining servers to renew onto the new CA", || async {
-        let new_fp = cluster(&cps[lead]).signing_fp();
-        new_fp != old_fp
-            && [lead, other]
-                .iter()
-                .all(|i| issuer(&cps[*i]).as_deref() == Some(new_fp.as_str()))
-    })
+    // A leader that loses its lead for a moment, on a loaded host, tries the
+    // rotation again only a minute later (glidex#657).
+    let renewal = Duration::from_secs(100);
+    wait_within(
+        renewal,
+        "the remaining servers to renew onto the new CA",
+        || async {
+            let new_fp = cluster(&cps[lead]).signing_fp();
+            new_fp != old_fp
+                && [lead, other]
+                    .iter()
+                    .all(|i| issuer(&cps[*i]).as_deref() == Some(new_fp.as_str()))
+        },
+    )
     .await;
     let new_fp = cluster(&cps[lead]).signing_fp();
     // The leader's own rotation is an operation too, as `system:ca`
