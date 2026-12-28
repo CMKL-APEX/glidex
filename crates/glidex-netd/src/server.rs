@@ -4,8 +4,8 @@ use crate::auth::{self, Peer};
 use crate::dpu::{self, DpuBackend};
 use crate::proto::*;
 use crate::store::{
-    self, ACS_DT, ARP_SAVED, BRIDGES, DEVICES, META, NAT, POWER, SOURCE_TABLES, Store, UPLINKS,
-    VM_PORTS,
+    self, ACS_DT, ARP_SAVED, BRIDGES, DEVICES, META, NAT, POWER, ROCE, SOURCE_TABLES, Store,
+    UPLINKS, VM_PORTS,
 };
 use crate::supervisor::Supervisor;
 use glidex_dpu::{Backend, DpuPortSpec, VfAllocator};
@@ -19,6 +19,7 @@ use glidex_ovs::names;
 use glidex_ovs::nat::{self, NatSpec, NatState};
 use glidex_ovs::net::Ipv4Net;
 use glidex_ovs::nic;
+use glidex_ovs::roce::{self, RocePeer, RoceReport};
 use glidex_ovs::srcroute;
 use glidex_ovs::uplink::{self, UplinkKind};
 use glidex_ovs::vm_port::{self, VmPortSpec};
@@ -51,6 +52,8 @@ pub struct Config {
     pub ct_zones: (u16, u16),
     /// Source routes for ports that share a subnet (spec §8.6).
     pub source_routes: srcroute::Config,
+    /// Where RDMA devices' GID tables are read (spec §8.7.6).
+    pub sys: PathBuf,
 }
 
 impl Default for Config {
@@ -68,6 +71,7 @@ impl Default for Config {
             policy: auth::default_policy("glidex", "glidex-admin"),
             ct_zones: (60000, 64999),
             source_routes: srcroute::Config::default(),
+            sys: PathBuf::from("/sys"),
         }
     }
 }
@@ -231,6 +235,9 @@ impl Netd {
                 name,
                 token,
             } => to_value(self.commit_uplink(&bridge, &name, &token)?),
+            Op::EnsureRocePeers(a) => {
+                to_value(self.ensure_roce_peers(&a.bridge, &a.uplink, a.peers)?)
+            }
             Op::DeleteUplink { bridge, name } => {
                 self.delete_uplink(&bridge, &name).map(|_| Value::Null)
             }
@@ -787,15 +794,18 @@ impl Netd {
         self.uplinks()?
             .into_iter()
             .map(|record| {
+                let mut live = uplink::state(self.ex(), &record.spec.name)?;
+                let roce = self.roce_report(&record, &mut live.warnings);
                 Ok(UplinkResult {
                     phase: if record.pending.is_some() {
                         UplinkPhase::PendingCommit
                     } else {
                         UplinkPhase::Active
                     },
-                    live: uplink::state(self.ex(), &record.spec.name)?,
+                    live,
                     record,
                     classification: None,
+                    roce,
                 })
             })
             .collect()
@@ -824,16 +834,27 @@ impl Netd {
         if let Some(existing) = self.store.get::<UplinkRecord>(UPLINKS, &key)? {
             if existing.spec == spec {
                 // Idempotent: already there (maybe still pending).
+                let mut live = uplink::state(self.ex(), &spec.name)?;
+                let roce = self.roce_report(&existing, &mut live.warnings);
                 return Ok(UplinkResult {
                     phase: if existing.pending.is_some() {
                         UplinkPhase::PendingCommit
                     } else {
                         UplinkPhase::Active
                     },
-                    live: uplink::state(self.ex(), &spec.name)?,
+                    live,
                     record: existing,
                     classification: None,
+                    roce,
                 });
+            }
+            // `roce` alone changes without adding the uplink again.
+            if (uplink::UplinkSpec {
+                roce: existing.spec.roce.clone(),
+                ..spec.clone()
+            }) == existing.spec
+            {
+                return self.change_roce(existing, spec);
             }
             return Err(OvsError::conflict(format!(
                 "uplink '{}' exists with different settings",
@@ -852,6 +873,7 @@ impl Netd {
                 )));
             }
         }
+        self.check_roce(&spec, None)?;
         let caps = host::probe(self.ex(), &self.config.probe);
         uplink::check(self.ex(), &caps, &spec)?;
 
@@ -880,7 +902,9 @@ impl Netd {
                         ifname
                     ));
                 }
-                snapshot = Some(ipmigrate::snapshot(self.ex(), ifname)?);
+                let snap = ipmigrate::snapshot(self.ex(), ifname)?;
+                self.check_roce(&spec, Some(&snap))?;
+                snapshot = Some(snap);
             }
             classification = Some(c);
         }
@@ -955,8 +979,11 @@ impl Netd {
         }
         self.store.put(UPLINKS, &key, &record)?;
         tracing::info!(uplink = %spec.name, bridge = %spec.bridge, pending = record.pending.is_some(), "uplink added");
+        let roce_errors = self.roce_sync(&key, spec.roce.as_ref().is_some_and(|r| r.adopt));
         let mut live = uplink::state(self.ex(), &spec.name)?;
         live.warnings = warnings;
+        live.warnings.extend(roce_errors.errors);
+        let roce = self.roce_report(&record, &mut live.warnings);
         Ok(UplinkResult {
             phase: if record.pending.is_some() {
                 UplinkPhase::PendingCommit
@@ -966,6 +993,7 @@ impl Netd {
             record,
             live,
             classification,
+            roce,
         })
     }
 
@@ -994,16 +1022,24 @@ impl Netd {
             }
             Some(_) => return Err(OvsError::invalid("commit token does not match")),
         }
+        let mut live = uplink::state(self.ex(), name)?;
+        let roce = self.roce_report(&record, &mut live.warnings);
         Ok(UplinkResult {
             phase: UplinkPhase::Active,
-            live: uplink::state(self.ex(), name)?,
+            live,
             record,
             classification: None,
+            roce,
         })
     }
 
     /// Remove an uplink, giving the NIC its IP config / driver back.
     fn remove_uplink(&self, record: &UplinkRecord) -> Result<(), OvsError> {
+        // What this can't take off keeps its `roce` row: the 60 s pass
+        // tries again. It mustn't stop the host getting its address back.
+        for e in self.roce_off(record).errors {
+            tracing::warn!(uplink = %record.spec.name, error = %e, "RoCE clean-up");
+        }
         uplink::del_port(self.ex(), &record.spec.name)?;
         if let Some(snap) = &record.snapshot {
             ipmigrate::restore(self.ex(), snap, &record.spec.bridge)?;
@@ -1656,6 +1692,14 @@ impl Netd {
                     .push(format!("uplink {}: {}", record.spec.name, e)),
             }
         }
+        // From the record, without waiting for the control plane.
+        let pass = self.roce_locked();
+        report
+            .repaired
+            .extend(pass.done.iter().map(|c| format!("RoCE: {c}")));
+        report
+            .errors
+            .extend(pass.errors.iter().map(|e| format!("RoCE: {e}")));
         let nats = self.nats().unwrap_or_default();
         for state in &nats {
             match self.apply_nat(state, &nats) {
@@ -1808,6 +1852,295 @@ impl Netd {
             pass.errors.push(e.to_string());
         }
         pass
+    }
+}
+
+/// An uplink's row in [`ROCE`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct RoceRow {
+    /// The interface `placed` is on.
+    ifname: String,
+    /// The peers the control plane listed last.
+    #[serde(default)]
+    peers: Vec<RocePeer>,
+    /// What netd may have put on the host.
+    #[serde(default)]
+    placed: roce::Placed,
+}
+
+/// RoCE on uplinks (spec §8.7).
+impl Netd {
+    /// Whether `spec.roce` fits this host: its subnet is no other uplink's,
+    /// and its address isn't one the uplink's migration moves (`snap`).
+    fn check_roce(
+        &self,
+        spec: &uplink::UplinkSpec,
+        snap: Option<&ipmigrate::Snapshot>,
+    ) -> Result<(), OvsError> {
+        let Some(r) = &spec.roce else { return Ok(()) };
+        for other in self.uplinks()? {
+            if (&other.spec.bridge, &other.spec.name) == (&spec.bridge, &spec.name) {
+                continue;
+            }
+            // A peer has one route: two uplinks can't share a subnet.
+            if let Some(o) = &other.spec.roce
+                && (o.subnet.contains_net(&r.subnet) || r.subnet.contains_net(&o.subnet))
+            {
+                return Err(OvsError::conflict(format!(
+                    "the RoCE subnet {} overlaps {} of uplink '{}'",
+                    r.subnet, o.subnet, other.spec.name
+                )));
+            }
+        }
+        let address = r.address.to_string();
+        if snap.is_some_and(|s| {
+            s.addresses
+                .iter()
+                .any(|a| a.split('/').next() == Some(address.as_str()))
+        }) {
+            return Err(OvsError::conflict(format!(
+                "{address} is the host's own address, which moves to the bridge: RoCE needs a separate one"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Set, change or clear `roce` on an uplink that is there.
+    fn change_roce(
+        &self,
+        mut record: UplinkRecord,
+        spec: uplink::UplinkSpec,
+    ) -> Result<UplinkResult, OvsError> {
+        if record.pending.is_some() {
+            return Err(OvsError::conflict(format!(
+                "uplink '{}' is waiting for its commit; change its RoCE settings after that",
+                spec.name
+            )));
+        }
+        if record.boot_rollback.is_some() {
+            return Err(OvsError::conflict(format!(
+                "uplink '{}' is held off the bridge since a rollback at start; re-apply it first",
+                spec.name
+            )));
+        }
+        self.check_roce(&spec, record.snapshot.as_ref())?;
+        if let (Some(r), Some(ifname)) = (&spec.roce, spec.ifname()) {
+            let obs = roce::observe(self.ex(), ifname)?;
+            if let Some(other) = obs.other_interface(r.address, ifname) {
+                return Err(OvsError::conflict(format!(
+                    "{} is already on {other}: RoCE needs a separate address",
+                    r.address
+                )));
+            }
+        }
+        let adopt = spec.roce.as_ref().is_some_and(|r| r.adopt);
+        let key = store::uplink_key(&spec.bridge, &spec.name);
+        record.spec = spec;
+        self.store.put(UPLINKS, &key, &record)?;
+        let pass = self.roce_sync(&key, adopt);
+        tracing::info!(uplink = %record.spec.name, on = record.spec.roce.is_some(), "RoCE changed");
+        let mut live = uplink::state(self.ex(), &record.spec.name)?;
+        live.warnings = pass.errors;
+        let roce = self.roce_report(&record, &mut live.warnings);
+        Ok(UplinkResult {
+            phase: UplinkPhase::Active,
+            live,
+            record,
+            classification: None,
+            roce,
+        })
+    }
+
+    /// `ensure_roce_peers`: `peers` is the whole set (spec §8.7.3).
+    fn ensure_roce_peers(
+        &self,
+        bridge: &str,
+        name: &str,
+        peers: Vec<RocePeer>,
+    ) -> Result<UplinkResult, OvsError> {
+        let key = store::uplink_key(bridge, name);
+        let record = self
+            .store
+            .get::<UplinkRecord>(UPLINKS, &key)?
+            .ok_or_else(|| OvsError::not_found(format!("uplink '{name}' on '{bridge}'")))?;
+        let Some(spec) = &record.spec.roce else {
+            return Err(OvsError::conflict(format!(
+                "uplink '{name}' has no RoCE address"
+            )));
+        };
+        spec.check_peers(&peers)?;
+        let mut row = self.roce_row(&key, &record)?;
+        if row.peers != peers {
+            row.peers = peers;
+            self.store.put(ROCE, &key, &row)?;
+        }
+        let pass = self.roce_sync(&key, spec.adopt);
+        let mut live = uplink::state(self.ex(), name)?;
+        live.warnings = pass.errors;
+        let roce = self.roce_report(&record, &mut live.warnings);
+        Ok(UplinkResult {
+            phase: if record.pending.is_some() {
+                UplinkPhase::PendingCommit
+            } else {
+                UplinkPhase::Active
+            },
+            live,
+            record,
+            classification: None,
+            roce,
+        })
+    }
+
+    fn roce_row(&self, key: &str, record: &UplinkRecord) -> Result<RoceRow, OvsError> {
+        Ok(self.store.get(ROCE, key)?.unwrap_or_else(|| RoceRow {
+            ifname: record.spec.ifname().unwrap_or_default().to_string(),
+            ..Default::default()
+        }))
+    }
+
+    /// Bring the host to what `key`'s uplink asks for; an uplink that is
+    /// gone, or held off the bridge, asks for nothing.
+    fn roce_sync(&self, key: &str, adopt: bool) -> roce::Applied {
+        let record = match self.store.get::<UplinkRecord>(UPLINKS, key) {
+            Ok(r) => r.filter(|r| r.boot_rollback.is_none()),
+            Err(e) => return roce::Applied::failed(e),
+        };
+        self.roce_apply(key, record.as_ref(), adopt)
+    }
+
+    /// Take off everything netd placed for an uplink that is going.
+    fn roce_off(&self, record: &UplinkRecord) -> roce::Applied {
+        let key = store::uplink_key(&record.spec.bridge, &record.spec.name);
+        self.roce_apply(&key, None, false)
+    }
+
+    fn roce_apply(&self, key: &str, record: Option<&UplinkRecord>, adopt: bool) -> roce::Applied {
+        self.try_roce_apply(key, record, adopt)
+            .unwrap_or_else(roce::Applied::failed)
+    }
+
+    fn try_roce_apply(
+        &self,
+        key: &str,
+        record: Option<&UplinkRecord>,
+        adopt: bool,
+    ) -> Result<roce::Applied, OvsError> {
+        let spec = record.and_then(|r| r.spec.roce.as_ref());
+        let old: Option<RoceRow> = self.store.get(ROCE, key)?;
+        let mut row = match (&old, record) {
+            (Some(row), _) => row.clone(),
+            (None, Some(r)) if spec.is_some() => self.roce_row(key, r)?,
+            _ => return Ok(roce::Applied::default()),
+        };
+        // Peers of an earlier subnet wait for the control plane's new list.
+        match spec {
+            Some(s) => row
+                .peers
+                .retain(|p| s.subnet.contains(p.address) && p.address != s.address),
+            None => row.peers.clear(),
+        }
+        // An interface that is gone took everything on it along.
+        let there = self
+            .ex()
+            .exists(&Path::new("/sys/class/net").join(&row.ifname));
+        if spec.is_none() && !there {
+            self.store.delete(ROCE, key)?;
+            return Ok(roce::Applied::default());
+        }
+        let obs = roce::observe(self.ex(), &row.ifname)?;
+        let plan = roce::plan(
+            &row.ifname,
+            spec.map(|s| (s, row.peers.as_slice())),
+            &row.placed,
+            &obs,
+            adopt,
+        );
+        // Recorded before it is on the host, and until it is off it.
+        row.placed = row.placed.union(&plan.placed);
+        if old.as_ref() != Some(&row) {
+            self.store.put(ROCE, key, &row)?;
+        }
+        let applied = roce::apply(self.ex(), &plan.actions);
+        if applied.errors.is_empty() {
+            if spec.is_none() {
+                self.store.delete(ROCE, key)?;
+            } else if row.placed != plan.placed {
+                row.placed = plan.placed;
+                self.store.put(ROCE, key, &row)?;
+            }
+        }
+        Ok(applied)
+    }
+
+    /// One pass over every uplink, and over rows a removed one left: puts
+    /// back what a link going down, a reboot or a person took away.
+    pub fn roce_pass(&self) -> roce::Applied {
+        let _guard = self.mutate.lock().unwrap();
+        self.roce_locked()
+    }
+
+    fn roce_locked(&self) -> roce::Applied {
+        let mut keys: std::collections::BTreeSet<String> = match self.uplinks() {
+            Ok(u) => u
+                .iter()
+                .filter(|r| r.spec.roce.is_some())
+                .map(|r| store::uplink_key(&r.spec.bridge, &r.spec.name))
+                .collect(),
+            Err(e) => return roce::Applied::failed(e),
+        };
+        match self.store.list::<RoceRow>(ROCE) {
+            Ok(rows) => keys.extend(rows.into_iter().map(|(k, _)| k)),
+            Err(e) => return roce::Applied::failed(e),
+        }
+        let mut out = roce::Applied::default();
+        for key in keys {
+            let one = self.roce_sync(&key, false);
+            out.done.extend(one.done);
+            out.errors.extend(one.errors);
+        }
+        out
+    }
+
+    /// An uplink's RoCE side as it is, and what to warn about; changes
+    /// nothing (spec §8.7.6).
+    fn roce_report(&self, record: &UplinkRecord, warnings: &mut Vec<String>) -> Option<RoceReport> {
+        let spec = record.spec.roce.as_ref()?;
+        let ifname = record.spec.ifname()?;
+        let key = store::uplink_key(&record.spec.bridge, &record.spec.name);
+        let read = self.roce_row(&key, record).and_then(|row| {
+            let obs = roce::observe(self.ex(), ifname)?;
+            Ok(roce::plan(ifname, Some((spec, &row.peers)), &row.placed, &obs, false).report)
+        });
+        let mut report = match read {
+            Ok(r) => r?,
+            Err(e) => {
+                warnings.push(format!("RoCE: {e}"));
+                return None;
+            }
+        };
+        let attr = |name: &str| {
+            self.ex()
+                .read_file(&Path::new("/sys/class/net").join(ifname).join(name))
+                .ok()
+                .map(|s| s.trim().to_string())
+        };
+        report.mac = attr("address").map(|m| m.to_ascii_lowercase());
+        report.mtu = attr("mtu").and_then(|m| m.parse().ok());
+        report.gid_v2 = glidex_topology::net::read(&self.config.sys, &[])
+            .into_iter()
+            .filter_map(|p| p.rdma)
+            .flat_map(|r| r.gids)
+            .find(|g| {
+                g.ndev == ifname
+                    && g.gid == spec.address
+                    && g.kind == glidex_topology::net::GidKind::RoceV2
+            })
+            .map(|g| g.index);
+        if matches!(record.spec.kind, UplinkKind::Afxdp { .. }) {
+            warnings.push("RoCE on an AF_XDP uplink is untested".into());
+        }
+        warnings.extend(report.warnings());
+        Some(report)
     }
 }
 

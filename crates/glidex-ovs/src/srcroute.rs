@@ -25,7 +25,8 @@ pub const PROTOCOL: u8 = 77;
 pub const PROTOCOL_NAME: &str = "glidex";
 pub const RT_PROTOS_FILE: &str = "/etc/iproute2/rt_protos.d/glidex.conf";
 
-/// The contents of [`RT_PROTOS_FILE`].
+/// The contents of [`RT_PROTOS_FILE`] and
+/// [`RT_ADDRPROTOS_FILE`](crate::roce::RT_ADDRPROTOS_FILE).
 pub fn rt_protos_conf() -> String {
     format!("{PROTOCOL}\t{PROTOCOL_NAME}\n")
 }
@@ -734,7 +735,12 @@ pub fn plan(cfg: &Config, obs: &Observed, state: &State) -> Plan {
             });
         }
     }
-    for r in obs.routes.iter().filter(|r| is_ours(r.protocol.as_deref())) {
+    // `main` has the RoCE uplinks' routes (§8.7.2), and never one of these.
+    for r in obs
+        .routes
+        .iter()
+        .filter(|r| is_ours(r.protocol.as_deref()) && r.table != "main")
+    {
         let wanted = want_routes.iter().any(|(net, dev, src, t)| {
             r.dst == net.to_string()
                 && r.dev.as_deref() == Some(dev)
@@ -1148,6 +1154,36 @@ mod tests {
         );
         let clean = plan(&managing(&[]), &after(&done, &p), &p.state);
         assert!(clean.actions.is_empty(), "{:?}", cmds(&clean));
+    }
+
+    #[test]
+    fn the_roce_routes_in_main_stay_and_old_tables_are_cleaned() {
+        // §8.7.2 puts routes in `main`; a changed `table_range` leaves one
+        // of this pass's in a table outside it, which must still go.
+        let route = |table: &str| Route {
+            v6: false,
+            dst: "192.0.2.51".into(),
+            dev: Some("br0".into()),
+            table: table.into(),
+            protocol: Some("glidex".into()),
+            prefsrc: Some("192.0.2.50".into()),
+        };
+        let obs = Observed {
+            routes: vec![route("main"), route("5000")],
+            ..Default::default()
+        };
+        for cfg in [Config::default(), managing(&["10.40.0.0/16"])] {
+            let p = plan(&cfg, &obs, &State::default());
+            assert_eq!(
+                p.actions,
+                vec![Action::DelRoute {
+                    v6: false,
+                    dst: "192.0.2.51".into(),
+                    dev: Some("br0".into()),
+                    table: "5000".into(),
+                }]
+            );
+        }
     }
 
     #[test]

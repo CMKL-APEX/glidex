@@ -24,6 +24,10 @@ pub const POWER: TableDefinition<&str, &[u8]> = TableDefinition::new("power");
 /// turned it on (spec/22-host-topology.md §5.3b).
 pub const ACS_DT: TableDefinition<&str, &[u8]> = TableDefinition::new("acs_dt");
 
+/// uplink key → its RoCE peers and what netd placed on the host for them
+/// (spec §8.7.2).
+pub const ROCE: TableDefinition<&str, &[u8]> = TableDefinition::new("roce");
+
 pub struct Store {
     db: Database,
 }
@@ -80,6 +84,7 @@ impl Store {
             DEVICES,
             SOURCE_TABLES,
             ARP_SAVED,
+            ROCE,
             POWER,
             ACS_DT,
         ] {

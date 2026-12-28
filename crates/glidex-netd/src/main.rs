@@ -419,6 +419,24 @@ fn main() {
     if !config.source_routes.subnets.is_empty() {
         watch_source_routes(netd.clone());
     }
+    // RoCE uplinks (spec/09-networking.md §8.7.5): a link that went down
+    // took the peers' routes and neighbour entries along.
+    let roce_netd = netd.clone();
+    std::thread::spawn(move || {
+        // A failure is logged when it first shows, not every pass.
+        let mut failing = Vec::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            let pass = roce_netd.roce_pass();
+            for c in &pass.done {
+                tracing::info!(command = %c, "RoCE put back");
+            }
+            for e in pass.errors.iter().filter(|e| !failing.contains(*e)) {
+                tracing::warn!(error = %e, "RoCE");
+            }
+            failing = pass.errors;
+        }
+    });
     if netd.dpu_link_iface().is_some() {
         watch_dpu_link(netd.clone());
     }

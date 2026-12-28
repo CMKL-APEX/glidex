@@ -569,6 +569,7 @@ pub async fn ensure_uplink(
             name: req.name,
             bridge: req.bridge,
             migrate_ip: req.migrate_ip,
+            roce: None,
         },
         confirm: req.confirm,
         accept_dhcp: req.accept_dhcp,

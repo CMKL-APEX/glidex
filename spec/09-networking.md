@@ -6,7 +6,7 @@ hyperstor's check with endpoints not run yet. M10, port security on
 host bridges (§9.1): built (the default rules, `port_security: false`,
 `allowed_addresses`); its OVS test passed on the single-A100 host
 (2026-11-14, §0); netd with VMs on a host not run yet. M11, RoCE on
-uplinks (§8.7): design.** The design questions are decided (§1).
+uplinks (§8.7): netd's part built, not yet reachable from the API.** The design questions are decided (§1).
 This document is the implementation spec: component boundaries, wire
 protocol, data models, host commands, and milestones with acceptance
 tests (§15). §0 records what was verified on a real host and what host
@@ -29,6 +29,7 @@ protocol/client library), control-plane `network.rs`; packaging in
 | M8 AF_XDP + source build | yes | `afxdp_uplink_e2e` (generic mode, veth); the source build is unit-tested only |
 | M9 source routes (§8.6) | `glidex-ovs` `srcroute.rs` (plan, apply, report; 17 unit tests); netd: `source_routes` config and start check, `source_tables`/`arp_saved`, the start pass (before the OVS check), the `ip monitor address` watcher and 60 s pass, `list_source_routes` (4 tests); the installer's `rt_protos.d` file; `GET /ovs/status` `source_routes` (API test) and the host page's **Ports that share a subnet** card (UI e2e, mocked) | `in_a_network_namespace` (ignored, root, Linux 6.8): two veth ports in one subnet with strict filtering, each address answers out of its own port, without its rule the second address's pings are dropped, ARP settings set and restored. The netd binary in a namespace (2026-11-03): rules at start, a new address's rule within a second, a removed address's rule deleted, `list_source_routes` over the socket. On the HGX host (2026-11-04, main at `3f9bdf0`; Linux 6.8, eight IPoIB ports in one /24, `rp_filter` 2): before, every address's traffic left by one port; with the subnet in `netd.json`, the start pass added eight tables (4200–4207) and rules, `ip route get` and pings to a peer (20 from each address, all answered) left by each address's own port, a rule deleted by hand was back within 30 s, and `list_source_routes` reported every address `ok`. hyperstor's `check` passes but has no endpoints there, so its rule check didn't run. Strict (2026-11-05, netd from main at `3f9bdf0`, `conf/all` 0 and the IPoIB ports 1 for the test, then back to 2): with the rules, 10 pings from each of the eight addresses all answered and no reverse-path drops; with an address's rule deleted (three addresses), 0 of 10 answered and 10 drops each |
 | M10 port security (§9.1) | Task 1: `glidex-ovs` `port_security.rs` (the flows per mode, cookies, apply keeping the final drop, remove by cookie, the cookies in a dump; 9 unit tests), the metadata rule behind the checks (`metadata.rs`), the `static` DHCP range (`nat.rs`); netd: rules at attach, removed at detach and move, put back at start (`reconcile_startup`) and by the 5 s repair pass (`repair_rules`), none on OVN ports (5 tests in `netd_tests.rs`). Task 2: `port_security` on `VmPortSpec` (netd takes the checks off, the metadata rule stays without the source match; netd test), on `NetworkAttachment`, the proto's `NetworkAttachment`, `Nic` and `AttachNetworkRequest`; `setPortSecurity` and `setHostPortSecurity` (decision 22) in the schema and base policies (authz unit test `port_security_is_an_owners_and_the_networks`), asked at create, PATCH and attach (API test `port_security_off_needs_its_permission`); refused on cluster networks; `gxctl attach-network --no-port-security` and `get`; the VM form's per-network box and the VM page's badge (type-checked; UI e2e not run). Task 3: `AllowedAddress` and `parse_allowed`, the flows with a list per mode (3 unit tests); netd refuses a NAT entry outside the subnet or covering the gateway, another port's reservation or list, and new reservations pass over listed addresses (`allocate_excluding`; 2 netd tests); the API's checks (decision 23; API test `allowed_addresses_fit_the_network_and_dont_overlap`); `gxctl attach-network --allow`, `get`, the VM page | `port_security::tests::with_open_vswitch` (ignored; root and OVS): passed on the single-A100 host, 2026-11-14, at 913496f; netd on a host with running VMs not run yet |
+| M11 RoCE on uplinks (§8.7) | Task 1: glidex-commons 0.4.0. Task 2, without `dcb`: `glidex-ovs` `roce.rs` (observe, plan, apply, report; 14 unit tests); §8.6's pass skips table `main`, and IP migrations leave netd's RoCE address and routes out (`srcroute.rs`, `nic.rs`, `ipmigrate.rs`); netd: `roce` on `UplinkSpec`, changed in place, `ensure_roce_peers`, the `roce` table, the start step, the 60 s pass, `list_uplinks`' report with the GID from `glidex-topology` (4 tests in `netd_tests.rs`); the installer's `rt_addrprotos.d` file. Not yet: the control plane, REST, `gxctl` and host page (task 3), so nothing can set it yet; `dcb` | `roce_in_a_network_namespace` (ignored, root; iproute2 6.19, Linux 6.8, 2026-12-28): IPv4 and IPv6 set up with nothing left to do after, a peer's new MAC, a departed peer, a link down and up, adoption of a `/24` and an unmarked entry, and off, leaving another manager's entry. Not yet: with OVS, or on the RoCE hosts |
 
 A NIC's MAC is unique on its network (§11), at create, edit and attach,
 and in the cluster IPAM (14-clustering.md §11.4): unit tests in
@@ -563,7 +564,7 @@ sends it with `call_as` / `call_value_as`; `call` sends none.
 | `release_vm` | full | `{vm_id}` → – (VM deleted: detach ports, free NAT reservations) |
 | `list_source_routes` | full, read-only | – → per shared subnet: its ports, addresses, the table and rule of each, whether it is managed, conflicts, and each port's ARP and `rp_filter` settings (§8.6.5) |
 | `sync_vms` | full | `{running: [vm_id]}` → `ReconcileReport` |
-| `ensure_roce_peers` | full | `{bridge, uplink, peers: [{node, address, mac}]}` → the uplink's RoCE report (§8.7.3, §8.7.6); the list replaces the set |
+| `ensure_roce_peers` | full | `{bridge, uplink, peers: [{node, address, mac}]}` → the uplink's `UplinkResult`, with its RoCE report (§8.7.3, §8.7.6); the list replaces the set |
 
 "full" means both full sockets (`netd.sock`, `netd-admin.sock`), subject
 to the policy (§7.2).
@@ -921,7 +922,7 @@ for one address to whichever port answered first.
 - IPv6 has no equivalent: neighbour discovery already answers per
   interface.
 
-### 8.7 RoCE on uplinks (decisions 24–30; design, not built)
+### 8.7 RoCE on uplinks (decisions 24–30; netd's part built, without `dcb`)
 
 **The problem** (issue #975). hyperstor uses RoCE v2 between storage
 hosts (hyperstor#678). On a host whose uplink was moved onto an OVS
@@ -986,8 +987,18 @@ page's uplink form. netd validates the spec:
 - the address must not be in the uplink's IP snapshot (§8.5), and must
   not be on any other interface.
 
-`roce` can be set on an existing uplink without re-adding it. Clearing
-it removes everything §8.7.2–§8.7.4 added.
+`roce` can be set on an existing uplink without re-adding it:
+`ensure_uplink` with a spec that differs only in `roce` changes just
+that. Clearing it removes everything §8.7.2–§8.7.4 added. So a caller
+that repeats `ensure_uplink` without `roce` turns it off.
+- It is refused (`conflict`) while an IP migration waits for its commit,
+  and on an uplink held since a rollback at start.
+- Two uplinks can't have overlapping RoCE subnets: a peer has one route.
+- A field of `roce` that netd doesn't know is refused, not dropped.
+  `dcb` is one until it is built, last in M11.
+- When netd can't set it up (an iproute2 that can't mark addresses), the
+  setting stays, `live.warnings` says why, and the 60 s pass tries
+  again.
 
 `roce.adopt` (default `false`) is for hosts moving from the stopgap
 (issue #975): a netplan address on `<if>` and neighbour entries kept by
@@ -996,6 +1007,13 @@ hand. With `adopt`, netd takes over an unmarked address equal to
 each one with its own marked object (`/32`, `noprefixroute`, `proto`).
 Without `adopt` they are conflicts (§8.7.2). This follows `adopt` on
 bridges (§8.1): it is asked for, never assumed.
+- It works only when asked: on `ensure_uplink` and, for the peers'
+  entries, on `ensure_roce_peers`. The start step and the 60 s pass never
+  adopt, so netd doesn't fight a manager that puts its own back.
+- The old address is deleted before netd's is added. With the other
+  order, deleting one of two entries for the address might take its GID
+  away **(verify** on a RoCE host**)**. If netd's can't be added, the old
+  one goes back.
 - Adopting the address doesn't change netplan, which puts its version
   back at the next boot. netd then reports a conflict again. The docs
   give the move: remove the netplan entry first, then set
@@ -1012,6 +1030,9 @@ ip route replace P/32 dev <if> src A proto glidex               # each peer P, m
 ip neigh replace P lladdr M dev <if> nud permanent proto glidex # each peer P with MAC M
 ```
 
+- **IPv6 addresses get `nodad`.** The kernel refuses a route from an
+  address until its duplicate check ends (found by the namespace test),
+  and OVS takes the answers that check waits for.
 - **A host address, not a prefix** (decision 26). A prefix would give
   the subnet a second route next to the one on the OVS internal
   interface. That is §8.6's problem: TCP to peers could leave by the
@@ -1058,8 +1079,11 @@ ip neigh replace P lladdr M dev <if> nud permanent proto glidex # each peer P wi
   (netplan's stopgap address, for example), netd leaves it alone and
   reports `conflict`, unless `roce.adopt` is set (§8.7.1). It doesn't
   fight another manager: the administrator removes the netplan entry.
-  The same holds for a host route to a peer that isn't netd's, and for
-  an unmarked **permanent** neighbour entry for a peer.
+  The peers are still set up: their routes work with it as their source.
+  An address that is on another interface too is different: netd then
+  sets up nothing. A host route to a peer that isn't netd's, and an
+  unmarked **permanent** neighbour entry for a peer, are conflicts too,
+  and netd sets up nothing for that peer.
   - **Dynamic entries aren't conflicts.** On `<if>` there are usually
     `FAILED`, `STALE` or `INCOMPLETE` entries for the peers, left by
     resolutions that failed through OVS (§8.7, finding 2). They are the
@@ -1210,8 +1234,13 @@ calls `mlx5_toggle_port_link`). So netd:
   netd restores the address, routes, entries and DCB settings from
   `roce`, without waiting for the control plane.
 - **On `ensure_roce_peers`.**
-- **Every 60 s**, with §8.6's pass. A neighbour entry or route that was
-  deleted by hand comes back.
+- **Every 60 s**, in a pass of its own. It puts back what was deleted by
+  hand, and what a link going down takes: the peers' routes and
+  neighbour entries, and an IPv6 address. RoCE to the peers fails until
+  then.
+- **When an uplink goes** (deleted, rolled back, or held at start), so
+  does its RoCE side. What can't be taken off stays in `roce`, and the
+  pass tries again; it never stops the host getting its address back.
 
 #### 8.7.6 Reporting
 
