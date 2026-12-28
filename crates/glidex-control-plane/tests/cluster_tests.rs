@@ -11563,6 +11563,41 @@ async fn a_server_joining_from_a_snapshot_follows_the_ovn_setting() {
     .await;
 }
 
+/// glidex#657: openraft's shutdown joins its core task only, so another task
+/// may hold the Raft log open after the member itself is gone. Detaching
+/// waits for the file to close, so that the next runtime can open it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_detached_servers_raft_log_can_be_opened_again() {
+    use glidex_control_plane::cluster::Cluster;
+    let _one = serial().await;
+    let cps = form(1).await;
+    let cp = &cps[0];
+    let log = cluster(cp).node.as_ref().unwrap().log.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        drop(log);
+    });
+    cp.manager.detach_cluster().await.unwrap();
+    let files = glidex_control_plane::cluster::identity::Files::beside(cp.manager.db_path());
+    let id = files.load_identity().unwrap().unwrap();
+    let c = Cluster::start(
+        cp.manager.database(),
+        files,
+        id,
+        test_config().cluster.clone(),
+        cp.addr,
+    )
+    .await
+    .expect("the Raft log opens again");
+    cp.manager.attach_cluster(c);
+
+    // Never let go: an error that says so, not a failed open.
+    let log = cluster(cp).node.as_ref().unwrap().log.clone();
+    let e = cp.manager.detach_cluster().await.unwrap_err();
+    assert!(e.contains("still holds its Raft log"), "{e}");
+    drop(log);
+}
+
 /// glidex#631: a server forgotten while down, whose control plane then
 /// starts again and runs its old runtime alone, rejoins through its API with
 /// its Raft state intact: the rejoin reopens the same Raft log, so the old
