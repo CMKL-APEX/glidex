@@ -16,6 +16,7 @@ Read first, and don't repeat them here:
 | The design of an area: invariants, decisions, milestones, what is built | [spec/](spec/README.md), one numbered file per area (`27-gpu-vms.md`) |
 | What is built and next, across all areas | **[spec/progress.md](spec/progress.md)** |
 | What is in flight, checks waiting on a person, known flakes | GitHub: open PRs, and issues labelled `in-flight`, `check`, `flake` |
+| Skills for coding agents: using, administering and developing Glidex | [.claude/skills/](.claude/skills/), one directory each; keep them short, and link to the docs rather than repeat them |
 | The test hosts: what each is and runs, full logs of checks on them | The internal [CMKL-APEX/glidex-apex](https://github.com/CMKL-APEX/glidex-apex): issues labelled `host`, and `clusters/apex/glidex-records/` |
 
 ## Ground rules
