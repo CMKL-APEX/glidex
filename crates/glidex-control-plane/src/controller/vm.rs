@@ -2669,18 +2669,29 @@ impl VmManager {
         let ev_key = event_key("vm", &vm.id);
         {
             let mut vms = self.vms.write().await;
-            self.store.commit(Commit {
+            match self.store.commit(Commit {
                 delete_vm: Some(&vm.id),
                 put_disks: detach.iter().collect(),
                 delete_disks: owned.iter().map(|d| d.id.as_str()).collect(),
                 ..Default::default()
-            })?;
+            }) {
+                Ok(()) => {}
+                // The server asked and the VM's node both finish a stopped
+                // VM's deletion, and the other was first. Its write settled
+                // the disks; one it left to its worker is that disk's
+                // controller's to delete.
+                Err(crate::store::PersistenceError::VmNotFound(_)) => {
+                    detach.append(&mut owned);
+                }
+                Err(e) => return Err(e.into()),
+            }
             vms.remove(&vm.id);
         }
         let _ = self.store.delete_events(&ev_key);
-        for d in &detach {
-            self.images.cache_disk(d);
-        }
+        // As the store has them, not as written above: a disk's worker may
+        // have deleted its record since, or the other server settled it.
+        let ids: Vec<String> = detach.iter().map(|d| d.id.clone()).collect();
+        self.images.sync_keys(crate::store::TableId::Disks, &ids);
         for d in &owned {
             self.images.uncache_disk(&d.id);
             self.images.remove_disk_file(d);
@@ -2946,6 +2957,69 @@ mod tests {
         for id in ["detached", "kept"] {
             let d = manager.images.get_disk(id).unwrap();
             assert_eq!((d.attached_to, d.owner), (None, None), "{id}");
+        }
+    }
+
+    /// Two servers can finish one VM's deletion at once: the one asked, and
+    /// the VM's node. The one that comes second, still with the VM and its
+    /// disk in its cache, leaves the store as the first left it: the disk
+    /// isn't written back, nor is one still to be deleted by its worker
+    /// dropped from the cache.
+    #[tokio::test]
+    async fn a_vms_deletion_finished_twice_leaves_its_disk_as_the_first_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = VmManager::with_db_path(dir.path().join("glidex.db")).unwrap();
+        let config: crate::models::VmConfig = serde_json::from_value(serde_json::json!({
+            "vcpu_count": 1, "mem_size_mib": 512, "rootfs_path": "/r", "kernel_args": "", "firmware_path": "/f.fd"
+        }))
+        .unwrap();
+        // `first_asked`: the first server left the disk to its worker;
+        // else it deleted the disk's record.
+        for (works_here, first_asked) in [(false, false), (true, true), (true, false)] {
+            let mut vm = manager
+                .create_vm("twice".into(), config.clone())
+                .await
+                .unwrap();
+            vm.finalizers = FINALIZERS.iter().map(|f| f.to_string()).collect();
+            vm.spec.config.root_disk = Some("root".into());
+            vm.spec.config.owns_root_disk = true;
+            let mut disk: crate::images::Disk = serde_json::from_value(serde_json::json!({
+                "id": "root", "name": "root", "format": "raw", "size_bytes": 1 << 20,
+                "origin": {"kind": "blank"}, "created_at": 0,
+                "attached_to": vm.id, "owner": vm.id,
+            }))
+            .unwrap();
+            if !works_here {
+                disk.node = Some("elsewhere".into());
+            }
+            manager.images.put_disk(&disk).unwrap();
+            // The first server's write, not yet in this one's caches.
+            let mut asked = disk.clone();
+            asked.attached_to = None;
+            asked.deletion_requested_at = Some(1);
+            manager
+                .store
+                .commit(Commit {
+                    delete_vm: Some(&vm.id),
+                    put_disks: first_asked.then_some(&asked).into_iter().collect(),
+                    delete_disks: if first_asked { vec![] } else { vec!["root"] },
+                    ..Default::default()
+                })
+                .unwrap();
+            assert!(manager.images.get_disk("root").is_ok());
+
+            manager.finalize_deletion(&vm).await.unwrap();
+            assert!(manager.vm(&vm.id).await.is_none());
+            let (stored, _) =
+                crate::store::stored_disk_and_failure(&manager.store.database(), "root", 0)
+                    .unwrap();
+            let want = first_asked.then_some(asked);
+            assert_eq!(stored, want, "stored, works here: {works_here}");
+            assert_eq!(
+                manager.images.get_disk("root").ok(),
+                want,
+                "cached, works here: {works_here}"
+            );
         }
     }
 

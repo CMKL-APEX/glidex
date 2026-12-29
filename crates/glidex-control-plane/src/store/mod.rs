@@ -186,6 +186,9 @@ pub fn event_key(kind: &str, id: &str) -> String {
 #[derive(Default)]
 pub struct Commit<'a> {
     pub put_vm: Option<&'a Vm>,
+    /// The write is refused whole ([`PersistenceError::VmNotFound`]) when
+    /// the store no longer has this VM: another server finished its
+    /// deletion, and its disks were settled in that write.
     pub delete_vm: Option<&'a str>,
     pub put_disks: Vec<&'a Disk>,
     pub delete_disks: Vec<&'a str>,
@@ -576,7 +579,9 @@ impl VmStore {
                 table.insert(vm.id.as_str(), serialized.as_slice())?;
             }
             if let Some(id) = c.delete_vm {
-                table.remove(id)?;
+                if table.remove(id)?.is_none() {
+                    return Err(PersistenceError::VmNotFound(id.to_string()));
+                }
                 let mut events = write_txn.open_table(EVENTS_TABLE)?;
                 events.remove(event_key("vm", id).as_str())?;
             }
