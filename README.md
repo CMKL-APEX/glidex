@@ -63,6 +63,26 @@ The full documentation is at
 - A Prometheus endpoint on each server ([Metrics](docs/public/src/operator-guide/metrics.md)).
 - Networks that span every node with OVN, shared NAT gateways and per-project routers ([Cluster networks on OVN](docs/public/src/operator-guide/clusters.md#cluster-networks-on-ovn)).
 
+## Skills for AI agents
+
+[.claude/skills](.claude/skills) has three skills for Claude Code and
+other agents that read `SKILL.md` files:
+
+- [`glidex-user`](.claude/skills/glidex-user/SKILL.md): work with your
+  VMs, images, disks and networks through `gxctl`.
+- [`glidex-admin`](.claude/skills/glidex-admin/SKILL.md): install,
+  upgrade and run a host or a cluster.
+- [`glidex-dev`](.claude/skills/glidex-dev/SKILL.md): change Glidex
+  itself.
+
+Claude Code finds them by itself in a checkout of this repository. To use
+the first two anywhere else, copy them:
+
+```bash
+mkdir -p ~/.claude/skills
+cp -r .claude/skills/glidex-user .claude/skills/glidex-admin ~/.claude/skills/
+```
+
 ## Quick start
 
 This takes one Linux host from nothing to a running VM. It is the short
