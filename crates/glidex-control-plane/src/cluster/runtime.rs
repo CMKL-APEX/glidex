@@ -597,7 +597,13 @@ impl Cluster {
                 // issued it, and a server that left never had the key of
                 // the CA its leave started (D20); the handshake has checked
                 // it against the installed bundle.
-                if self.registry_predates_issuer(&t, peer) {
+                //
+                // While it catches up, the first certificates of that CA may
+                // arrive before the leader's own. Refusing the leader then
+                // would keep the rest from ever arriving (glidex#657).
+                if self.registry_predates_issuer(&t, peer)
+                    || self.registry_predates_own_cert(&t, peer)
+                {
                     return Ok(());
                 }
                 return Err("certificate was not issued by this cluster");
@@ -630,6 +636,33 @@ impl Cluster {
             serde_json::from_slice::<serde_json::Value>(v.value())
                 .is_ok_and(|v| v["issuer"].as_str() == Some(issuer.as_str()))
         })
+    }
+
+    /// The registry `t` doesn't hold this node's own certificate yet, and
+    /// the CA that signed it signed `peer`'s too, by the installed bundle.
+    ///
+    /// A certificate is recorded before it is handed out, so such a registry
+    /// is older than this node's join or rejoin, and may lack what that CA
+    /// signed before it. Applying our own row ends this.
+    fn registry_predates_own_cert(
+        &self,
+        t: &redb::ReadOnlyTable<&'static str, &'static [u8]>,
+        peer: &PeerCert,
+    ) -> bool {
+        let Some(own) = self.own_cert_der() else {
+            return false;
+        };
+        let Ok(serial) = super::pki::inspect_node_cert(&own).map(|c| c.serial) else {
+            return false;
+        };
+        if !matches!(t.get(serial.as_str()), Ok(None)) {
+            return false;
+        }
+        let Ok(trust) = self.files.read(self.files.trust()) else {
+            return false;
+        };
+        let issuer = super::pki::issuer_of(&own, &trust);
+        issuer.is_some() && issuer == super::pki::issuer_of(&peer.der, &trust)
     }
 
     /// `node` is listed as a server and isn't a tombstone. Removing or

@@ -1652,13 +1652,17 @@ old one stopped:
 
 **During the window**, glidex's own port (:8842) accepts a leaf
 certificate only if its serial is in `issued_certs` and not in
-`node_denylist`. There is one exception: a certificate whose serial
+`node_denylist`. There is one exception, for a registry that is behind: a certificate whose serial
 isn't in the node's `issued_certs` but whose CA (by the installed bundle)
 signed none of the certificates listed there. That registry is older
 than the CA, as on a server rejoined after its forget rotated the CA, so
 it can't judge the certificate. Only a holder of that CA's key can have
 issued it, and a server that left never had the key of the CA its leave
-started. The deny list still applies (glidex#638). A departed server can sign certificates with the old
+started. The same holds until the registry lists the node's own certificate,
+for certificates from the CA that signed it: the registry is then older than
+the node's join or rejoin, and the CA's first certificates may reach it
+before the leader's does. Refusing the leader would keep the rest from ever
+arriving (glidex#657). The deny list still applies (glidex#638). A departed server can sign certificates with the old
 key, but none of them is in the registry, so they don't work on :8842,
 even before step 4. OVN's SSL connections check only the CA, so for OVN
 the window stays open until step 4. SB role-based access limits a
