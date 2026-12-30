@@ -517,7 +517,7 @@ On a cluster member, a re-run also brings OVN up to the cluster's
   <principal>`, or **Users & roles**, **Directory roles**); they must be
   in the `admin` tenant first. See [Giving
   roles](access-control.md#giving-roles).
-- Before you live-migrate VMs, run hyperstor v0.0.9-rc3 or later on
+- Before you live-migrate VMs, run hyperstor v0.0.9 or later on
   every node (its `hyperstor-vhost` has
   [hyperstor#739](https://github.com/CMKL-APEX/hyperstor/pull/739)); with an older one a migrated guest's disk can hang (see
   [Clusters](clusters.md)).
