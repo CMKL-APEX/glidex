@@ -70,8 +70,8 @@ glidex-api = { path = "../glidex-api" }
 # The hyperstor datastore driver (spec/24-storage.md §11.2): hyperstor's
 # cluster API client and its certificate helpers, from hyperstor's
 # repository, pinned (as hyperstor pins glidex's crates).
-hyperstor-api = { git = "https://github.com/CMKL-APEX/hyperstor", tag = "v0.0.9-rc3", features = ["client"] }
-hyperstor-pki = { git = "https://github.com/CMKL-APEX/hyperstor", tag = "v0.0.9-rc3" }
+hyperstor-api = { git = "https://github.com/CMKL-APEX/hyperstor", tag = "v0.0.9", features = ["client"] }
+hyperstor-pki = { git = "https://github.com/CMKL-APEX/hyperstor", tag = "v0.0.9" }
 connectrpc = { version = "=0.10.0", default-features = false, features = ["json", "gzip", "axum", "client", "client-tls"] }
 connectrpc-health = "=0.10.0"
 # Server reflection on api.sock (spec/18-grpc.md §3), for grpcurl and buf curl.

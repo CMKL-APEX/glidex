@@ -1988,7 +1988,7 @@ dependencies = [
 [[package]]
 name = "hyperstor-api"
 version = "0.1.0"
-source = "git+https://github.com/CMKL-APEX/hyperstor?tag=v0.0.9-rc3#42f714a44e911884af4bfc26eb60b326d012bcef"
+source = "git+https://github.com/CMKL-APEX/hyperstor?tag=v0.0.9#1c82fc7c65f2b74001da20200add12ad35976bd0"
 dependencies = [
  "buffa",
  "buffa-types",
@@ -2001,7 +2001,7 @@ dependencies = [
 [[package]]
 name = "hyperstor-pki"
 version = "0.1.0"
-source = "git+https://github.com/CMKL-APEX/hyperstor?tag=v0.0.9-rc3#42f714a44e911884af4bfc26eb60b326d012bcef"
+source = "git+https://github.com/CMKL-APEX/hyperstor?tag=v0.0.9#1c82fc7c65f2b74001da20200add12ad35976bd0"
 dependencies = [
  "aws-lc-rs",
  "rcgen",
