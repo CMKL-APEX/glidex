@@ -31,11 +31,20 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** Why a deleted disk is still there, when its storage couldn't be removed
+ * (spec/24-storage.md S42); it is tried again until it can. */
+function deleteFailed(d: DiskInfo): string | undefined {
+  const c = d.deleting ? notReady(d.conditions) : undefined;
+  return c?.reason === "DeleteFailed" ? c.message || c.reason : undefined;
+}
+
 function resultNotes(d: DiskInfo | undefined): string[] {
   if (!d) return [];
   const notes = [...(d.warnings ?? [])];
   const waiting = notReady(d.conditions);
-  if (d.deleting) notes.unshift(`${d.name} is deleted once its current operation finishes.`);
+  const stuck = deleteFailed(d);
+  if (stuck) notes.unshift(`${d.name} is still there: ${stuck}. It is tried again until it can be deleted.`);
+  else if (d.deleting) notes.unshift(`${d.name} is deleted once its current operation finishes.`);
   else if (waiting) notes.unshift(`${d.name}: ${waiting.message || waiting.reason}`);
   if (d.pending_growpart) notes.push("The root partition will be grown by the guest on next boot.");
   return notes;
@@ -55,7 +64,9 @@ function DiskStatus({ d }: { d: DiskInfo }) {
       )}
       {d.pending_growpart && <span className="ml-1 text-sky-700">· grows on boot</span>}
       {d.moving_to && <span className="ml-1 text-sky-700">· moving</span>}
-      {why && d.status !== "ready" && <div className="text-gray-500 truncate max-w-xs">{why.message || why.reason}</div>}
+      {why && (d.status !== "ready" || d.deleting) && (
+        <div className={`truncate max-w-xs ${deleteFailed(d) ? "text-red-700" : "text-gray-500"}`}>{why.message || why.reason}</div>
+      )}
     </div>
   );
 }
@@ -579,7 +590,16 @@ export default function Disks() {
                         Extend root
                       </button>
                     )}
-                    {can(d, "deleteDisk") && (
+                    {can(d, "deleteDisk") && deleteFailed(d) && (
+                      <button
+                        className="px-3 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg"
+                        title="Try to delete it now"
+                        onClick={() => act(() => api.deleteDisk(d.id))}
+                      >
+                        Try again
+                      </button>
+                    )}
+                    {can(d, "deleteDisk") && !deleteFailed(d) && (
                       <button
                         className="px-3 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg disabled:opacity-40"
                         disabled={!!d.attached_to || !!d.deleting}

@@ -477,7 +477,8 @@ The disk is gone from the list once its file or volume is. If that can't
 be removed now (its datastore is away, say), the disk stays, marked
 **deleting**, with the reason in its `Ready` condition and its events,
 and Glidex tries again, at most 5 minutes apart, until it is gone.
-Deleting it again usually tries at once. Until then it keeps its name,
+Deleting it again (**Try again** on the **Disks** page) usually tries at
+once. Until then it keeps its name,
 counts against the project's disk quota and can't be attached to a VM.
 
 A root disk that was created along with a VM is deleted with the VM,
