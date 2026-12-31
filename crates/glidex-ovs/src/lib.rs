@@ -26,6 +26,7 @@ pub mod nic;
 pub mod ovn;
 pub mod port_security;
 pub mod power;
+pub mod roce;
 pub mod source_build;
 pub mod srcroute;
 pub mod sriov;

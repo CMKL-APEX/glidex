@@ -4051,6 +4051,13 @@ fn setup_networking(opts: &Options, changed: &Changes) -> Result<()> {
     if write_if_changed(protos, &glidex_ovs::srcroute::rt_protos_conf())? {
         println!("{} {}", "Updated:".green(), protos);
     }
+    // And for the addresses of RoCE uplinks, whose names iproute2 keeps
+    // apart (spec §8.7.2).
+    let addr_protos = glidex_ovs::roce::RT_ADDRPROTOS_FILE;
+    sudo(&argv(&["mkdir", "-p", "/etc/iproute2/rt_addrprotos.d"]))?;
+    if write_if_changed(addr_protos, &glidex_ovs::srcroute::rt_protos_conf())? {
+        println!("{} {}", "Updated:".green(), addr_protos);
+    }
     let netd_unit = workspace_root().join("packaging/glidex-netd.service");
     let unit_changed = install_if_changed(&netd_unit, NETD_UNIT, "0644")?;
     if unit_changed {

@@ -22,7 +22,8 @@ impl Classification {
     }
 }
 
-/// Global addresses (`addr/prefix`) on `ifname`.
+/// Global addresses (`addr/prefix`) on `ifname`, less the RoCE address netd
+/// keeps there (spec §8.7.2): it isn't the host's, and never migrates.
 pub fn global_addresses(exec: &dyn Exec, ifname: &str) -> Result<Vec<(IpAddr, u8)>, OvsError> {
     let out = exec.check(&Cmd::new(
         Program::Ip,
@@ -38,6 +39,7 @@ pub fn global_addresses(exec: &dyn Exec, ifname: &str) -> Result<Vec<(IpAddr, u8
                 .unwrap_or_default()
         })
         .filter(|a| a.get("scope").and_then(Value::as_str) == Some("global"))
+        .filter(|a| !crate::roce::is_ours(a))
         .filter_map(|a| {
             let ip: IpAddr = a.get("local")?.as_str()?.parse().ok()?;
             let prefix = a.get("prefixlen")?.as_u64()? as u8;

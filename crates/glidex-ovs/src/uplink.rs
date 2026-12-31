@@ -6,6 +6,7 @@ use crate::exec::Exec;
 use crate::host::HostCapabilities;
 use crate::names::{MAX_IFNAME, validate_ifname, validate_name};
 use crate::nic;
+use crate::roce::RoceSpec;
 use crate::vsctl::{self, owned_tags, tag_args};
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +68,9 @@ pub struct UplinkSpec {
     /// Move the NIC's IP configuration onto the bridge.
     #[serde(default)]
     pub migrate_ip: bool,
+    /// Carry RoCE on the uplink's own interface (spec §8.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roce: Option<RoceSpec>,
 }
 
 impl UplinkSpec {
@@ -95,6 +99,14 @@ impl UplinkSpec {
             && !(1..=64).contains(n_rxq)
         {
             return Err(OvsError::invalid("n_rxq must be 1-64"));
+        }
+        if let Some(roce) = &self.roce {
+            if let UplinkKind::Dpdk { .. } = self.kind {
+                return Err(OvsError::Unsupported {
+                    missing: vec!["RoCE on a DPDK uplink (the NIC leaves the kernel)".into()],
+                });
+            }
+            roce.validate()?;
         }
         Ok(())
     }
@@ -259,6 +271,7 @@ mod tests {
                 ifname: "gxup0".into(),
             },
             migrate_ip: false,
+            roce: None,
         }
     }
 
@@ -299,6 +312,7 @@ mod tests {
                 n_rxq: 2,
             },
             migrate_ip: true,
+            roce: None,
         };
         assert!(dpdk.validate().is_err(), "can't migrate IP off a DPDK NIC");
     }
@@ -317,6 +331,7 @@ mod tests {
                 n_rxq: 1,
             },
             migrate_ip: false,
+            roce: None,
         };
         assert!(
             matches!(
@@ -352,6 +367,7 @@ mod tests {
                 n_rxq: 4,
             },
             migrate_ip: false,
+            roce: None,
         };
         add_port(&exec, &afxdp, None).unwrap();
         let dpdk = UplinkSpec {
@@ -362,6 +378,7 @@ mod tests {
                 n_rxq: 2,
             },
             migrate_ip: false,
+            roce: None,
         };
         add_port(&exec, &dpdk, Some("ixgbe")).unwrap();
         let calls = exec.calls();

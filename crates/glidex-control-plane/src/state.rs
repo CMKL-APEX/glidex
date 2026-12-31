@@ -488,6 +488,8 @@ pub struct VmManager {
     pub(crate) orphans: std::sync::Mutex<Vec<Orphan>>,
     /// netd's socket identity at the last port sync (restart detection).
     pub(crate) netd_seen: std::sync::Mutex<Option<(u64, u64)>>,
+    /// The RoCE peers netd has from us (spec/09-networking.md §8.7.3).
+    pub(crate) roce_sent: std::sync::Mutex<crate::controller::roce::Sent>,
     /// The leader's `ovn-nbctl` daemon (spec/14-clustering.md §11.1).
     pub(crate) nb_daemon: std::sync::Mutex<glidex_ovn::daemon::NbDaemon>,
     pub(crate) controllers_started: std::sync::atomic::AtomicBool,
@@ -730,6 +732,7 @@ impl VmManager {
             watched: std::sync::Mutex::new(Default::default()),
             orphans: std::sync::Mutex::new(Vec::new()),
             netd_seen: std::sync::Mutex::new(None),
+            roce_sent: Default::default(),
             metrics_body: std::sync::Mutex::new(None),
             ovn_probe: std::sync::Mutex::new(None),
             vsock_cids: std::sync::Mutex::new(HashMap::new()),
@@ -1858,7 +1861,7 @@ impl VmManager {
             .call::<Vec<glidex_netd::proto::UplinkResult>>(Op::ListUplinks)
         {
             for u in ups
-                .into_iter()
+                .iter()
                 .filter(|u| u.record.boot_rollback.is_none() && u.record.pending.is_none())
             {
                 let Some(snap) = &u.record.snapshot else {
@@ -1878,6 +1881,7 @@ impl VmManager {
                     );
                 }
             }
+            probe.uplinks = Some(ups);
         }
         self.nodes
             .report_self(&self.local_node_id(), probe, self.cluster().is_none())

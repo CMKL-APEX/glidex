@@ -1596,6 +1596,7 @@ dependencies = [
  "glidex-dpu",
  "glidex-dpu-agent",
  "glidex-ovs",
+ "glidex-topology",
  "nix 0.32.0",
  "rcgen",
  "redb",

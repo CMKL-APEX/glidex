@@ -994,6 +994,7 @@ fn kernel_uplink(migrate: bool) -> UplinkSpec {
             ifname: "gxup0".into(),
         },
         migrate_ip: migrate,
+        roce: None,
     }
 }
 
@@ -1158,6 +1159,336 @@ fn unreachable_gateway_rolls_back_immediately() {
     assert!(calls.contains(&"ovs-vsctl --if-exists del-port gxup0".to_string()));
 }
 
+// ---- RoCE on uplinks (M11, spec §8.7) ---------------------------------------
+
+use glidex_ovs::roce::{RocePeer, RoceSpec, RoceState};
+
+const ROCE_ADDR: &str = r#"{"family":"inet","local":"192.0.2.50","prefixlen":32,"scope":"global","noprefixroute":true,"protocol":"0x4d"}"#;
+
+fn roce_uplink() -> UplinkSpec {
+    UplinkSpec {
+        roce: Some(RoceSpec {
+            address: "192.0.2.50".parse().unwrap(),
+            subnet: "192.0.2.0/24".parse().unwrap(),
+            adopt: false,
+        }),
+        ..kernel_uplink(false)
+    }
+}
+
+/// The host as `ip` shows it: `gxup0`'s addresses, and the RoCE peers there.
+fn roce_host(exec: &RecordingExec, addrs: &str, peers: &[(&str, &str)]) {
+    exec.set(
+        "ip -j addr show",
+        Output::ok(format!(
+            r#"[{{"ifname":"gxup0","addr_info":[{addrs}]}},{{"ifname":"gxbr-up","addr_info":[{{"family":"inet","local":"192.0.2.10","prefixlen":24,"scope":"global"}}]}}]"#
+        )),
+    );
+    let list = |f: &dyn Fn(&(&str, &str)) -> String| {
+        format!("[{}]", peers.iter().map(f).collect::<Vec<_>>().join(","))
+    };
+    exec.set(
+        "ip -4 -j route show table main",
+        Output::ok(list(&|(ip, _)| {
+            format!(r#"{{"dst":"{ip}","dev":"gxup0","protocol":"glidex","prefsrc":"192.0.2.50"}}"#)
+        })),
+    );
+    exec.set(
+        "ip -4 -j neigh show dev gxup0",
+        Output::ok(list(&|(ip, mac)| {
+            format!(
+                r#"{{"dst":"{ip}","lladdr":"{mac}","state":["PERMANENT"],"protocol":"glidex"}}"#
+            )
+        })),
+    );
+}
+
+fn roce_peer(node: &str, address: &str, mac: &str) -> RocePeer {
+    RocePeer {
+        node: node.into(),
+        address: address.parse().unwrap(),
+        mac: mac.into(),
+    }
+}
+
+fn set_peers(netd: &Netd, peers: Vec<RocePeer>) -> Result<UplinkResult, glidex_ovs::OvsError> {
+    netd.handle(
+        Op::EnsureRocePeers(EnsureRocePeersArgs {
+            bridge: "gxbr-up".into(),
+            uplink: "gxup0".into(),
+            peers,
+        }),
+        &peer(),
+    )
+    .map(|v| serde_json::from_value(v).unwrap())
+}
+
+/// The commands that change addresses, routes and neighbour entries.
+fn roce_changes(exec: &RecordingExec) -> Vec<String> {
+    exec.calls()
+        .into_iter()
+        .filter(|c| c.starts_with("ip ") && (c.contains(" replace ") || c.contains(" del ")))
+        .collect()
+}
+
+const ADD_ADDR: &str = "ip addr replace 192.0.2.50/32 dev gxup0 noprefixroute proto 77";
+const ADD_ROUTE: &str = "ip -4 route replace 192.0.2.51/32 dev gxup0 src 192.0.2.50 proto 77";
+const ADD_NEIGH: &str =
+    "ip -4 neigh replace 192.0.2.51 lladdr 02:00:00:00:00:51 dev gxup0 nud permanent proto 77";
+
+#[test]
+fn roce_on_an_uplink_that_is_there() {
+    let dir = TempDir::new().unwrap();
+    let exec = uplink_exec(false, true);
+    roce_host(&exec, "", &[]);
+    let netd = up_netd(exec.clone(), &dir, Duration::from_secs(60));
+    ensure(&netd, kernel_uplink(false), false).unwrap();
+    let peers = vec![roce_peer("node-b", "192.0.2.51", "02:00:00:00:00:51")];
+    // Without `roce` there is nothing to have peers.
+    assert_eq!(
+        set_peers(&netd, peers.clone()).unwrap_err().code(),
+        "conflict"
+    );
+
+    // Set without adding the port again.
+    exec.clear_calls();
+    let res = ensure(&netd, roce_uplink(), false).unwrap();
+    assert_eq!(roce_changes(&exec), [ADD_ADDR]);
+    assert!(!exec.calls().iter().any(|c| c.contains("add-port")));
+    assert_eq!(res.record.spec, roce_uplink());
+
+    // The peers, as the control plane lists them.
+    roce_host(&exec, ROCE_ADDR, &[]);
+    exec.clear_calls();
+    set_peers(&netd, peers.clone()).unwrap();
+    assert_eq!(roce_changes(&exec), [ADD_ROUTE, ADD_NEIGH]);
+    roce_host(&exec, ROCE_ADDR, &[("192.0.2.51", "02:00:00:00:00:51")]);
+    exec.clear_calls();
+    let res = set_peers(&netd, peers).unwrap();
+    assert_eq!(roce_changes(&exec), Vec::<String>::new(), "idempotent");
+    assert_eq!(res.roce.unwrap().peers[0].state, RoceState::Ok);
+    // Link events on it, or on a port of it, ask for a pass; others don't.
+    assert!(netd.is_roce_link_event("7: gxup0: <BROADCAST,MULTICAST> mtu 9000 state DOWN"));
+    assert!(netd.is_roce_link_event("5: bond0: <UP> mtu 9000 master gxup0 state UP"));
+    assert!(!netd.is_roce_link_event("9: gxup01: <UP> mtu 1500 state UP"));
+    // The §8.6 pass and a RoCE pass leave it all alone.
+    netd.source_routes_pass();
+    assert_eq!(netd.roce_pass().done, Vec::<String>::new());
+    assert_eq!(roce_changes(&exec), Vec::<String>::new());
+
+    // A peer that left.
+    set_peers(&netd, vec![]).unwrap();
+    assert_eq!(
+        roce_changes(&exec),
+        [
+            "ip -4 neigh del 192.0.2.51 dev gxup0",
+            "ip -4 route del 192.0.2.51/32 dev gxup0 proto 77",
+        ]
+    );
+
+    // Cleared: the address goes, the uplink stays.
+    roce_host(&exec, ROCE_ADDR, &[]);
+    exec.clear_calls();
+    let res = ensure(&netd, kernel_uplink(false), false).unwrap();
+    assert_eq!(roce_changes(&exec), ["ip addr del 192.0.2.50/32 dev gxup0"]);
+    assert!(res.roce.is_none());
+    assert!(!exec.calls().iter().any(|c| c.contains("del-port")));
+}
+
+#[test]
+fn roce_comes_back_at_start_and_goes_with_the_uplink() {
+    let dir = TempDir::new().unwrap();
+    let exec = uplink_exec(false, true);
+    roce_host(&exec, "", &[]);
+    let netd = up_netd(exec.clone(), &dir, Duration::from_secs(60));
+    // With a new uplink, in one request.
+    ensure(&netd, roce_uplink(), false).unwrap();
+    set_peers(
+        &netd,
+        vec![roce_peer("node-b", "192.0.2.51", "02:00:00:00:00:51")],
+    )
+    .unwrap();
+    drop(netd);
+
+    // A reboot: nothing on the host, no control plane yet.
+    exec.clear_calls();
+    let netd = up_netd(exec.clone(), &dir, Duration::from_secs(60));
+    let report = netd.reconcile_startup();
+    assert_eq!(report.errors, Vec::<String>::new());
+    assert_eq!(roce_changes(&exec), [ADD_ADDR, ADD_ROUTE, ADD_NEIGH]);
+    assert!(report.repaired.contains(&format!("RoCE: {ADD_ADDR}")));
+
+    // A pass puts back what went missing, and only that.
+    roce_host(&exec, ROCE_ADDR, &[("192.0.2.51", "02:00:00:00:00:51")]);
+    exec.set("ip -4 -j neigh show dev gxup0", Output::ok("[]"));
+    assert_eq!(netd.roce_pass().done, [ADD_NEIGH]);
+
+    // An address that can't be deleted yet doesn't keep the uplink, and the
+    // next pass tries again.
+    roce_host(&exec, ROCE_ADDR, &[("192.0.2.51", "02:00:00:00:00:51")]);
+    exec.set(
+        "ip addr del 192.0.2.50/32",
+        Output {
+            status: 2,
+            ..Default::default()
+        },
+    );
+    netd.handle(
+        Op::DeleteUplink {
+            bridge: "gxbr-up".into(),
+            name: "gxup0".into(),
+        },
+        &peer(),
+    )
+    .unwrap();
+    roce_host(&exec, ROCE_ADDR, &[]);
+    exec.set("ip addr del 192.0.2.50/32", Output::ok(""));
+    assert_eq!(
+        netd.roce_pass().done,
+        ["ip addr del 192.0.2.50/32 dev gxup0"]
+    );
+    assert_eq!(netd.roce_pass().done, Vec::<String>::new());
+}
+
+#[test]
+fn roce_settings_that_cannot_work_are_refused() {
+    let dir = TempDir::new().unwrap();
+    // The NIC's own address, about to move to the bridge.
+    let exec = uplink_exec(true, true);
+    let netd = up_netd(exec.clone(), &dir, Duration::from_secs(60));
+    let mut own = roce_uplink();
+    own.migrate_ip = true;
+    own.roce.as_mut().unwrap().address = "192.0.2.10".parse().unwrap();
+    assert_eq!(ensure(&netd, own, true).unwrap_err().code(), "conflict");
+    assert!(
+        !exec
+            .calls()
+            .iter()
+            .any(|c| c.contains("add-port gxbr-up gxup0")),
+        "nothing changed"
+    );
+    // A NIC that leaves the kernel.
+    let mut dpdk = roce_uplink();
+    dpdk.kind = UplinkKind::Dpdk {
+        pci: "0000:41:00.0".into(),
+        n_rxq: 1,
+    };
+    assert_eq!(
+        ensure(&netd, dpdk, false).unwrap_err().code(),
+        "unsupported"
+    );
+
+    // An address the host has elsewhere: refused, and the uplink as it was.
+    let dir = TempDir::new().unwrap();
+    let exec = uplink_exec(false, true);
+    roce_host(&exec, "", &[]);
+    let netd = up_netd(exec.clone(), &dir, Duration::from_secs(60));
+    ensure(&netd, kernel_uplink(false), false).unwrap();
+    let mut taken = roce_uplink();
+    taken.roce.as_mut().unwrap().address = "192.0.2.10".parse().unwrap();
+    assert_eq!(ensure(&netd, taken, false).unwrap_err().code(), "conflict");
+    let ups: Vec<UplinkResult> =
+        serde_json::from_value(netd.handle(Op::ListUplinks, &peer()).unwrap()).unwrap();
+    assert_eq!(ups[0].record.spec, kernel_uplink(false));
+    // Anything but `roce` still needs the uplink added again.
+    let mut other = roce_uplink();
+    other.migrate_ip = true;
+    assert_eq!(ensure(&netd, other, false).unwrap_err().code(), "conflict");
+
+    // Peers outside the subnet.
+    ensure(&netd, roce_uplink(), false).unwrap();
+    let far = roce_peer("node-b", "198.51.100.1", "02:00:00:00:00:51");
+    assert_eq!(
+        set_peers(&netd, vec![far]).unwrap_err().code(),
+        "invalid_argument"
+    );
+}
+
+#[test]
+fn list_uplinks_reports_the_roce_side() {
+    let dir = TempDir::new().unwrap();
+    let exec = uplink_exec(false, true);
+    exec.file("/sys/class/net/gxup0/mtu", "9000\n");
+    roce_host(&exec, ROCE_ADDR, &[("192.0.2.51", "02:00:00:00:00:51")]);
+    // One RDMA port with GIDs on the uplink's interface: v1, then v2.
+    let sys = dir.path().join("sys");
+    let write = |rel: &str, text: &str| {
+        let p = sys.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    let pci = "devices/0000:e1:00.0";
+    write(&format!("{pci}/class"), "0x020000\n");
+    write("class/net/nic0/type", "1\n");
+    write("class/infiniband/mlx5_0/ports/1/link_layer", "Ethernet\n");
+    for of in ["class/net/nic0/device", "class/infiniband/mlx5_0/device"] {
+        std::os::unix::fs::symlink(sys.join(pci), sys.join(of)).unwrap();
+    }
+    let gid = |i: u32, kind: &str| {
+        let port = "class/infiniband/mlx5_0/ports/1";
+        write(
+            &format!("{port}/gids/{i}"),
+            "0000:0000:0000:0000:0000:ffff:c000:0232\n",
+        );
+        write(&format!("{port}/gid_attrs/types/{i}"), kind);
+        write(&format!("{port}/gid_attrs/ndevs/{i}"), "gxup0\n");
+    };
+    gid(2, "IB/RoCE v1\n");
+    let config = Config {
+        run_dir: dir.path().join("run"),
+        state_path: dir.path().join("netd.db"),
+        sys: sys.clone(),
+        ..Config::default()
+    };
+    let netd = Netd::new(exec.clone(), Arc::new(FakeSupervisor::default()), config).unwrap();
+    netd.handle(
+        Op::EnsureBridge(BridgeSpec {
+            name: "gxbr-up".into(),
+            datapath: Datapath::System,
+            mtu: None,
+            adopt: false,
+            isolated: false,
+        }),
+        &peer(),
+    )
+    .unwrap();
+    ensure(&netd, roce_uplink(), false).unwrap();
+    set_peers(
+        &netd,
+        vec![
+            roce_peer("node-b", "192.0.2.51", "02:00:00:00:00:51"),
+            roce_peer("node-c", "192.0.2.52", "02:00:00:00:00:52"),
+        ],
+    )
+    .unwrap();
+    let list = || -> UplinkResult {
+        let v = netd.handle(Op::ListUplinks, &peer()).unwrap();
+        serde_json::from_value::<Vec<UplinkResult>>(v)
+            .unwrap()
+            .remove(0)
+    };
+    exec.clear_calls();
+    let up = list();
+    assert_eq!(roce_changes(&exec), Vec::<String>::new(), "only reads");
+    let r = up.roce.unwrap();
+    assert_eq!(
+        (r.state, r.gid_v2, r.mtu),
+        (RoceState::Ok, None, Some(9000))
+    );
+    assert_eq!(r.mac.as_deref(), Some("52:54:00:12:34:56"));
+    let states: Vec<_> = r.peers.iter().map(|p| p.state).collect();
+    assert_eq!(states, [RoceState::Ok, RoceState::Missing]);
+    // A v1 GID isn't enough, and the missing peer is named.
+    assert_eq!(up.live.warnings.len(), 2, "{:?}", up.live.warnings);
+    assert!(up.live.warnings[0].contains("no RoCE v2 GID"));
+    assert!(up.live.warnings[1].contains("node-c"));
+
+    gid(3, "RoCE v2\n");
+    let up = list();
+    assert_eq!(up.roce.unwrap().gid_v2, Some(3));
+    assert_eq!(up.live.warnings.len(), 1);
+}
+
 #[test]
 fn uplinks_are_refused_on_nat_bridges() {
     let dir = TempDir::new().unwrap();
@@ -1170,6 +1501,7 @@ fn uplinks_are_refused_on_nat_bridges() {
             ifname: "gxup0".into(),
         },
         migrate_ip: false,
+        roce: None,
     };
     assert_eq!(ensure(&netd, spec, false).unwrap_err().code(), "conflict");
 }
@@ -1217,6 +1549,7 @@ fn dpdk_uplink_binds_and_restores_the_driver() {
             n_rxq: 2,
         },
         migrate_ip: false,
+        roce: None,
     };
     let res = ensure(&netd, spec, false).unwrap();
     assert_eq!(res.record.orig_driver.as_deref(), Some("ixgbe"));
@@ -1523,6 +1856,7 @@ fn isolated_bridges_are_fenced_off_from_the_host() {
             ifname: "gxup0".into(),
         },
         migrate_ip: false,
+        roce: None,
     };
     assert_eq!(ensure(&netd, up, false).unwrap_err().code(), "conflict");
 

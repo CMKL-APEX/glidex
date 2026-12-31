@@ -2371,6 +2371,16 @@ export const uplinkKindLabel = (k: string | undefined) => enumLabel(k, "UPLINK_K
 
 export type UplinkPhase = "UPLINK_PHASE_ACTIVE" | "UPLINK_PHASE_PENDING_COMMIT";
 
+/** RoCE on an uplink (09-networking.md §8.7): the address carries RDMA only. */
+export interface RoceSpec {
+  address: string;
+  subnet: string;
+  /** Take over the address and neighbour entries set by hand. */
+  adopt?: boolean;
+}
+
+export type RoceState = "ROCE_STATE_OK" | "ROCE_STATE_MISSING" | "ROCE_STATE_CONFLICT";
+
 /** An uplink as netd keeps it (`GET /ovs/bridges/{b}/uplinks`). */
 export interface UplinkResult {
   record: {
@@ -2383,6 +2393,7 @@ export interface UplinkResult {
       xdp_mode?: XdpMode;
       n_rxq?: number;
       migrate_ip?: boolean;
+      roce?: RoceSpec;
     };
     orig_driver?: string;
     snapshot?: { ifname: string; mac?: string; addresses?: string[]; routes?: { dst: string; gateway?: string; metric?: number }[] };
@@ -2395,6 +2406,17 @@ export interface UplinkResult {
   phase?: UplinkPhase;
   live?: { error?: string; link_state?: string; warnings?: string[] };
   classification?: { reasons?: string[]; addresses?: string[] };
+  /** Its RoCE side as it is on the host; `gid_v2` is the address's GID index. */
+  roce?: {
+    address: string;
+    subnet: string;
+    state?: RoceState;
+    detail?: string;
+    mac?: string;
+    mtu?: number;
+    gid_v2?: number;
+    peers?: { node: string; address: string; mac: string; state?: RoceState; detail?: string }[];
+  };
 }
 
 /** A host PCI device (`GET /pci-devices`). */

@@ -11,6 +11,7 @@ use glidex_ovs::install::InstallRequest;
 use glidex_ovs::ipmigrate::Snapshot;
 use glidex_ovs::nat::{NatSpec, NatState};
 use glidex_ovs::nic::Classification;
+use glidex_ovs::roce::{RocePeer, RoceReport};
 use glidex_ovs::uplink::{UplinkSpec, UplinkState};
 use glidex_ovs::vm_port::{VmPortBinding, VmPortSpec};
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,9 @@ pub enum Op {
         bridge: String,
         name: String,
     },
+    /// The whole set of an uplink's RoCE peers (spec §8.7.3): what isn't
+    /// listed goes.
+    EnsureRocePeers(EnsureRocePeersArgs),
     DeleteUplink {
         bridge: String,
         name: String,
@@ -278,6 +282,7 @@ impl Op {
             Op::EnsureUplink(_) => "ensure_uplink",
             Op::CommitUplink { .. } => "commit_uplink",
             Op::ReapplyUplink { .. } => "ensure_uplink_reapply",
+            Op::EnsureRocePeers(_) => "ensure_roce_peers",
             Op::DeleteUplink { .. } => "delete_uplink",
             Op::InstallOvs(_) => "install_ovs",
             Op::InitDpdk(_) => "init_dpdk",
@@ -460,6 +465,13 @@ pub struct EnsureUplinkArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnsureRocePeersArgs {
+    pub bridge: String,
+    pub uplink: String,
+    pub peers: Vec<RocePeer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnsureOvnChassisArgs {
     pub spec: glidex_ovs::ovn::ChassisSpec,
     pub certs: glidex_ovs::ovn::ChassisCerts,
@@ -542,6 +554,9 @@ pub struct UplinkResult {
     pub live: UplinkState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classification: Option<Classification>,
+    /// Its RoCE side as it is (spec §8.7.6), when it has `roce`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roce: Option<RoceReport>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -493,7 +493,7 @@ UI's Host pages send it.
 | `POST` | `/ovs/bridges` | Create a bridge |
 | `DELETE` | `/ovs/bridges/{name}` | Delete a bridge |
 | `GET` | `/ovs/bridges/{name}/uplinks` | List a bridge's uplinks |
-| `POST` | `/ovs/bridges/{name}/uplinks` | Add an uplink (kernel, AF_XDP or DPDK) |
+| `POST` | `/ovs/bridges/{name}/uplinks` | Add an uplink (kernel, AF_XDP or DPDK). For one that is there, a body that differs only in `roce` changes RoCE; without `roce` it turns RoCE off |
 | `DELETE` | `/ovs/bridges/{name}/uplinks/{uplink}` | Remove an uplink, restoring the NIC |
 | `POST` | `/ovs/bridges/{name}/uplinks/{uplink}/commit` | Keep a migrated host address (otherwise it is rolled back at the deadline) |
 | `POST` | `/ovs/bridges/{name}/uplinks/{uplink}/reapply` | Set up again an uplink that was rolled back at start |

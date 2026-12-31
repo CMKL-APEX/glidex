@@ -35,38 +35,46 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Keep source routes current (spec/09-networking.md §8.6.4): a pass after
-/// each burst of address changes (`ip monitor address`, debounced 1 s),
-/// and every 60 s for anything missed.
-fn watch_source_routes(netd: Arc<Netd>) {
+/// Run `ip -o monitor <what>` for good, starting it again when it ends, and
+/// pass each line to `line`; stop when that returns `false`.
+fn ip_monitor(what: &'static str, mut line: impl FnMut(String) -> bool + Send + 'static) {
     use std::io::BufRead;
-    use std::sync::mpsc::{RecvTimeoutError, channel};
-    use std::time::Duration;
-    let (tx, rx) = channel::<()>();
     std::thread::spawn(move || {
         loop {
             match std::process::Command::new("ip")
-                .args(["-o", "monitor", "address"])
+                .args(["-o", "monitor", what])
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
                 .spawn()
             {
                 Ok(mut child) => {
                     if let Some(out) = child.stdout.take() {
-                        for _ in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                            if tx.send(()).is_err() {
+                        for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                            if !line(l) {
+                                let _ = child.kill();
+                                let _ = child.wait();
                                 return;
                             }
                         }
                     }
                     let _ = child.wait();
-                    tracing::warn!("ip monitor address ended; restarting it");
+                    tracing::warn!("ip monitor {what} ended; restarting it");
                 }
-                Err(e) => tracing::warn!(error = %e, "cannot run ip monitor address"),
+                Err(e) => tracing::warn!(error = %e, "cannot run ip monitor {what}"),
             }
-            std::thread::sleep(Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_secs(5));
         }
     });
+}
+
+/// Keep source routes current (spec/09-networking.md §8.6.4): a pass after
+/// each burst of address changes (`ip monitor address`, debounced 1 s),
+/// and every 60 s for anything missed.
+fn watch_source_routes(netd: Arc<Netd>) {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::Duration;
+    let (tx, rx) = channel::<()>();
+    ip_monitor("address", move |_| tx.send(()).is_ok());
     std::thread::spawn(move || {
         loop {
             match rx.recv_timeout(Duration::from_secs(60)) {
@@ -84,6 +92,44 @@ fn watch_source_routes(netd: Arc<Netd>) {
             for e in &pass.errors {
                 tracing::warn!(error = %e, "source routes");
             }
+        }
+    });
+}
+
+/// Keep RoCE uplinks current (spec/09-networking.md §8.7.5): a pass 1 s
+/// after a link event on one, since a link going down takes the peers'
+/// routes and neighbour entries along, and every 60 s for anything missed.
+fn watch_roce(netd: Arc<Netd>) {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::{Duration, Instant};
+    let (tx, rx) = channel::<String>();
+    ip_monitor("link", move |line| tx.send(line).is_ok());
+    std::thread::spawn(move || {
+        // A failure is logged when it first shows, not every pass.
+        let mut failing = Vec::new();
+        loop {
+            // Other links' events don't put the 60 s pass off.
+            let due = Instant::now() + Duration::from_secs(60);
+            loop {
+                match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                    Ok(line) if netd.is_roce_link_event(&line) => {
+                        std::thread::sleep(Duration::from_secs(1));
+                        while rx.try_recv().is_ok() {}
+                        break;
+                    }
+                    Ok(_) if Instant::now() < due => {}
+                    Ok(_) | Err(RecvTimeoutError::Timeout) => break,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            let pass = netd.roce_pass();
+            for c in &pass.done {
+                tracing::info!(command = %c, "RoCE put back");
+            }
+            for e in pass.errors.iter().filter(|e| !failing.contains(*e)) {
+                tracing::warn!(error = %e, "RoCE");
+            }
+            failing = pass.errors;
         }
     });
 }
@@ -116,38 +162,14 @@ fn dpu_backend(d: glidex_netd::dpu::DpuConfig) -> glidex_netd::dpu::DpuBackend {
 /// applied at start, again when `ip monitor link` shows the interface
 /// (an rshim restart recreates it), and every 60 s for anything missed.
 fn watch_dpu_link(netd: Arc<Netd>) {
-    use std::io::BufRead;
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::Duration;
     let Some(iface) = netd.dpu_link_iface() else {
         return;
     };
     let (tx, rx) = channel::<()>();
-    std::thread::spawn(move || {
-        loop {
-            match std::process::Command::new("ip")
-                .args(["-o", "monitor", "link"])
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            {
-                Ok(mut child) => {
-                    if let Some(out) = child.stdout.take() {
-                        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                            if glidex_netd::dpu::is_link_event(&line, &iface)
-                                && tx.send(()).is_err()
-                            {
-                                return;
-                            }
-                        }
-                    }
-                    let _ = child.wait();
-                    tracing::warn!("ip monitor link ended; restarting it");
-                }
-                Err(e) => tracing::warn!(error = %e, "cannot run ip monitor link"),
-            }
-            std::thread::sleep(Duration::from_secs(5));
-        }
+    ip_monitor("link", move |line| {
+        !glidex_netd::dpu::is_link_event(&line, &iface) || tx.send(()).is_ok()
     });
     std::thread::spawn(move || {
         loop {
@@ -419,6 +441,7 @@ fn main() {
     if !config.source_routes.subnets.is_empty() {
         watch_source_routes(netd.clone());
     }
+    watch_roce(netd.clone());
     if netd.dpu_link_iface().is_some() {
         watch_dpu_link(netd.clone());
     }

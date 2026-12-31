@@ -812,7 +812,7 @@ fn help_text() -> String {
     line!("  {}  - List a bridge's uplinks", "uplinks <bridge>".cyan());
     line!(
         "  {} - Add an uplink (kernel/AF_XDP/DPDK)",
-        "uplink-add <bridge> --kernel <if> [--migrate-ip] [--force] [--accept-dhcp]".cyan()
+        "uplink-add <bridge> --kernel <if> [--migrate-ip] [--force] [--accept-dhcp] [--roce-address A --roce-subnet S [--roce-adopt]]".cyan()
     );
     line!(
         "  {} - Set up again an uplink rolled back at start",

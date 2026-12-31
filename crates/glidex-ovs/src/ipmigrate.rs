@@ -52,6 +52,8 @@ pub fn snapshot(exec: &dyn Exec, ifname: &str) -> Result<Snapshot, OvsError> {
         .iter()
         // Prefix routes appear by themselves when the address is added.
         .filter(|r| r.get("protocol").and_then(Value::as_str) != Some("kernel"))
+        // Nor do the RoCE peers' routes move (spec §8.7.2).
+        .filter(|r| !crate::roce::is_ours(r))
         .filter_map(|r| {
             Some(Route {
                 dst: r.get("dst")?.as_str()?.to_string(),

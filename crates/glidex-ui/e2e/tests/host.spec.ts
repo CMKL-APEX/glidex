@@ -118,4 +118,63 @@ test.describe("another node", () => {
     await expect(shared.getByText(/leaves by another port/)).toBeVisible();
     await expect.poll(() => targets).toEqual({ GetOvsStatus: A1, ListBridges: A1, ListUplinks: A1 });
   });
+
+  // spec/09-networking.md §8.7: RoCE changes on an uplink that is there, with
+  // the rest of the request as the uplink is.
+  test("RoCE is set on an uplink, shown, and turned off", async ({ page }) => {
+    const sent: Record<string, unknown>[] = [];
+    let roce: Record<string, unknown> | undefined;
+    const uplink = () => ({
+      record: { spec: { name: "br0", bridge: "gxbr-up", kind: "UPLINK_KIND_KERNEL", ifname: "br0", migrate_ip: true, roce } },
+      phase: "UPLINK_PHASE_ACTIVE",
+      live: { link_state: "up", warnings: roce ? ["RoCE peer n2 (192.0.2.12): not on the host"] : [] },
+      roce: roce && {
+        ...roce,
+        state: "ROCE_STATE_OK",
+        gid_v2: 3,
+        peers: [
+          { node: "n1", address: "192.0.2.11", mac: "02:00:00:00:00:01", state: "ROCE_STATE_OK" },
+          { node: "n2", address: "192.0.2.12", mac: "02:00:00:00:00:02", state: "ROCE_STATE_MISSING" },
+        ],
+      },
+    });
+    await rpcRoute(page, "glidex.watch.v1.WatchService/Watch", () => ({
+      error: { code: 14, reason: "too_many_watchers", message: "poll", httpStatus: 503 },
+    }));
+    await rpcRoute(page, "glidex.cluster.v1.NodeService/ListNodes", () => ({ message: { nodes: [node(S1, "s1", "NODE_ROLE_SERVER")] } }));
+    await rpcRoute(page, "glidex.cluster.v1.NodeService/GetNode", () => ({ message: { node: node(S1, "s1", "NODE_ROLE_SERVER") } }));
+    await rpcRoute(page, "glidex.cluster.v1.ClusterService/GetClusterStatus", () => ({
+      message: { clustered: true, cluster_id: "c", node_id: S1, name: "s1", role: "NODE_ROLE_SERVER" },
+    }));
+    const host = "glidex.host.v1.HostNetworkService";
+    await rpcRoute(page, `${host}/GetOvsStatus`, () => ({
+      message: { netd: { available: true, access: "NETD_ACCESS_FULL" }, host: { ovs_installed: true, ovs_running: true } },
+    }));
+    await rpcRoute(page, `${host}/ListBridges`, () => ({
+      message: { bridges: [{ spec: { name: "gxbr-up", datapath: "DATAPATH_SYSTEM" }, live: { ports: ["br0"] } }] },
+    }));
+    await rpcRoute(page, `${host}/ListUplinks`, () => ({ message: { uplinks: [uplink()] } }));
+    await rpcRoute(page, `${host}/EnsureUplink`, (req) => {
+      sent.push(req);
+      roce = req.roce as typeof roce;
+      return { message: { uplink: uplink() } };
+    });
+
+    await page.goto(`/hosts/${S1}`);
+    const section = page.getByRole("region", { name: "Host networking" });
+    await section.getByRole("button", { name: "RoCE…" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+    await dialog.getByLabel("This host's RoCE address").fill("192.0.2.10");
+    await dialog.getByLabel("Subnet of the hosts' RoCE addresses").fill("192.0.2.0/24");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(section.getByTestId("roce")).toHaveText(/192\.0\.2\.10 \(GID 3\) · 1 of 2 peers set up/);
+    await expect(section.getByText("RoCE peer n2 (192.0.2.12): not on the host")).toBeVisible();
+    expect(sent[0]).toMatchObject({ bridge: "gxbr-up", name: "br0", kind: "UPLINK_KIND_KERNEL", ifname: "br0", migrate_ip: true, roce: { address: "192.0.2.10", subnet: "192.0.2.0/24" } });
+
+    await section.getByRole("button", { name: "RoCE…" }).click();
+    await dialog.getByRole("button", { name: "Turn off RoCE" }).click();
+    await expect(section.getByTestId("roce")).toHaveCount(0);
+    expect(sent[1].roce).toBeUndefined();
+  });
 });

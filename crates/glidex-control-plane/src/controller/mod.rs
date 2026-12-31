@@ -20,6 +20,7 @@ pub mod network;
 pub mod ovn;
 pub mod placement;
 pub mod queue;
+pub mod roce;
 pub mod startup;
 pub mod store_copies;
 pub mod vm;
@@ -124,6 +125,16 @@ impl VmManager {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 m.ensure_ovn_node().await;
+            }
+        }));
+        // Its RoCE peers, when the nodes' addresses change
+        // (spec/09-networking.md §8.7.3).
+        let m = me.clone();
+        tasks.push(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(roce::EVERY).await;
+                let m2 = m.clone();
+                let _ = tokio::task::spawn_blocking(move || m2.roce_round()).await;
             }
         }));
         // What this node finds at each datastore, every minute (and when
