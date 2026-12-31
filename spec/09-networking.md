@@ -1190,10 +1190,9 @@ mappings instead (`en_dcbnl.c`, `mlx5e_dcbnl_ieee_setapp` and
 `…_delapp`):
 - The first `dscp-prio` entry switches the port to DSCP trust.
 - Deleting the last entry switches it back to PCP trust.
-- A new entry for a DSCP replaces its old one in the driver.
-  `dcb app replace` then tries to delete the old one itself and fails
-  with `ENOENT`, though the change was made. So netd uses `add`, reads
-  the port again, and deletes only what is still there.
+- A new entry for a DSCP replaces its old one in the driver, and
+  deleting the old one again fails with `ENOENT`. So netd uses `add`,
+  reads the port again, and deletes only what is still there.
 - When the driver starts on a port that trusts DSCP, it lists all 64
   DSCP entries; before that, only the ones that were added. netd takes
   an entry at priority 0 that nobody asked for as no entry.
@@ -1260,6 +1259,11 @@ or the uplink is deleted, as §8.6.6 does with `arp_saved`.
 - A port that is gone, or that left a bond whose uplink still has `dcb`,
   keeps its record: the bond may only be being set up again.
 - The uninstaller restores the ports too.
+- The NIC's receive buffers are not restored. On a BlueField-3 port with
+  no link, turning PFC on for one priority set 483,840 bytes aside for
+  it, and they stayed set aside after PFC was off again. `dcb buffer
+  set` reported success and changed nothing, and `mlnx_qos
+  --buffer_size` failed.
 
 **The switch.** The values must match the switch's policy. PFC set only
 on the host does nothing: the switch must enable PFC on the same

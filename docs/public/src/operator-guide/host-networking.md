@@ -327,6 +327,7 @@ priority flow control** in the **RoCE…** form.
   minutes.
 - Repeating the command without these options, turning RoCE off or
   removing the uplink gives each NIC its earlier settings back.
+  The receive buffer the NIC set aside for PFC can stay set aside.
 
 ### Moving from addresses set by hand
 

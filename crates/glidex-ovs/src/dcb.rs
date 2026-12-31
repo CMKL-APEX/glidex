@@ -6,14 +6,15 @@
 //! (`en_dcbnl.c`), the NIC this is for:
 //! - It has no `apptrust`: the first DSCP mapping makes the port trust DSCP,
 //!   and deleting the last goes back to PCP.
-//! - It drops a DSCP's old mapping itself when a new one is added, so
-//!   `dcb app replace`, which then deletes the old one too, fails with
-//!   `ENOENT` though the change was made. [`apply`] adds, reads again, and
-//!   deletes what is still there.
+//! - It drops a DSCP's old mapping itself when a new one is added, and
+//!   deleting that one again fails with `ENOENT`. [`apply`] adds, reads
+//!   again, and deletes only what is still there.
 //! - After the driver starts, a port that trusts DSCP lists all 64 DSCPs,
 //!   the ones never mapped at priority 0.
 //! - Changing the PFC priorities takes the link down and up, so a bond's
 //!   members go one at a time, and never the last one that works.
+//! - The receive buffer the NIC sets aside for PFC can stay after PFC is
+//!   off again. [`observe`] doesn't read it and [`apply`] doesn't restore it.
 
 use crate::OvsError;
 use crate::exec::{Cmd, Exec, Output, Program, RecordingExec};
@@ -743,10 +744,16 @@ impl FakeMlx5 {
                         )
                     }
                     "app" if p.listed.is_empty() => "{}".into(),
-                    "app" => format!(
-                        r#"{{"dscp_prio":{:?}}}"#,
-                        p.listed.iter().map(|(d, x)| [*d, *x]).collect::<Vec<_>>()
-                    ),
+                    // dcb 6.1 prints `[26,3]` and 7.0 `[26,3," "]`: some of
+                    // each here, so both are read.
+                    "app" => {
+                        let entry = |(d, x): &(u8, u8)| match d % 2 {
+                            0 => format!(r#"[{d},{x}," "]"#),
+                            _ => format!("[{d},{x}]"),
+                        };
+                        let all: Vec<String> = p.listed.iter().map(entry).collect();
+                        format!(r#"{{"dscp_prio":[{}]}}"#, all.join(","))
+                    }
                     _ => return Err("Attribute not found: Success".into()),
                 })
             }
