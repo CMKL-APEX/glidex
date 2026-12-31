@@ -35,8 +35,8 @@ see the VM can see its checkpoints.
 ## Take a checkpoint
 
 ```bash
-gxctl checkpoint take labkit
-# Checkpoint: 3f2c…  ready     labkit on node-a, 2026-12-13 09:12 UTC, paused 480 ms
+gxctl checkpoint take sandbox
+# Checkpoint: 3f2c…  ready     sandbox on node-a, 2026-12-13 09:12 UTC, paused 480 ms
 ```
 
 The VM's node pauses the VM, saves its memory, snapshots its disks, and
@@ -47,14 +47,14 @@ checkpoint `pending`.
 The checkpoint is crash-consistent: the disks are as they would be after
 a power cut at that instant, and the memory matches them.
 
-`gxctl checkpoint list labkit` lists a VM's checkpoints,
+`gxctl checkpoint list sandbox` lists a VM's checkpoints,
 `gxctl checkpoint show <checkpoint>` shows one with its disks' snapshots.
 
 ## Fork it
 
 ```bash
 gxctl fork 3f2c… --count 3
-# Forked: labkit-fork-1, labkit-fork-2, labkit-fork-3
+# Forked: sandbox-fork-1, sandbox-fork-2, sandbox-fork-3
 #   Their NICs are down: nic-up <name|id> <index> brings one up.
 ```
 
@@ -62,8 +62,8 @@ gxctl fork 3f2c… --count 3
 ordinary VM in the same project:
 
 - **Name:** `<root>-fork-<n>`, with the next free numbers. The root is the
-  first VM of the lineage: forks of `labkit-fork-1` are named
-  `labkit-fork-4`, `labkit-fork-5`, and so on.
+  first VM of the lineage: forks of `sandbox-fork-1` are named
+  `sandbox-fork-4`, `sandbox-fork-5`, and so on.
 - **Place:** the checkpoint's node.
 - **Disks:** a copy-on-write clone of each of the checkpoint's disks, on
   the same datastore. The fork owns them; they go when it is deleted.
@@ -77,10 +77,10 @@ ordinary VM in the same project:
   `gxctl get` shows `Restore: pending` until the guest runs; later starts
   boot from its disks as any VM does.
 
-`gxctl get labkit-fork-2` shows its lineage:
+`gxctl get sandbox-fork-2` shows its lineage:
 
 ```text
-  Fork of:    labkit, checkpoint 3f2c…
+  Fork of:    sandbox, checkpoint 3f2c…
 ```
 
 A fork can be checkpointed and forked in turn; its forks are in the same
@@ -96,9 +96,11 @@ Forking is all or none. It is refused (`409`) when:
 ## The fork's network
 
 A fork's guest is a copy of its parent's: it still has the parent's
-hostname, MAC address, IP address, SSH host keys, `machine-id` and the
-state of its random number generator. On the network it would talk as
-its parent. That is why glidex holds each of its NICs down: the port is
+hostname, MAC address, IP address, SSH host keys and `machine-id`. On
+the network it would talk as its parent. Its kernel's random number
+generator is reseeded as it resumes, if the guest has the `vmgenid`
+driver (Ubuntu's kernels do), but programs that seeded their own
+generator keep their parent's state. That is why glidex holds each of its NICs down: the port is
 plugged in but receives and forwards nothing until you bring it up.
 
 Before you bring a NIC up, make the guest itself, from its
@@ -112,7 +114,7 @@ Before you bring a NIC up, make the guest itself, from its
 Then:
 
 ```bash
-gxctl nic-up labkit-fork-2 0
+gxctl nic-up sandbox-fork-2 0
 ```
 
 The NIC comes up on the running VM, without a restart. Its index is its
@@ -127,7 +129,7 @@ Delete in this order: the forks, then the checkpoint, then the VM.
 - A VM with checkpoints can't be deleted (`409`, naming them).
 
 ```bash
-gxctl delete labkit-fork-1
+gxctl delete sandbox-fork-1
 gxctl checkpoint rm 3f2c…
 ```
 
