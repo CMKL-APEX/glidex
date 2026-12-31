@@ -521,6 +521,7 @@ same ids and names.
 | `SigningKeyService` | `ListSigningKeys` | `GET /directory/keys` |
 |  | `RotateSigningKey` | `POST /directory/keys/rotate` |
 |  | `GetKubernetesAuthentication` | `GET /directory/kubernetes-authentication` |
+|  | `GetVaultAuthentication` | `GET /directory/vault-authentication` |
 
 ### `glidex.cluster.v1`
 

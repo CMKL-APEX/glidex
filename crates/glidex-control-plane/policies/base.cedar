@@ -128,6 +128,10 @@ permit (principal, action == Glidex::Action::"useImage", resource);
 @id("base.read-kubernetes-authentication")
 permit (principal, action == Glidex::Action::"readKubernetesAuthentication", resource);
 
+// So does the Vault JWT auth mount's configuration and role (W25).
+@id("base.read-vault-authentication")
+permit (principal, action == Glidex::Action::"readVaultAuthentication", resource);
+
 // Every user may put disks on any datastore; a site policy can forbid one
 // to some (spec/24-storage.md §13).
 @id("base.use-datastore")

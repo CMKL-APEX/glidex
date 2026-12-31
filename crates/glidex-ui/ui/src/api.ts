@@ -145,7 +145,11 @@ import { FederationService, type FederationJson } from "./gen/glidex/directory/v
 import type { InspectInvitationResponseJson } from "./gen/glidex/auth/v1/login_pb";
 import { ConnectorService, type ConnectorJson } from "./gen/glidex/directory/v1/connectors_pb";
 import { DirectorySettingsService, type DirectorySettingsJson } from "./gen/glidex/directory/v1/settings_pb";
-import { SigningKeyService, type GetKubernetesAuthenticationResponseJson } from "./gen/glidex/directory/v1/signing_keys_pb";
+import {
+  SigningKeyService,
+  type GetKubernetesAuthenticationResponseJson,
+  type GetVaultAuthenticationResponseJson,
+} from "./gen/glidex/directory/v1/signing_keys_pb";
 import { ClusterTrustService, type DirectoryClusterJson } from "./gen/glidex/directory/v1/clusters_pb";
 import {
   MetricsService,
@@ -1738,6 +1742,11 @@ export type DirectorySettings = DirectorySettingsJson;
 export type KubernetesAuthentication = GetKubernetesAuthenticationResponseJson;
 export const getKubernetesAuthentication = (req: { audience: string; tenant?: string; project?: string }) =>
   rpc(SigningKeyService.method.getKubernetesAuthentication, req) as Promise<KubernetesAuthentication>;
+/** A Vault or OpenBao JWT auth mount's config and one project's role
+ *  (spec/29-workload-identity.md W25). */
+export type VaultAuthentication = GetVaultAuthenticationResponseJson;
+export const getVaultAuthentication = (req: { audience: string; tenant: string; project: string }) =>
+  rpc(SigningKeyService.method.getVaultAuthentication, req) as Promise<VaultAuthentication>;
 export const getDirectorySettings = () =>
   rpc(DirectorySettingsService.method.getDirectorySettings).then((r) => (r.settings ?? {}) as DirectorySettings);
 /** Replaces them; answers them as stored (team names as ids). */
