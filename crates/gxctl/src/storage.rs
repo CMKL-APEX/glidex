@@ -353,6 +353,16 @@ fn image_state(i: &Image) -> Option<ImageState> {
     i.status.as_option().and_then(|s| s.state.as_known())
 }
 
+/// A disk's state in `disk list`. One being deleted keeps its `status` until
+/// its storage is gone, which can take a while (spec/24-storage.md S42).
+fn disk_state(d: &Disk) -> &str {
+    if d.deleting == Some(true) {
+        "deleting"
+    } else {
+        &d.status
+    }
+}
+
 fn image_status(img: &Image) -> String {
     let st = img.status.as_option().cloned().unwrap_or_default();
     match st.state.as_known() {
@@ -1118,12 +1128,12 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
                         _ => "blank".to_string(),
                     };
                     println!(
-                        "  {:<20} {:>9} {:<6} {:<14} {:<7} {}",
+                        "  {:<20} {:>9} {:<6} {:<14} {:<8} {}",
                         d.name.cyan(),
                         format_bytes(d.size_bytes),
                         format_name(&d.format),
                         origin,
-                        d.status,
+                        disk_state(d),
                         vm.map(|v| format!("→ {}", v)).unwrap_or_default()
                     );
                 }
@@ -1806,6 +1816,18 @@ mod datastore_tests {
         assert_eq!(datastore_label("", &all), "local");
         assert_eq!(datastore_label("gone", &all), "gone");
         assert_eq!(datastore_label("gone", &[]), "gone");
+    }
+
+    /// `disk list` doesn't call a disk whose storage can't be removed ready.
+    #[test]
+    fn a_disk_being_deleted_is_listed_as_deleting() {
+        let mut d = Disk {
+            status: "ready".into(),
+            ..Default::default()
+        };
+        assert_eq!(disk_state(&d), "ready");
+        d.deleting = Some(true);
+        assert_eq!(disk_state(&d), "deleting");
     }
 
     /// `disk create --node N` asks the disk bound to node N (a disk on a
