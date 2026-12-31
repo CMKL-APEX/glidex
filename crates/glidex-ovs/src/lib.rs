@@ -13,6 +13,7 @@ pub mod acs;
 pub mod boot_devices;
 pub mod bridge;
 pub mod ct_meter;
+pub mod dcb;
 pub mod exec;
 pub mod host;
 pub mod install;

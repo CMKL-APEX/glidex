@@ -963,12 +963,17 @@ fn uplink_exec(nic_addr: bool, gateway_ok: bool) -> Arc<RecordingExec> {
     exec
 }
 
-fn up_netd(exec: Arc<RecordingExec>, dir: &TempDir, commit_window: Duration) -> Netd {
+fn up_netd(exec: Arc<dyn glidex_ovs::Exec>, dir: &TempDir, commit_window: Duration) -> Netd {
     let config = Config {
         run_dir: dir.path().join("run"),
         state_path: dir.path().join("netd.db"),
         commit_window,
         gateway_check: Duration::from_millis(300),
+        dcb_timing: Timing {
+            settle: Duration::ZERO,
+            every: Duration::ZERO,
+            tries: 20,
+        },
         ..Config::default()
     };
     let netd = Netd::new(exec, Arc::new(FakeSupervisor::default()), config).unwrap();
@@ -1161,6 +1166,7 @@ fn unreachable_gateway_rolls_back_immediately() {
 
 // ---- RoCE on uplinks (M11, spec §8.7) ---------------------------------------
 
+use glidex_ovs::dcb::{DcbSpec, FakeMlx5, Timing, Trust};
 use glidex_ovs::roce::{RocePeer, RoceSpec, RoceState};
 
 const ROCE_ADDR: &str = r#"{"family":"inet","local":"192.0.2.50","prefixlen":32,"scope":"global","noprefixroute":true,"protocol":"0x4d"}"#;
@@ -1171,6 +1177,7 @@ fn roce_uplink() -> UplinkSpec {
             address: "192.0.2.50".parse().unwrap(),
             subnet: "192.0.2.0/24".parse().unwrap(),
             adopt: false,
+            dcb: None,
         }),
         ..kernel_uplink(false)
     }
@@ -1487,6 +1494,163 @@ fn list_uplinks_reports_the_roce_side() {
     let up = list();
     assert_eq!(up.roce.unwrap().gid_v2, Some(3));
     assert_eq!(up.live.warnings.len(), 1);
+}
+
+/// `gxup0` as an LACP bond of two mlx5 ports.
+fn bond_nic(nic_addr: bool) -> Arc<FakeMlx5> {
+    let exec = uplink_exec(nic_addr, true);
+    roce_host(&exec, "", &[]);
+    Arc::new(FakeMlx5::over(exec, &["nic0", "nic1"], Some("gxup0")))
+}
+
+fn dcb_uplink(pfc: &[u8], dscp: &[(u8, u8)]) -> UplinkSpec {
+    let mut spec = roce_uplink();
+    spec.roce.as_mut().unwrap().dcb = Some(DcbSpec {
+        trust: Trust::Dscp,
+        pfc: pfc.iter().copied().collect(),
+        dscp: dscp.iter().copied().collect(),
+    });
+    spec
+}
+
+fn only_uplink(netd: &Netd) -> UplinkResult {
+    let v = netd.handle(Op::ListUplinks, &peer()).unwrap();
+    serde_json::from_value::<Vec<UplinkResult>>(v)
+        .unwrap()
+        .remove(0)
+}
+
+#[test]
+fn pfc_and_trust_are_set_one_member_at_a_time_and_put_back() {
+    let dir = TempDir::new().unwrap();
+    let nic = bond_nic(false);
+    nic.change("nic1", |p| p.pfc = 1 << 5);
+    let netd = up_netd(nic.clone(), &dir, Duration::from_secs(60));
+    let up = ensure(&netd, dcb_uplink(&[3], &[(26, 3)]), false).unwrap();
+    // The request doesn't wait for links; the pass does the work.
+    assert_eq!(nic.changes(), Vec::<String>::new());
+    let ports = up.roce.unwrap().dcb;
+    assert_eq!(ports.len(), 2);
+    assert!(ports[0].detail.as_ref().unwrap().starts_with("being set"));
+
+    assert_eq!(netd.dcb_pass().errors, Vec::<String>::new());
+    for p in ["nic0", "nic1"] {
+        let p = nic.port(p);
+        assert_eq!((p.pfc, p.trusts_dscp, p.flaps), (1 << 3, true, 1));
+    }
+    let up = only_uplink(&netd);
+    assert!(
+        up.roce
+            .unwrap()
+            .dcb
+            .iter()
+            .all(|p| p.state == RoceState::Ok)
+    );
+    assert_eq!(netd.dcb_pass().done, Vec::<String>::new());
+
+    // Another mapping leaves the links up.
+    ensure(&netd, dcb_uplink(&[3], &[(26, 3), (48, 6)]), false).unwrap();
+    assert_eq!(netd.dcb_pass().done.len(), 2);
+    assert_eq!(nic.port("nic0").flaps, 1);
+
+    // The saved values outlast netd; without `dcb` the ports get them back.
+    drop(netd);
+    let netd = up_netd(nic.clone(), &dir, Duration::from_secs(60));
+    ensure(&netd, roce_uplink(), false).unwrap();
+    assert_eq!(netd.dcb_pass().errors, Vec::<String>::new());
+    assert_eq!((nic.port("nic0").pfc, nic.port("nic1").pfc), (0, 1 << 5));
+    assert!(!nic.port("nic0").trusts_dscp);
+    // Nothing is saved any more: what the host sets now is its own.
+    nic.change("nic0", |p| p.pfc = 1);
+    assert_eq!(netd.dcb_pass().done, Vec::<String>::new());
+
+    // Deleting the uplink puts them back too.
+    ensure(&netd, dcb_uplink(&[3], &[(26, 3)]), false).unwrap();
+    netd.dcb_pass();
+    netd.handle(
+        Op::DeleteUplink {
+            bridge: "gxbr-up".into(),
+            name: "gxup0".into(),
+        },
+        &peer(),
+    )
+    .unwrap();
+    assert_eq!(netd.dcb_pass().errors, Vec::<String>::new());
+    assert_eq!((nic.port("nic0").pfc, nic.port("nic1").pfc), (1, 1 << 5));
+}
+
+#[test]
+fn a_link_that_stays_down_stops_the_pass() {
+    let dir = TempDir::new().unwrap();
+    let nic = bond_nic(false);
+    nic.change("nic0", |p| p.comes_back_after = u32::MAX);
+    let netd = up_netd(nic.clone(), &dir, Duration::from_secs(60));
+    ensure(&netd, dcb_uplink(&[3], &[(26, 3)]), false).unwrap();
+    let pass = netd.dcb_pass();
+    assert_eq!(pass.errors.len(), 1, "{:?}", pass.errors);
+    assert!(pass.errors[0].starts_with("nic0: its link didn't come back"));
+    assert_eq!(nic.port("nic1").flaps, 0);
+    // The next pass leaves the only working member's link up as well.
+    let pass = netd.dcb_pass();
+    assert!(pass.errors[0].contains("only working member"), "{pass:?}");
+    let up = only_uplink(&netd);
+    assert!(
+        up.live
+            .warnings
+            .iter()
+            .any(|w| w.contains("nic1") && w.contains("only working member")),
+        "{:?}",
+        up.live.warnings
+    );
+    nic.change("nic0", |p| p.down_for = 0);
+    assert_eq!(netd.dcb_pass().errors, Vec::<String>::new());
+    assert_eq!(nic.port("nic1").pfc, 1 << 3);
+}
+
+#[test]
+fn pfc_that_something_else_keeps_changing_does_not_flap_the_link_every_pass() {
+    let dir = TempDir::new().unwrap();
+    let nic = bond_nic(false);
+    let netd = up_netd(nic.clone(), &dir, Duration::from_secs(60));
+    ensure(&netd, dcb_uplink(&[3], &[(26, 3)]), false).unwrap();
+    netd.dcb_pass();
+    nic.change("nic0", |p| p.pfc = 0);
+    let pass = netd.dcb_pass();
+    assert!(
+        pass.errors[0].contains("something else changed PFC"),
+        "{pass:?}"
+    );
+    assert_eq!(nic.port("nic0").flaps, 1);
+    // A new setting isn't held back.
+    ensure(&netd, dcb_uplink(&[4], &[(26, 4)]), false).unwrap();
+    assert_eq!(netd.dcb_pass().errors, Vec::<String>::new());
+    assert_eq!((nic.port("nic0").pfc, nic.port("nic0").flaps), (1 << 4, 2));
+}
+
+#[test]
+fn links_stay_up_while_an_uplink_waits_for_its_commit() {
+    let dir = TempDir::new().unwrap();
+    let nic = bond_nic(true);
+    let netd = up_netd(nic.clone(), &dir, Duration::from_secs(60));
+    let spec = UplinkSpec {
+        migrate_ip: true,
+        ..dcb_uplink(&[3], &[(26, 3)])
+    };
+    let up = ensure(&netd, spec, true).unwrap();
+    assert_eq!(up.phase, UplinkPhase::PendingCommit);
+    assert_eq!(netd.dcb_pass(), Default::default());
+    assert_eq!(nic.changes(), Vec::<String>::new());
+    netd.handle(
+        Op::CommitUplink {
+            bridge: "gxbr-up".into(),
+            name: "gxup0".into(),
+            token: up.record.pending.unwrap().token,
+        },
+        &peer(),
+    )
+    .unwrap();
+    assert_eq!(netd.dcb_pass().errors, Vec::<String>::new());
+    assert_eq!(nic.port("nic1").pfc, 1 << 3);
 }
 
 #[test]

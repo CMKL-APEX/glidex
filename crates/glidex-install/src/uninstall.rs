@@ -656,6 +656,10 @@ fn network_teardown(db: &Path) -> Result<Vec<String>> {
             Err(e) => failed.push(format!("uplink {}: {}", spec.name, e)),
         }
     }
+    // The ports' own PFC and trust, now that no uplink sets them.
+    let pass = netd.dcb_pass();
+    done.extend(pass.done);
+    failed.extend(pass.errors.iter().map(|e| format!("PFC and trust of {e}")));
     let nats: Vec<NatInfo> = serde_json::from_value(call(Op::ListNat)?)?;
     for n in nats {
         match call(Op::DeleteNat {

@@ -4,14 +4,15 @@ use crate::auth::{self, Peer};
 use crate::dpu::{self, DpuBackend};
 use crate::proto::*;
 use crate::store::{
-    self, ACS_DT, ARP_SAVED, BRIDGES, DEVICES, META, NAT, POWER, ROCE, SOURCE_TABLES, Store,
-    UPLINKS, VM_PORTS,
+    self, ACS_DT, ARP_SAVED, BRIDGES, DCB_SAVED, DEVICES, META, NAT, POWER, ROCE, SOURCE_TABLES,
+    Store, UPLINKS, VM_PORTS,
 };
 use crate::supervisor::Supervisor;
 use glidex_dpu::{Backend, DpuPortSpec, VfAllocator};
 use glidex_dpu_agent::AgentOp;
 use glidex_dpu_agent::proto::AttachRepResult;
 use glidex_ovs::bridge::{self, BridgeSpec};
+use glidex_ovs::dcb;
 use glidex_ovs::host::{self, ProbeOptions};
 use glidex_ovs::install;
 use glidex_ovs::ipmigrate;
@@ -25,11 +26,12 @@ use glidex_ovs::uplink::{self, UplinkKind};
 use glidex_ovs::vm_port::{self, VmPortSpec};
 use glidex_ovs::{Exec, OvsError};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -54,6 +56,8 @@ pub struct Config {
     pub source_routes: srcroute::Config,
     /// Where RDMA devices' GID tables are read (spec §8.7.6).
     pub sys: PathBuf,
+    /// Waiting for a link that a PFC change took down (spec §8.7.4).
+    pub dcb_timing: dcb::Timing,
 }
 
 impl Default for Config {
@@ -72,6 +76,7 @@ impl Default for Config {
             ct_zones: (60000, 64999),
             source_routes: srcroute::Config::default(),
             sys: PathBuf::from("/sys"),
+            dcb_timing: dcb::Timing::default(),
         }
     }
 }
@@ -83,6 +88,14 @@ pub struct Netd {
     pub config: Config,
     /// Serializes every host-changing operation.
     mutate: Mutex<()>,
+    /// Serializes the DCB pass, which may wait half a minute for a link and
+    /// so doesn't hold `mutate`. Port → when netd last set its PFC, and to
+    /// what.
+    dcb: Mutex<BTreeMap<String, (Instant, BTreeSet<u8>)>>,
+    /// Port → why the last DCB pass couldn't set it.
+    dcb_errors: Mutex<BTreeMap<String, String>>,
+    /// Whether a DCB pass is due, for [`Netd::wait_dcb`].
+    dcb_due: (Mutex<bool>, Condvar),
     /// Conntrack counters of router zones, built on first use from the saved state.
     ct: Mutex<Option<Arc<glidex_ovs::ct_meter::CtMeter>>>,
     /// Whether the collector follows conntrack events itself (the daemon: yes, tests: no).
@@ -129,6 +142,9 @@ impl Netd {
             store,
             config,
             mutate: Mutex::new(()),
+            dcb: Mutex::default(),
+            dcb_errors: Mutex::default(),
+            dcb_due: Default::default(),
             ct: Mutex::new(None),
             ct_events: false.into(),
             dpu: None,
@@ -225,7 +241,9 @@ impl Netd {
                 })?)
             }
             Op::EnsureUplink(args) => {
-                to_value(self.ensure_uplink(args.spec, args.confirm, args.accept_dhcp)?)
+                let r = self.ensure_uplink(args.spec, args.confirm, args.accept_dhcp)?;
+                self.dcb_soon();
+                to_value(r)
             }
             Op::ReapplyUplink { bridge, name } => {
                 to_value(self.reapply_uplink_after_rollback(&bridge, &name)?)
@@ -234,12 +252,18 @@ impl Netd {
                 bridge,
                 name,
                 token,
-            } => to_value(self.commit_uplink(&bridge, &name, &token)?),
+            } => {
+                let r = self.commit_uplink(&bridge, &name, &token)?;
+                self.dcb_soon();
+                to_value(r)
+            }
             Op::EnsureRocePeers(a) => {
                 to_value(self.ensure_roce_peers(&a.bridge, &a.uplink, a.peers)?)
             }
             Op::DeleteUplink { bridge, name } => {
-                self.delete_uplink(&bridge, &name).map(|_| Value::Null)
+                self.delete_uplink(&bridge, &name)?;
+                self.dcb_soon();
+                Ok(Value::Null)
             }
             Op::InstallOvs(req) => {
                 let report = install::install(self.ex(), &self.config.probe, &req)?;
@@ -1868,6 +1892,18 @@ struct RoceRow {
     placed: roce::Placed,
 }
 
+/// A physical port's row in [`DCB_SAVED`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DcbSaved {
+    /// The uplink it was set for.
+    uplink: String,
+    /// What the port had before.
+    before: dcb::PortDcb,
+}
+
+/// How soon netd sets a port's PFC again after something else changed it.
+const PFC_AGAIN: Duration = Duration::from_secs(600);
+
 /// RoCE on uplinks (spec §8.7).
 impl Netd {
     /// Whether `spec.roce` fits this host: its subnet is no other uplink's,
@@ -1889,6 +1925,17 @@ impl Netd {
                 return Err(OvsError::conflict(format!(
                     "the RoCE subnet {} overlaps {} of uplink '{}'",
                     r.subnet, o.subnet, other.spec.name
+                )));
+            }
+            // Two VLANs on one NIC share its PFC and trust.
+            if r.dcb.is_some()
+                && other.spec.roce.as_ref().is_some_and(|o| o.dcb.is_some())
+                && let ports = self.dcb_ports(&other.spec)
+                && let Some(port) = self.dcb_ports(spec).iter().find(|p| ports.contains(p))
+            {
+                return Err(OvsError::conflict(format!(
+                    "uplink '{}' already sets PFC and trust on {port}",
+                    other.spec.name
                 )));
             }
         }
@@ -2112,6 +2159,185 @@ impl Netd {
         out
     }
 
+    /// The physical ports under an uplink's interface.
+    fn dcb_ports(&self, spec: &uplink::UplinkSpec) -> Vec<String> {
+        spec.ifname()
+            .map(|i| dcb::physical_ports(self.ex(), i))
+            .unwrap_or_default()
+    }
+
+    /// Have [`Netd::wait_dcb`] return now.
+    fn dcb_soon(&self) {
+        *self.dcb_due.0.lock().unwrap() = true;
+        self.dcb_due.1.notify_all();
+    }
+
+    /// Wait until a DCB pass is due: something changed, or `at_most` passed.
+    pub fn wait_dcb(&self, at_most: Duration) {
+        let due = self.dcb_due.0.lock().unwrap();
+        let (mut due, _) = self
+            .dcb_due
+            .1
+            .wait_timeout_while(due, at_most, |due| !*due)
+            .unwrap();
+        *due = false;
+    }
+
+    /// Set PFC and trust on the ports of uplinks with `dcb`, and put back
+    /// those whose uplink no longer has it (spec §8.7.4). It works through
+    /// the ports one at a time, and stops when a link doesn't come back.
+    pub fn dcb_pass(&self) -> roce::Applied {
+        let mut last_set = self.dcb.lock().unwrap();
+        let mut out = roce::Applied::default();
+        let read = self
+            .uplinks()
+            .and_then(|u| Ok((u, self.store.list::<DcbSaved>(DCB_SAVED)?)));
+        let (uplinks, saved) = match read {
+            Ok(v) => v,
+            Err(e) => return roce::Applied::failed(e),
+        };
+        let mut saved: BTreeMap<String, DcbSaved> = saved.into_iter().collect();
+        let mut keep = BTreeSet::new();
+        let mut wanted: BTreeMap<String, (String, dcb::DcbSpec)> = BTreeMap::new();
+        for u in &uplinks {
+            let Some(spec) = u.spec.roce.as_ref().and_then(|r| r.dcb.as_ref()) else {
+                continue;
+            };
+            let key = store::uplink_key(&u.spec.bridge, &u.spec.name);
+            // While an uplink's address may still move back, its link stays
+            // up: neither set nor put back.
+            if u.pending.is_none() && u.boot_rollback.is_none() {
+                for port in self.dcb_ports(&u.spec) {
+                    wanted
+                        .entry(port)
+                        .or_insert_with(|| (key.clone(), spec.clone()));
+                }
+            }
+            keep.insert(key);
+        }
+        // A port that is gone keeps its record: it may come back. So does
+        // one that left a bond, which may only be set up again.
+        let restore: Vec<String> = saved
+            .iter()
+            .filter(|(port, s)| !wanted.contains_key(*port) && !keep.contains(&s.uplink))
+            .filter(|(port, _)| self.ex().exists(&Path::new("/sys/class/net").join(port)))
+            .map(|(port, _)| port.clone())
+            .collect();
+        let jobs = restore
+            .into_iter()
+            .map(|p| (p, None))
+            .chain(wanted.into_iter().map(|(p, w)| (p, Some(w))));
+        let mut errors = BTreeMap::new();
+        for (port, want) in jobs {
+            let one = self.dcb_port(&port, want.as_ref(), saved.remove(&port), &mut last_set);
+            let one = one.unwrap_or_else(|e| dcb::Outcome {
+                error: Some(e.to_string()),
+                ..Default::default()
+            });
+            out.done.extend(one.done);
+            if let Some(e) = one.error {
+                out.errors.push(format!("{port}: {e}"));
+                errors.insert(port, e);
+            }
+            if one.down {
+                break;
+            }
+        }
+        *self.dcb_errors.lock().unwrap() = errors;
+        out
+    }
+
+    /// Bring one port to what its uplink wants, or back to what it had.
+    fn dcb_port(
+        &self,
+        port: &str,
+        want: Option<&(String, dcb::DcbSpec)>,
+        saved: Option<DcbSaved>,
+        last_set: &mut BTreeMap<String, (Instant, BTreeSet<u8>)>,
+    ) -> Result<dcb::Outcome, OvsError> {
+        let now = dcb::observe(self.ex(), port)?;
+        let target = match (want, &saved) {
+            (Some((key, spec)), _) => {
+                let before = saved.as_ref().map_or(&now, |s| &s.before);
+                let target = dcb::Target::wanted(spec, before);
+                let row = DcbSaved {
+                    uplink: key.clone(),
+                    before: before.clone(),
+                };
+                // Recorded before the port changes.
+                if saved.as_ref() != Some(&row) {
+                    self.store.put(DCB_SAVED, port, &row)?;
+                }
+                if dcb::differences(&target, &now).is_empty() {
+                    return Ok(dcb::Outcome::default());
+                }
+                target
+            }
+            (None, Some(s)) => dcb::Target::restored(&s.before),
+            (None, None) => return Ok(dcb::Outcome::default()),
+        };
+        // Whoever keeps changing it back would have the link go down every
+        // minute.
+        let hold = want.and_then(|(_, spec)| {
+            let (at, pfc) = last_set.get(port)?;
+            (*pfc == spec.pfc && at.elapsed() < PFC_AGAIN).then(|| {
+                format!(
+                    "something else changed PFC after glidex set it; setting it takes the link down, so glidex does that at most every {} minutes",
+                    PFC_AGAIN.as_secs() / 60
+                )
+            })
+        });
+        let out = dcb::apply(self.ex(), port, &target, now, hold, &self.config.dcb_timing);
+        match want {
+            Some((_, spec)) if out.flapped => {
+                last_set.insert(port.to_string(), (Instant::now(), spec.pfc.clone()));
+            }
+            Some(_) => {}
+            None => {
+                last_set.remove(port);
+                if out.error.is_none() {
+                    self.store.delete(DCB_SAVED, port)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The ports' PFC and trust as they are, and what to warn about.
+    fn dcb_report(
+        &self,
+        record: &UplinkRecord,
+        ifname: &str,
+        spec: &dcb::DcbSpec,
+        warnings: &mut Vec<String>,
+    ) -> Vec<dcb::PortReport> {
+        let waits = if record.pending.is_some() {
+            Some("set once the uplink is committed")
+        } else if record.boot_rollback.is_some() {
+            Some("not set while the uplink is held off the bridge")
+        } else {
+            None
+        };
+        let errors = self.dcb_errors.lock().unwrap().clone();
+        let ports: Vec<dcb::PortReport> = self
+            .dcb_ports(&record.spec)
+            .iter()
+            .map(|port| {
+                let saved: Option<DcbSaved> = self.store.get(DCB_SAVED, port).ok().flatten();
+                dcb::report(
+                    self.ex(),
+                    port,
+                    spec,
+                    saved.as_ref().map(|s| &s.before),
+                    waits.or_else(|| errors.get(port).map(String::as_str)),
+                )
+            })
+            .collect();
+        let tagged = self.ex().exists(&Path::new("/proc/net/vlan").join(ifname));
+        warnings.extend(dcb::warnings(ifname, tagged, spec, &ports));
+        ports
+    }
+
     /// An uplink's RoCE side as it is, and what to warn about; changes
     /// nothing (spec §8.7.6).
     fn roce_report(&self, record: &UplinkRecord, warnings: &mut Vec<String>) -> Option<RoceReport> {
@@ -2151,6 +2377,9 @@ impl Netd {
             warnings.push("RoCE on an AF_XDP uplink is untested".into());
         }
         warnings.extend(report.warnings());
+        if let Some(d) = &spec.dcb {
+            report.dcb = self.dcb_report(record, ifname, d, warnings);
+        }
         Some(report)
     }
 }

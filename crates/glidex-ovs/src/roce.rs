@@ -12,6 +12,7 @@
 //! [`apply`] runs the plan.
 
 use crate::OvsError;
+use crate::dcb::{self, DcbSpec};
 use crate::exec::{Cmd, Exec, Program};
 use crate::names::validate_mac;
 use crate::srcroute::{IpNet, PROTOCOL, PROTOCOL_NAME};
@@ -36,6 +37,9 @@ pub struct RoceSpec {
     /// Take over an address and permanent neighbour entries set by hand.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adopt: bool,
+    /// The NIC's PFC and trust (spec §8.7.4); none: left alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dcb: Option<DcbSpec>,
 }
 
 impl RoceSpec {
@@ -52,7 +56,7 @@ impl RoceSpec {
                 self.subnet
             )));
         }
-        Ok(())
+        self.dcb.as_ref().map_or(Ok(()), DcbSpec::validate)
     }
 
     /// Whether `peers` can be this uplink's (spec §8.7.3).
@@ -444,6 +448,9 @@ pub struct RoceReport {
     pub gid_v2: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<PeerReport>,
+    /// The physical ports' PFC and trust, with `dcb`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dcb: Vec<dcb::PortReport>,
 }
 
 impl RoceReport {
@@ -593,6 +600,7 @@ pub fn plan(
         mtu: None,
         gid_v2: None,
         peers: Vec::new(),
+        dcb: Vec::new(),
     };
     for p in peers {
         let routes: Vec<&Route> = obs.routes.iter().filter(|r| r.dst == p.address).collect();
@@ -738,6 +746,7 @@ mod tests {
             address: "192.0.2.50".parse().unwrap(),
             subnet: "192.0.2.0/24".parse().unwrap(),
             adopt: false,
+            dcb: None,
         }
     }
 
@@ -1028,6 +1037,7 @@ mod tests {
             address: "2001:db8::50".parse().unwrap(),
             subnet: "2001:db8::/64".parse().unwrap(),
             adopt: false,
+            dcb: None,
         };
         let peers = [RocePeer {
             node: "b".into(),
@@ -1065,6 +1075,7 @@ mod tests {
                 address: a.parse().unwrap(),
                 subnet: net.parse().unwrap(),
                 adopt: false,
+                dcb: None,
             };
             assert_eq!(s.validate().unwrap_err().code(), "invalid_argument", "{a}");
         }
@@ -1128,6 +1139,7 @@ mod tests {
             address: "2001:db8::50".parse().unwrap(),
             subnet: "2001:db8::/64".parse().unwrap(),
             adopt: false,
+            dcb: None,
         };
         let v6_peers = [RocePeer {
             node: "six".into(),

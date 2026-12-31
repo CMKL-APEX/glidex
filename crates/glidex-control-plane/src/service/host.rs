@@ -14,6 +14,7 @@ use glidex_netd::proto::{
     BridgeRecord, EnsureUplinkArgs, OnBehalfOf, Op, UplinkPhase, UplinkResult,
 };
 use glidex_ovs::bridge::{BridgeSpec, Datapath};
+use glidex_ovs::dcb::{DcbSpec, Trust};
 use glidex_ovs::install::{DpdkSettings, InstallReport, InstallRequest, Profile};
 use glidex_ovs::roce::{RoceReport, RoceSpec, RoceState};
 use glidex_ovs::uplink::{UplinkKind, UplinkSpec, XdpMode};
@@ -188,6 +189,7 @@ fn uplink_spec_pb(s: &UplinkSpec) -> pb::UplinkSpec {
             address: r.address.to_string(),
             subnet: r.subnet.to_string(),
             adopt: r.adopt,
+            dcb: r.dcb.as_ref().map(dcb_spec_pb).into(),
             ..Default::default()
         }
         .into();
@@ -214,6 +216,48 @@ fn uplink_spec_pb(s: &UplinkSpec) -> pb::UplinkSpec {
         }
     }
     out
+}
+
+fn trust_pb(t: Trust) -> pb::DcbTrust {
+    match t {
+        Trust::Dscp => pb::DcbTrust::DCB_TRUST_DSCP,
+        Trust::Pcp => pb::DcbTrust::DCB_TRUST_PCP,
+    }
+}
+
+fn dcb_spec_pb(d: &DcbSpec) -> pb::DcbSpec {
+    pb::DcbSpec {
+        trust: trust_pb(d.trust).into(),
+        pfc: d.pfc.iter().map(|p| u32::from(*p)).collect(),
+        dscp: d
+            .dscp
+            .iter()
+            .map(|(dscp, priority)| pb::DscpPriority {
+                dscp: u32::from(*dscp),
+                priority: u32::from(*priority),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// The request's `roce.dcb`; netd checks the ranges.
+fn dcb_of(d: &pb::DcbSpec) -> ServiceResult<DcbSpec> {
+    let small = |n: u32| u8::try_from(n).map_err(|_| invalid("roce.dcb: a number is too large"));
+    Ok(DcbSpec {
+        trust: match d.trust.as_known() {
+            Some(pb::DcbTrust::DCB_TRUST_DSCP) => Trust::Dscp,
+            Some(pb::DcbTrust::DCB_TRUST_PCP) => Trust::Pcp,
+            _ => return Err(invalid("roce.dcb.trust must be DSCP or PCP")),
+        },
+        pfc: d.pfc.iter().map(|p| small(*p)).collect::<Result<_, _>>()?,
+        dscp: d
+            .dscp
+            .iter()
+            .map(|m| Ok((small(m.dscp)?, small(m.priority)?)))
+            .collect::<ServiceResult<_>>()?,
+    })
 }
 
 fn roce_state_pb(s: RoceState) -> pb::RoceState {
@@ -245,6 +289,27 @@ fn roce_pb(r: &RoceReport) -> pb::RoceStatus {
                 ..Default::default()
             })
             .collect(),
+        dcb: r
+            .dcb
+            .iter()
+            .map(|p| pb::DcbPort {
+                port: p.port.clone(),
+                state: roce_state_pb(p.state).into(),
+                detail: p.detail.clone(),
+                host_mode: p.host_mode,
+                trust: p.trust.map(trust_pb).unwrap_or_default().into(),
+                pfc: p.pfc.iter().map(|n| u32::from(*n)).collect(),
+                switch_pfc: p
+                    .switch_pfc
+                    .as_ref()
+                    .map(|on| pb::Priorities {
+                        priorities: on.iter().map(|n| u32::from(*n)).collect(),
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            })
+            .collect(),
         ..Default::default()
     }
 }
@@ -265,6 +330,7 @@ fn roce_of(call: &Call, req: &pb::EnsureUplinkRequest) -> ServiceResult<Option<R
             .parse()
             .map_err(|_| invalid("roce.subnet must be a subnet, address/prefix"))?,
         adopt: r.adopt,
+        dcb: r.dcb.as_option().map(dcb_of).transpose()?,
     };
     if let Some(name) = call.manager().roce_address_taken(spec.address) {
         return Err(manager_err(VmManagerError::Network(NetError::Conflict(

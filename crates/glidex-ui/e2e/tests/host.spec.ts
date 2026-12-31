@@ -136,6 +136,10 @@ test.describe("another node", () => {
           { node: "n1", address: "192.0.2.11", mac: "02:00:00:00:00:01", state: "ROCE_STATE_OK" },
           { node: "n2", address: "192.0.2.12", mac: "02:00:00:00:00:02", state: "ROCE_STATE_MISSING" },
         ],
+        dcb: roce.dcb && [
+          { port: "p0", state: "ROCE_STATE_OK", trust: "DCB_TRUST_DSCP", pfc: [3], switch_pfc: { priorities: [3] } },
+          { port: "p1", state: "ROCE_STATE_OK", trust: "DCB_TRUST_DSCP", pfc: [3] },
+        ],
       },
     });
     await rpcRoute(page, "glidex.watch.v1.WatchService/Watch", () => ({
@@ -172,9 +176,25 @@ test.describe("another node", () => {
     await expect(section.getByText("RoCE peer n2 (192.0.2.12): not on the host")).toBeVisible();
     expect(sent[0]).toMatchObject({ bridge: "gxbr-up", name: "br0", kind: "UPLINK_KIND_KERNEL", ifname: "br0", migrate_ip: true, roce: { address: "192.0.2.10", subnet: "192.0.2.0/24" } });
 
+    expect((sent[0].roce as { dcb?: unknown }).dcb).toBeUndefined();
+
+    // The NIC's PFC (§8.7.4); a mapping that isn't one can't be saved.
     await section.getByRole("button", { name: "RoCE…" }).click();
+    await dialog.getByLabel("Set priority flow control").check();
+    await dialog.getByLabel("DSCP:priority").fill("26");
+    await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+    await dialog.getByLabel("DSCP:priority").fill("26:3, 48:6");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(section.getByTestId("roce-port")).toHaveText(["p0 PFC 3 · trusts DSCP · switch PFC 3", "p1 PFC 3 · trusts DSCP · switch PFC unknown"]);
+    expect(sent[1].roce).toMatchObject({
+      address: "192.0.2.10",
+      dcb: { trust: "DCB_TRUST_DSCP", pfc: [3], dscp: [{ dscp: 26, priority: 3 }, { dscp: 48, priority: 6 }] },
+    });
+
+    await section.getByRole("button", { name: "RoCE…" }).click();
+    await expect(dialog.getByLabel("DSCP:priority")).toHaveValue("26:3,48:6");
     await dialog.getByRole("button", { name: "Turn off RoCE" }).click();
     await expect(section.getByTestId("roce")).toHaveCount(0);
-    expect(sent[1].roce).toBeUndefined();
+    expect(sent[2].roce).toBeUndefined();
   });
 });

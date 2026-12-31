@@ -27,6 +27,9 @@ pub const ACS_DT: TableDefinition<&str, &[u8]> = TableDefinition::new("acs_dt");
 /// uplink key → its RoCE peers and what netd placed on the host for them
 /// (spec §8.7.2).
 pub const ROCE: TableDefinition<&str, &[u8]> = TableDefinition::new("roce");
+/// Physical port → the DCB settings it had before netd set them
+/// (spec §8.7.4).
+pub const DCB_SAVED: TableDefinition<&str, &[u8]> = TableDefinition::new("dcb_saved");
 
 pub struct Store {
     db: Database,
@@ -85,6 +88,7 @@ impl Store {
             SOURCE_TABLES,
             ARP_SAVED,
             ROCE,
+            DCB_SAVED,
             POWER,
             ACS_DT,
         ] {
