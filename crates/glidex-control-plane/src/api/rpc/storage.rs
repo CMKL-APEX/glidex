@@ -303,6 +303,14 @@ impl DiskService for Svc {
         .await
     }
 
+    async fn abandon_disk(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, AbandonDiskRequest>,
+    ) -> ServiceResult<AbandonDiskResponse> {
+        op_async!(self, ctx, req, svc::abandon_disk)
+    }
+
     async fn list_disk_events(
         &self,
         ctx: RequestContext,

@@ -1687,6 +1687,29 @@ mod tests {
         assert!(m.images.get_disk("dr").is_err());
     }
 
+    /// Giving up is for a disk whose deletion has failed: it drops the
+    /// record, says what is left, and leaves it (S45).
+    #[tokio::test]
+    async fn giving_up_leaves_the_storage_of_a_failed_deletion_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, path) = stuck(dir.path(), "da");
+        let e = m.abandon_disk("da").await.unwrap_err().to_string();
+        assert!(e.contains("is not being deleted"), "{e}");
+        let mut d = m.images.get_disk("da").unwrap();
+        d.deletion_requested_at = Some(1);
+        m.images.put_disk(&d).unwrap();
+        let e = m.abandon_disk("da").await.unwrap_err().to_string();
+        assert!(e.contains("hasn't failed"), "{e}");
+        assert!(m.images.get_disk("da").is_ok());
+
+        m.delete_disk("da").await.unwrap();
+        let left = m.abandon_disk("da").await.unwrap();
+        assert_eq!(left, path.display().to_string());
+        assert!(m.images.get_disk("da").is_err());
+        assert!(path.exists(), "left where it is");
+        assert!(m.object_events("disk", "da").unwrap().is_empty());
+    }
+
     /// A round whose try fails after the record went (given up elsewhere)
     /// doesn't write it back.
     #[tokio::test]

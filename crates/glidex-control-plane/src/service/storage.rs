@@ -1167,6 +1167,38 @@ pub async fn delete_disk(
     Ok(call.manager().get_disk(&d.id).await.ok())
 }
 
+/// Give up on a deleted disk's storage (spec/24-storage.md S45). Asked of
+/// the datastore, not the disk's project, which the host's administrator
+/// may not see: so the disk is named by its id, and one that doesn't exist
+/// is said only to who may do this.
+pub async fn abandon_disk(
+    call: &Call,
+    req: pb::AbandonDiskRequest,
+) -> ServiceResult<pb::AbandonDiskResponse> {
+    let found = call.manager().images.get_disk(&req.id).ok();
+    let Some(d) = found.filter(|d| d.id == req.id) else {
+        call.require(Ent::Cluster, EntitySet::new())?;
+        return Err(ServiceError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no disk with this id",
+        ));
+    };
+    require_datastore(call, &d.datastore)?;
+    call.set_target(format!("disk:{}", d.id));
+    let left = call
+        .manager()
+        .abandon_disk(&d.id)
+        .await
+        .map_err(manager_err)?;
+    Ok(pb::AbandonDiskResponse {
+        storage: left,
+        datastore_name: call.manager().datastore_name(&d.datastore),
+        datastore: d.datastore,
+        ..Default::default()
+    })
+}
+
 pub async fn disk_events(
     call: &Call,
     req: pb::ListDiskEventsRequest,
