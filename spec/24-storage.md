@@ -958,7 +958,7 @@ level is needed.
 | 1 | The disk controller's deletion round, its backoff and condition; the leader's condition when no node reaches the datastore; attaching a disk being deleted refused (S42, S44). **Implemented**, with its unit tests and a cluster test of a shared datastore that goes away and comes back |
 | 2 | A VM's own disks (S43), with the store's checks on what a VM's node may write (`cluster/sync.rs`). **Implemented** (unit-tested). The checks also refused an agent letting go of a kept disk (`--keep-disk`) that it works on itself, as it finished a VM's deletion; fixed with it |
 | 3 | `AbandonDisk`: the RPC, REST, its Cedar action with step-up, gxctl, the operator docs (S45). **Implemented** (unit- and API-tested) |
-| 4 | The Disks page shows why a disk is still there |
+| 4 | The Disks page shows why a disk is still there, with **Try again**. **Implemented** (its e2e test with a mocked disk) |
 
 **Tests:** on a driver that fails and then succeeds: a disk's deletion;
 a VM's own disk, whose VM goes at once; a restart in between; a volume
@@ -1636,7 +1636,7 @@ described below; fix 5 is part of S2.
 | S7 | The CSI adapter, **only if the §12.3 gate is met** | S6 |
 | S8 | The `hyperstor` driver (§11.2, S20–S24): enrollment, volumes, images as cloned volumes, vhost-user disks for both hypervisors. **Implemented** (§11.2 as built). | S3, hyperstor HS3 |
 | S9 | hyperstor host certificates for VM nodes (§11.2.1, S36–S40, glidex#665 part 1): host tokens from glidex, the node's host name in its status, the warning, the docs. **Implemented:** S36–S39 (tasks 2–4 and 6, glidex#667), S40 (task 5, with hyperstor#440's `identity` in `hello`). | S8, hyperstor D375 (D382 for a realm-bound identity) |
-| S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). Tasks 1–3 of 4 implemented. | S8 |
+| S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). **Implemented**; the host check isn't run yet. | S8 |
 | — | Per-datastore quotas (S15): queued, no milestone yet | S2 |
 
 ## 17. Questions
