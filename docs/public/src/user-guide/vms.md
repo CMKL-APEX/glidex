@@ -285,7 +285,8 @@ curl -s -H "$H" http://169.254.169.254/v1/glidex/token      # needs a service ac
   `spiffe://<trust domain>/tenant/<t>/project/<p>/vm/<id>`. Outside
   services that trust your directory's issuer (AWS, Vault, Kubernetes, or
   glidex itself) can verify them against its published keys. For
-  Kubernetes, see [Calling Kubernetes](#calling-kubernetes).
+  Kubernetes, see [Calling Kubernetes](#calling-kubernetes); for Vault
+  and OpenBao, [Reading secrets from Vault](#reading-secrets-from-vault).
 - **Glidex tokens** act as the VM's **service account**, for 15 minutes,
   with that account's roles. Give a VM one in the create form, on its
   page, with `gxctl service-account <vm> --set <account>`, or with
@@ -382,6 +383,29 @@ cluster's RBAC (examples: a VM that deploys to a namespace, VMs that
 read one Secret, in [VMs in Kubernetes](../operator-guide/kubernetes.md#a-vm-that-deploys-to-one-namespace)).
 The token lasts 15 minutes: ask for a fresh one each time, rather than
 keeping it.
+
+#### Reading secrets from Vault
+
+When a Vault or OpenBao server trusts your directory (an operator sets
+it up: [VMs in Vault and OpenBao](../operator-guide/vault.md)), software
+in the VM logs in with an identity token and reads its secrets, with no
+credential stored in the guest. Ask for a token whose audience is the
+one the role names, and pass it on standard input:
+
+```bash
+export BAO_ADDR=https://vault.example.com:8200   # VAULT_ADDR for vault
+BAO_TOKEN=$(curl -sfG -H 'Metadata-Flavor: Glidex' \
+    --data-urlencode audience=vault.example.com http://169.254.169.254/v1/identity |
+  bao write -field=token auth/jwt/login role=acme-web jwt=-)
+export BAO_TOKEN                                 # VAULT_TOKEN for vault
+bao kv get secret/acme/web/db
+```
+
+`bao token lookup` shows the VM's SPIFFE ID as the entity alias, with
+its tenant, project and name as metadata. What it may read is up to the
+role's policies. The Vault token lasts as long as the role says (15
+minutes by default): log in again when it expires. Vault Agent's `jwt`
+auto-auth method can do this for you, from a file the guest refreshes.
 
 ### Networks
 

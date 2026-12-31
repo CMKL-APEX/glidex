@@ -776,3 +776,11 @@ are in glidex-apex.
 | Tests | `the_vault_role_admits_one_projects_vms` (the bodies, names, policies, the CA, refusals); `vault_auth_prints_two_writes_with_their_bodies` (gxctl); `a_directory_publishes_its_issuer_and_keys` (REST and RPC as a plain user, `400` without a project, `401` signed out); UI e2e `directory-vault` |
 | Not yet | Whether Vault and OpenBao accept these bodies: the check (task 3) |
 
+**WI2-vault task 2**, the docs:
+
+| Spec | Docs |
+|---|---|
+| Operator guide | `docs/public/src/operator-guide/vault.md`, *VMs in Vault and OpenBao*: the mapping, what it is for, what Vault needs (the issuer over HTTPS, its CA, the audience), the generated commands, one VM by `bound_subject`, a policy per project and a templated one on the alias metadata, limits, keeping it safe |
+| User guide | `vms.md` *Reading secrets from Vault*: a guest logs in with its token on standard input and reads a KV secret; `concepts.md` points to the page |
+| Checked | Not yet: by the check B1–B4 (task 3) |
+

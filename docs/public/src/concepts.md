@@ -385,7 +385,9 @@ Software in a VM can act as a service account without a stored token
 hands it short-lived identity tokens and, when the VM is given a service
 account, Glidex tokens. A Kubernetes cluster can accept those identity
 tokens as logins and give each VM, or each project's VMs, RBAC roles
-(see [VMs in Kubernetes](operator-guide/kubernetes.md)). See
+(see [VMs in Kubernetes](operator-guide/kubernetes.md)); a Vault or
+OpenBao server can log a VM in with one and give it policies (see [VMs
+in Vault and OpenBao](operator-guide/vault.md)). See
 [Workload identity](user-guide/vms.md#workload-identity).
 
 A **workload federation** lets CI jobs and other workloads (GitHub
