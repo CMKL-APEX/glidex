@@ -490,6 +490,9 @@ pub struct VmManager {
     pub(crate) netd_seen: std::sync::Mutex<Option<(u64, u64)>>,
     /// The RoCE peers netd has from us (spec/09-networking.md §8.7.3).
     pub(crate) roce_sent: std::sync::Mutex<crate::controller::roce::Sent>,
+    /// This node's VMs' guest agents: when each last asked, and forks'
+    /// reports (spec/33-agent-sandboxes.md D27).
+    pub(crate) agents: crate::sandbox::post_fork::Agents,
     /// The leader's `ovn-nbctl` daemon (spec/14-clustering.md §11.1).
     pub(crate) nb_daemon: std::sync::Mutex<glidex_ovn::daemon::NbDaemon>,
     pub(crate) controllers_started: std::sync::atomic::AtomicBool,
@@ -733,6 +736,7 @@ impl VmManager {
             orphans: std::sync::Mutex::new(Vec::new()),
             netd_seen: std::sync::Mutex::new(None),
             roce_sent: Default::default(),
+            agents: Default::default(),
             metrics_body: std::sync::Mutex::new(None),
             ovn_probe: std::sync::Mutex::new(None),
             vsock_cids: std::sync::Mutex::new(HashMap::new()),
@@ -4508,10 +4512,40 @@ impl VmManager {
         self.set_networks(&vm.id, networks).await
     }
 
+    /// Bring every NIC of VM `vm_id` held down up in one write, recorded
+    /// as `actor`'s: a fork's own once its post-fork hook is done
+    /// (spec/33-agent-sandboxes.md D27). How many were held.
+    pub async fn bring_held_nics_up(
+        &self,
+        vm_id: &str,
+        actor: &str,
+    ) -> Result<usize, VmManagerError> {
+        let vm = self.get_vm(vm_id).await?;
+        let mut networks = vm.config().networks.clone();
+        let held = networks.iter().filter(|n| n.down).count();
+        if held == 0 {
+            return Ok(0);
+        }
+        for n in &mut networks {
+            n.down = false;
+        }
+        self.set_networks_as(&vm.id, networks, actor).await?;
+        Ok(held)
+    }
+
     async fn set_networks(
         &self,
         vm_id: &str,
         networks: Vec<NetworkAttachment>,
+    ) -> Result<Vm, VmManagerError> {
+        self.set_networks_as(vm_id, networks, "api").await
+    }
+
+    async fn set_networks_as(
+        &self,
+        vm_id: &str,
+        networks: Vec<NetworkAttachment>,
+        actor: &str,
     ) -> Result<Vm, VmManagerError> {
         let patch = VmPatch {
             config: Some(ConfigPatch {
@@ -4520,7 +4554,7 @@ impl VmManager {
             }),
             ..Default::default()
         };
-        self.patch_vm(vm_id, patch, QuotaMode::MayExceed, "api", None)
+        self.patch_vm(vm_id, patch, QuotaMode::MayExceed, actor, None)
             .await
             .map(|(vm, _)| vm)
     }

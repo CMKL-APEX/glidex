@@ -789,6 +789,25 @@ async fn a_forks_mapping_covers_its_checkpoints_devices() {
     );
     assert_eq!(m.nics["net0"].mac, [0x02, 0x5a, 0x5a, 0x5a, 0x5a, 0x01]);
 
+    // Its post-fork hook's NICs (D27): the parent's MAC from the
+    // checkpoint, its own from its status.
+    vm.status.nics = vec![
+        serde_json::from_value(json!({"network": "n", "nic_index": 0, "mac": "02:5A:5A:5A:5A:01"}))
+            .unwrap(),
+    ];
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(ck.join("config.json")).unwrap()).unwrap();
+    let parent_mac = saved["net"][0]["mac"]
+        .as_str()
+        .unwrap()
+        .to_ascii_lowercase();
+    assert_eq!(
+        manager.fork_nic_macs(&vm).unwrap(),
+        vec![(parent_mac, "02:5a:5a:5a:5a:01".to_string())]
+    );
+    vm.status.nics.clear();
+    assert!(manager.fork_nic_macs(&vm).is_err(), "a NIC without status");
+
     let fork = dir.path().join("fork");
     glidex_control_plane::sandbox::fork_dir::write_fork_dir(&ck, &fork, &m).unwrap();
     let written = std::fs::read_to_string(fork.join("config.json")).unwrap();
