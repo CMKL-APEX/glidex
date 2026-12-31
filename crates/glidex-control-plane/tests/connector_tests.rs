@@ -4800,6 +4800,56 @@ async fn a_directory_publishes_its_issuer_and_keys() {
         )
         .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // The Vault JWT auth mount's config and a project's role (W25): public
+    // facts too, so any signed-in user reads them.
+    let (s, v) = h
+        .rest(
+            "GET",
+            "/directory/vault-authentication?audience=vault.example.org&tenant=acme&project=web",
+            None,
+            &h.token(&bob),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["issuer"].as_str(), Some(iss), "{v}");
+    let c: Value = serde_json::from_str(v["config"].as_str().unwrap()).unwrap();
+    assert_eq!(c["oidc_discovery_url"].as_str(), Some(iss), "{c}");
+    assert_eq!(c["bound_issuer"].as_str(), Some(iss), "{c}");
+    assert_eq!(v["role_name"].as_str(), Some("acme-web"), "{v}");
+    let r: Value = serde_json::from_str(v["role"].as_str().unwrap()).unwrap();
+    assert_eq!(r["bound_audiences"], json!(["vault.example.org"]), "{r}");
+    assert_eq!(r["bound_claims"]["/glidex/project"], "web", "{r}");
+    let (s, v) = h
+        .connect(
+            "glidex.directory.v1.SigningKeyService/GetVaultAuthentication",
+            json!({ "audience": "a", "tenant": "acme", "project": "web", "role": "web", "policies": "p1,p2" }),
+            &h.token(&bob),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["role_name"].as_str(), Some("web"), "{v}");
+    let r: Value = serde_json::from_str(v["role"].as_str().unwrap()).unwrap();
+    assert_eq!(r["token_policies"], json!(["p1", "p2"]), "{r}");
+    // No project: refused; signed out: refused.
+    let (s, v) = h
+        .rest(
+            "GET",
+            "/directory/vault-authentication?audience=a",
+            None,
+            &h.token(&bob),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, _) = h
+        .rest(
+            "GET",
+            "/directory/vault-authentication?audience=a&tenant=acme&project=web",
+            None,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
 
 /// RFC 7636: a verifier and its S256 challenge.

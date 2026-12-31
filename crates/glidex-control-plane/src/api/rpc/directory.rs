@@ -240,6 +240,14 @@ impl SigningKeyService for Svc {
     ) -> ServiceResult<GetKubernetesAuthenticationResponse> {
         op!(self, ctx, req, signing_keys::get_kubernetes_authentication)
     }
+
+    async fn get_vault_authentication(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, GetVaultAuthenticationRequest>,
+    ) -> ServiceResult<GetVaultAuthenticationResponse> {
+        op!(self, ctx, req, signing_keys::get_vault_authentication)
+    }
 }
 
 #[allow(refining_impl_trait)]

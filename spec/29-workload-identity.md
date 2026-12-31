@@ -765,3 +765,14 @@ are in glidex-apex.
 | The route, run | 2026-12-23, on the other test cluster (aarch64), glidex v0.0.10-rc1 (`05161f07`) on its leader and in gxctl, over HTTPS as a signed-in user: `gxctl directory kubernetes-auth --audience x` exits 0 with a v1 `AuthenticationConfiguration` of one `jwt` entry (the directory's issuer, `audiences: ["x"]`, the rule on its trust domain, the W20 mappings); with `--tenant --project --with-binding` it adds the project group's `RoleBinding` to `view`. **Pass.** |
 | Not yet | The route's output given to a real API server (K1–K4 used main's function, the same code, offline); the UI's **Kubernetes** card on a real cluster (its UI e2e covers it). |
 
+**WI2-vault task 1**, the generator (W25):
+
+| Spec | Code |
+|---|---|
+| The bodies | `directory::workload::vault_authentication` (`VaultRole`): the config (`oidc_discovery_url` and `bound_issuer` the issuer, `oidc_discovery_ca_pem` when given, ending in a newline); the role (`role_type` `jwt`, `user_claim` `sub`, `bound_audiences`, `bound_claims` on `/glidex/tenant` and `/glidex/project`, `claim_mappings` to `tenant`, `project`, `vm_name`, `token_policies` (default the role's name), `token_ttl` 900); role and policy names of letters, digits, `-`, `_`, `.` |
+| The API | `SigningKeyService.GetVaultAuthentication`, `GET /directory/vault-authentication` (`audience`, `certificate_authority`, `tenant`, `project`, `role`, `policies`); action `readVaultAuthentication`, in `shared`, permitted to anyone by `base.read-vault-authentication`; `409 no_issuer` without an issuer URL (`service::signing_keys::issuer_facts`, shared with W21's route) |
+| gxctl | `directory vault-auth --audience --tenant --project [--ca-file] [--role] [--policy] [--mount] [--cli bao\|vault]`: a comment with `auth enable`, then `write auth/<mount>/config -` and `write auth/<mount>/role/<role> -`, each body in a quoted heredoc |
+| UI | The directory's Overview tab: a **Vault and OpenBao** card (audience, `tenant/project`), the same commands for the `jwt` mount, **Copy** |
+| Tests | `the_vault_role_admits_one_projects_vms` (the bodies, names, policies, the CA, refusals); `vault_auth_prints_two_writes_with_their_bodies` (gxctl); `a_directory_publishes_its_issuer_and_keys` (REST and RPC as a plain user, `400` without a project, `401` signed out); UI e2e `directory-vault` |
+| Not yet | Whether Vault and OpenBao accept these bodies: the check (task 3) |
+

@@ -18,7 +18,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file glidex/directory/v1/signing_keys.proto.
  */
 export const file_glidex_directory_v1_signing_keys: GenFile = /*@__PURE__*/
-  fileDesc("CiZnbGlkZXgvZGlyZWN0b3J5L3YxL3NpZ25pbmdfa2V5cy5wcm90bxITZ2xpZGV4LmRpcmVjdG9yeS52MSL0AQoKU2lnbmluZ0tleRILCgNraWQYASABKAkSCwoDYWxnGAIgASgJEjoKCmNyZWF0ZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUgpjcmVhdGVkX2F0EjoKCnJldGlyZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUgpyZXRpcmVkX2F0EkQKD3B1Ymxpc2hlZF91bnRpbBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBSD3B1Ymxpc2hlZF91bnRpbBIOCgZhY3RpdmUYBiABKAgiGAoWTGlzdFNpZ25pbmdLZXlzUmVxdWVzdCJ8ChdMaXN0U2lnbmluZ0tleXNSZXNwb25zZRItCgRrZXlzGAEgAygLMh8uZ2xpZGV4LmRpcmVjdG9yeS52MS5TaWduaW5nS2V5Eg4KBmlzc3VlchgCIAEoCRIiCgxpc3N1ZXJfZml4ZWQYAyABKAhSDGlzc3Vlcl9maXhlZCIZChdSb3RhdGVTaWduaW5nS2V5UmVxdWVzdCJIChhSb3RhdGVTaWduaW5nS2V5UmVzcG9uc2USLAoDa2V5GAEgASgLMh8uZ2xpZGV4LmRpcmVjdG9yeS52MS5TaWduaW5nS2V5Io0BCiJHZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXF1ZXN0EhAKCGF1ZGllbmNlGAEgASgJEjQKFWNlcnRpZmljYXRlX2F1dGhvcml0eRgCIAEoCVIVY2VydGlmaWNhdGVfYXV0aG9yaXR5Eg4KBnRlbmFudBgDIAEoCRIPCgdwcm9qZWN0GAQgASgJIsEBCiNHZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXNwb25zZRIOCgZpc3N1ZXIYASABKAkSIgoMdHJ1c3RfZG9tYWluGAIgASgJUgx0cnVzdF9kb21haW4SQgocYXV0aGVudGljYXRpb25fY29uZmlndXJhdGlvbhgDIAEoCVIcYXV0aGVudGljYXRpb25fY29uZmlndXJhdGlvbhIiCgxyb2xlX2JpbmRpbmcYBCABKAlSDHJvbGVfYmluZGluZzK8BAoRU2lnbmluZ0tleVNlcnZpY2USmgEKD0xpc3RTaWduaW5nS2V5cxIrLmdsaWRleC5kaXJlY3RvcnkudjEuTGlzdFNpZ25pbmdLZXlzUmVxdWVzdBosLmdsaWRleC5kaXJlY3RvcnkudjEuTGlzdFNpZ25pbmdLZXlzUmVzcG9uc2UiLMrpGCgKD3JlYWRTaWduaW5nS2V5cxABGhNHRVQgL2RpcmVjdG9yeS9rZXlzEqYBChBSb3RhdGVTaWduaW5nS2V5EiwuZ2xpZGV4LmRpcmVjdG9yeS52MS5Sb3RhdGVTaWduaW5nS2V5UmVxdWVzdBotLmdsaWRleC5kaXJlY3RvcnkudjEuUm90YXRlU2lnbmluZ0tleVJlc3BvbnNlIjXK6RgxChByb3RhdGVTaWduaW5nS2V5EAIaG1BPU1QgL2RpcmVjdG9yeS9rZXlzL3JvdGF0ZRLgAQobR2V0S3ViZXJuZXRlc0F1dGhlbnRpY2F0aW9uEjcuZ2xpZGV4LmRpcmVjdG9yeS52MS5HZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXF1ZXN0GjguZ2xpZGV4LmRpcmVjdG9yeS52MS5HZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXNwb25zZSJOyukYSgoccmVhZEt1YmVybmV0ZXNBdXRoZW50aWNhdGlvbhABGihHRVQgL2RpcmVjdG9yeS9rdWJlcm5ldGVzLWF1dGhlbnRpY2F0aW9uYgZwcm90bzM", [file_glidex_api_v1_options, file_google_protobuf_timestamp]);
+  fileDesc("CiZnbGlkZXgvZGlyZWN0b3J5L3YxL3NpZ25pbmdfa2V5cy5wcm90bxITZ2xpZGV4LmRpcmVjdG9yeS52MSL0AQoKU2lnbmluZ0tleRILCgNraWQYASABKAkSCwoDYWxnGAIgASgJEjoKCmNyZWF0ZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUgpjcmVhdGVkX2F0EjoKCnJldGlyZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wUgpyZXRpcmVkX2F0EkQKD3B1Ymxpc2hlZF91bnRpbBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBSD3B1Ymxpc2hlZF91bnRpbBIOCgZhY3RpdmUYBiABKAgiGAoWTGlzdFNpZ25pbmdLZXlzUmVxdWVzdCJ8ChdMaXN0U2lnbmluZ0tleXNSZXNwb25zZRItCgRrZXlzGAEgAygLMh8uZ2xpZGV4LmRpcmVjdG9yeS52MS5TaWduaW5nS2V5Eg4KBmlzc3VlchgCIAEoCRIiCgxpc3N1ZXJfZml4ZWQYAyABKAhSDGlzc3Vlcl9maXhlZCIZChdSb3RhdGVTaWduaW5nS2V5UmVxdWVzdCJIChhSb3RhdGVTaWduaW5nS2V5UmVzcG9uc2USLAoDa2V5GAEgASgLMh8uZ2xpZGV4LmRpcmVjdG9yeS52MS5TaWduaW5nS2V5Io0BCiJHZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXF1ZXN0EhAKCGF1ZGllbmNlGAEgASgJEjQKFWNlcnRpZmljYXRlX2F1dGhvcml0eRgCIAEoCVIVY2VydGlmaWNhdGVfYXV0aG9yaXR5Eg4KBnRlbmFudBgDIAEoCRIPCgdwcm9qZWN0GAQgASgJIsEBCiNHZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXNwb25zZRIOCgZpc3N1ZXIYASABKAkSIgoMdHJ1c3RfZG9tYWluGAIgASgJUgx0cnVzdF9kb21haW4SQgocYXV0aGVudGljYXRpb25fY29uZmlndXJhdGlvbhgDIAEoCVIcYXV0aGVudGljYXRpb25fY29uZmlndXJhdGlvbhIiCgxyb2xlX2JpbmRpbmcYBCABKAlSDHJvbGVfYmluZGluZyKoAQodR2V0VmF1bHRBdXRoZW50aWNhdGlvblJlcXVlc3QSEAoIYXVkaWVuY2UYASABKAkSNAoVY2VydGlmaWNhdGVfYXV0aG9yaXR5GAIgASgJUhVjZXJ0aWZpY2F0ZV9hdXRob3JpdHkSDgoGdGVuYW50GAMgASgJEg8KB3Byb2plY3QYBCABKAkSDAoEcm9sZRgFIAEoCRIQCghwb2xpY2llcxgGIAEoCSKQAQoeR2V0VmF1bHRBdXRoZW50aWNhdGlvblJlc3BvbnNlEg4KBmlzc3VlchgBIAEoCRIiCgx0cnVzdF9kb21haW4YAiABKAlSDHRydXN0X2RvbWFpbhIOCgZjb25maWcYAyABKAkSHAoJcm9sZV9uYW1lGAQgASgJUglyb2xlX25hbWUSDAoEcm9sZRgFIAEoCTKGBgoRU2lnbmluZ0tleVNlcnZpY2USmgEKD0xpc3RTaWduaW5nS2V5cxIrLmdsaWRleC5kaXJlY3RvcnkudjEuTGlzdFNpZ25pbmdLZXlzUmVxdWVzdBosLmdsaWRleC5kaXJlY3RvcnkudjEuTGlzdFNpZ25pbmdLZXlzUmVzcG9uc2UiLMrpGCgKD3JlYWRTaWduaW5nS2V5cxABGhNHRVQgL2RpcmVjdG9yeS9rZXlzEqYBChBSb3RhdGVTaWduaW5nS2V5EiwuZ2xpZGV4LmRpcmVjdG9yeS52MS5Sb3RhdGVTaWduaW5nS2V5UmVxdWVzdBotLmdsaWRleC5kaXJlY3RvcnkudjEuUm90YXRlU2lnbmluZ0tleVJlc3BvbnNlIjXK6RgxChByb3RhdGVTaWduaW5nS2V5EAIaG1BPU1QgL2RpcmVjdG9yeS9rZXlzL3JvdGF0ZRLgAQobR2V0S3ViZXJuZXRlc0F1dGhlbnRpY2F0aW9uEjcuZ2xpZGV4LmRpcmVjdG9yeS52MS5HZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXF1ZXN0GjguZ2xpZGV4LmRpcmVjdG9yeS52MS5HZXRLdWJlcm5ldGVzQXV0aGVudGljYXRpb25SZXNwb25zZSJOyukYSgoccmVhZEt1YmVybmV0ZXNBdXRoZW50aWNhdGlvbhABGihHRVQgL2RpcmVjdG9yeS9rdWJlcm5ldGVzLWF1dGhlbnRpY2F0aW9uEscBChZHZXRWYXVsdEF1dGhlbnRpY2F0aW9uEjIuZ2xpZGV4LmRpcmVjdG9yeS52MS5HZXRWYXVsdEF1dGhlbnRpY2F0aW9uUmVxdWVzdBozLmdsaWRleC5kaXJlY3RvcnkudjEuR2V0VmF1bHRBdXRoZW50aWNhdGlvblJlc3BvbnNlIkTK6RhAChdyZWFkVmF1bHRBdXRoZW50aWNhdGlvbhABGiNHRVQgL2RpcmVjdG9yeS92YXVsdC1hdXRoZW50aWNhdGlvbmIGcHJvdG8z", [file_glidex_api_v1_options, file_google_protobuf_timestamp]);
 
 /**
  * @generated from message glidex.directory.v1.SigningKey
@@ -374,6 +374,180 @@ export const GetKubernetesAuthenticationResponseSchema: GenMessage<GetKubernetes
   messageDesc(file_glidex_directory_v1_signing_keys, 6);
 
 /**
+ * @generated from message glidex.directory.v1.GetVaultAuthenticationRequest
+ */
+export type GetVaultAuthenticationRequest = Message<"glidex.directory.v1.GetVaultAuthenticationRequest"> & {
+  /**
+   * The audience the guests ask for, and the role accepts.
+   *
+   * @generated from field: string audience = 1;
+   */
+  audience: string;
+
+  /**
+   * The issuer's CA certificate, PEM, when Vault doesn't already trust the
+   * issuer's certificate; becomes the mount's `oidc_discovery_ca_pem`.
+   *
+   * @generated from field: string certificate_authority = 2 [json_name = "certificate_authority"];
+   */
+  certificateAuthority: string;
+
+  /**
+   * The project whose VMs the role admits (slugs, both required).
+   *
+   * @generated from field: string tenant = 3;
+   */
+  tenant: string;
+
+  /**
+   * @generated from field: string project = 4;
+   */
+  project: string;
+
+  /**
+   * The role's name; `<tenant>-<project>` when empty.
+   *
+   * @generated from field: string role = 5;
+   */
+  role: string;
+
+  /**
+   * The role's policies, comma-separated; the role's name when empty.
+   *
+   * @generated from field: string policies = 6;
+   */
+  policies: string;
+};
+
+/**
+ * @generated from message glidex.directory.v1.GetVaultAuthenticationRequest
+ */
+export type GetVaultAuthenticationRequestJson = {
+  /**
+   * The audience the guests ask for, and the role accepts.
+   *
+   * @generated from field: string audience = 1;
+   */
+  audience?: string;
+
+  /**
+   * The issuer's CA certificate, PEM, when Vault doesn't already trust the
+   * issuer's certificate; becomes the mount's `oidc_discovery_ca_pem`.
+   *
+   * @generated from field: string certificate_authority = 2 [json_name = "certificate_authority"];
+   */
+  certificate_authority?: string;
+
+  /**
+   * The project whose VMs the role admits (slugs, both required).
+   *
+   * @generated from field: string tenant = 3;
+   */
+  tenant?: string;
+
+  /**
+   * @generated from field: string project = 4;
+   */
+  project?: string;
+
+  /**
+   * The role's name; `<tenant>-<project>` when empty.
+   *
+   * @generated from field: string role = 5;
+   */
+  role?: string;
+
+  /**
+   * The role's policies, comma-separated; the role's name when empty.
+   *
+   * @generated from field: string policies = 6;
+   */
+  policies?: string;
+};
+
+/**
+ * Describes the message glidex.directory.v1.GetVaultAuthenticationRequest.
+ * Use `create(GetVaultAuthenticationRequestSchema)` to create a new message.
+ */
+export const GetVaultAuthenticationRequestSchema: GenMessage<GetVaultAuthenticationRequest, {jsonType: GetVaultAuthenticationRequestJson}> = /*@__PURE__*/
+  messageDesc(file_glidex_directory_v1_signing_keys, 7);
+
+/**
+ * @generated from message glidex.directory.v1.GetVaultAuthenticationResponse
+ */
+export type GetVaultAuthenticationResponse = Message<"glidex.directory.v1.GetVaultAuthenticationResponse"> & {
+  /**
+   * @generated from field: string issuer = 1;
+   */
+  issuer: string;
+
+  /**
+   * @generated from field: string trust_domain = 2 [json_name = "trust_domain"];
+   */
+  trustDomain: string;
+
+  /**
+   * The mount's configuration, a JSON body for `write auth/<mount>/config`.
+   *
+   * @generated from field: string config = 3;
+   */
+  config: string;
+
+  /**
+   * The role's name and its JSON body, for `write auth/<mount>/role/<name>`.
+   *
+   * @generated from field: string role_name = 4 [json_name = "role_name"];
+   */
+  roleName: string;
+
+  /**
+   * @generated from field: string role = 5;
+   */
+  role: string;
+};
+
+/**
+ * @generated from message glidex.directory.v1.GetVaultAuthenticationResponse
+ */
+export type GetVaultAuthenticationResponseJson = {
+  /**
+   * @generated from field: string issuer = 1;
+   */
+  issuer?: string;
+
+  /**
+   * @generated from field: string trust_domain = 2 [json_name = "trust_domain"];
+   */
+  trust_domain?: string;
+
+  /**
+   * The mount's configuration, a JSON body for `write auth/<mount>/config`.
+   *
+   * @generated from field: string config = 3;
+   */
+  config?: string;
+
+  /**
+   * The role's name and its JSON body, for `write auth/<mount>/role/<name>`.
+   *
+   * @generated from field: string role_name = 4 [json_name = "role_name"];
+   */
+  role_name?: string;
+
+  /**
+   * @generated from field: string role = 5;
+   */
+  role?: string;
+};
+
+/**
+ * Describes the message glidex.directory.v1.GetVaultAuthenticationResponse.
+ * Use `create(GetVaultAuthenticationResponseSchema)` to create a new message.
+ */
+export const GetVaultAuthenticationResponseSchema: GenMessage<GetVaultAuthenticationResponse, {jsonType: GetVaultAuthenticationResponseJson}> = /*@__PURE__*/
+  messageDesc(file_glidex_directory_v1_signing_keys, 8);
+
+/**
  * @generated from service glidex.directory.v1.SigningKeyService
  */
 export const SigningKeyService: GenService<{
@@ -410,6 +584,19 @@ export const SigningKeyService: GenService<{
     methodKind: "unary";
     input: typeof GetKubernetesAuthenticationRequestSchema;
     output: typeof GetKubernetesAuthenticationResponseSchema;
+  },
+  /**
+   * What a Vault or OpenBao JWT auth mount needs to trust the directory's
+   * VM identity tokens, and a role for one project's VMs
+   * (spec/29-workload-identity.md W23-W25). Holds no secret: any signed-in
+   * user of the directory may read it.
+   *
+   * @generated from rpc glidex.directory.v1.SigningKeyService.GetVaultAuthentication
+   */
+  getVaultAuthentication: {
+    methodKind: "unary";
+    input: typeof GetVaultAuthenticationRequestSchema;
+    output: typeof GetVaultAuthenticationResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_glidex_directory_v1_signing_keys, 0);

@@ -949,7 +949,7 @@ fn help_text() -> String {
     line!("  {} - Workload federations: CI jobs exchange their OIDC tokens for a service account's", "federation list <tenant> | show <tenant> <id> | add <tenant> <id> --issuer URL --audience A (--match K=V... --service-account TOKEN [--ttl S] | --rules-file F) | enable|disable|remove <tenant> <id>".cyan());
     line!(
         "  {} - Directories this host serves (operator), the token signing keys of yours (rotating needs a fresh login), its settings (self-service tenants and the web UI's word for a tenant), and who holds its roles (giving one needs a fresh login; <dir> is local for this host's own)",
-        "directory list | create <id> --admin-email EMAIL [--name T] [--owner SLUG] [--trust-domain NAME] | delete <id> | keys [rotate] | kubernetes-auth --audience AUD [...] | settings [...] | bindings <dir> | bind <dir> directory-admin|directory-auditor <principal> | unbind <dir> <link>".cyan()
+        "directory list | create <id> --admin-email EMAIL [--name T] [--owner SLUG] [--trust-domain NAME] | delete <id> | keys [rotate] | kubernetes-auth --audience AUD [...] | vault-auth --audience AUD --tenant T --project P [...] | settings [...] | bindings <dir> | bind <dir> directory-admin|directory-auditor <principal> | unbind <dir> <link>".cyan()
     );
     line!(
         "  {} - Projects",
@@ -1388,6 +1388,7 @@ const SUBCOMMANDS: &[(&str, &[&str])] = &[
             "delete",
             "keys",
             "kubernetes-auth",
+            "vault-auth",
             "bindings",
             "bind",
             "unbind",
