@@ -691,6 +691,11 @@ default), but some do not (AlmaLinux sets `growpart` off in
   at once), or `202` with the disk (`deleting: true`) when an operation
   on it has to finish first.
 
+  **To change with S10** ([24-storage.md](24-storage.md) S42–S45, §8.4;
+  not built yet): the file or volume goes first, then the record. If it
+  can't be removed, the disk stays, `deleting: true`, with the reason in
+  its `Ready` condition, and glidex tries again until it is gone.
+
   In a cluster, a disk on a node-local datastore that no VM has placed
   yet is bound to no node, so no node's controller acts on it, and it
   has no file. The leader deletes its record.
