@@ -784,3 +784,10 @@ are in glidex-apex.
 | User guide | `vms.md` *Reading secrets from Vault*: a guest logs in with its token on standard input and reads a KV secret; `concepts.md` points to the page |
 | Checked | Not yet: by the check B1–B4 (task 3) |
 
+**WI2-vault task 3**, the check (W26):
+
+| Spec | Code, tests and result |
+|---|---|
+| The check | `crates/glidex-e2e/tests/vault_auth.rs` (ignored): a VM running an OpenBao dev server (its root token in a root-only file and an environment file, its banner discarded), given the mount's config and the project's role from W25's route, with a policy templated on the alias metadata; a guest of the test's project and one of a project made for the test, on the same network by a share; each logs in with `bao write auth/jwt/login jwt=-`, the token on standard input, and keeps the Vault token in a file. A glidex without the route takes the bodies from files (`GLIDEX_E2E_VAULT_CONFIG`, `GLIDEX_E2E_VAULT_ROLE`). |
+| Run | Not run yet. |
+
