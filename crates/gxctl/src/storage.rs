@@ -1083,7 +1083,7 @@ fn cancel_move_line(name: &str, o: &glidex_api::proto::glidex::operation::v1::Op
 
 /// `disk …`
 pub async fn disk(client: &ApiClient, args: &[&str]) {
-    let u = "Usage: disk list | show <disk> | create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D] [--node N] | resize <disk> <GiB> [--no-extend] | move <disk> --datastore D [--node N] [--flatten] [--no-wait] | move --cancel <disk> | extend-root <disk> [--on-boot] | rm <disk> [--yes]";
+    let u = "Usage: disk list | show <disk> | create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D] [--node N] | resize <disk> <GiB> [--no-extend] | move <disk> --datastore D [--node N] [--flatten] [--no-wait] | move --cancel <disk> | extend-root <disk> [--on-boot] | rm <disk> [--yes] | rm --leave-storage <disk id> [--yes]";
     let gib = |s: &str| {
         s.parse::<u64>()
             .map_err(|_| format!("{} is not a whole number of GiB", s))
@@ -1292,7 +1292,33 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
             }
             None => usage(u),
         },
-        "rm" | "delete" => match without_yes(&args[1..]).first() {
+        "rm" | "delete" => match without_yes(&args[1..])
+            .iter()
+            .find(|a| **a != "--leave-storage")
+        {
+            Some(id) if has_flag(args, "--leave-storage") => {
+                let q = format!(
+                    "Forget deleted disk {id} and leave its file or volume behind? [y/N]: "
+                );
+                if !confirmed(args, &q) {
+                    println!("Cancelled");
+                    return;
+                }
+                let req = AbandonDiskRequest {
+                    id: id.to_string(),
+                    ..Default::default()
+                };
+                match svc.abandon_disk(req).await.map(|r| r.into_owned()) {
+                    Ok(r) => println!(
+                        "{} {}\nLeft on datastore {}, to be removed by hand: {}",
+                        "Disk forgotten:".yellow(),
+                        id,
+                        r.datastore_name,
+                        r.storage
+                    ),
+                    Err(e) => err(rpc_err(e)),
+                }
+            }
             Some(name) => {
                 if !confirmed(args, &format!("Delete disk {} and its data? [y/N]: ", name)) {
                     println!("Cancelled");
@@ -1306,11 +1332,23 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
                     .await
                     .map(|r| r.into_owned())
                 {
-                    Ok(r) if r.disk.is_set() => println!(
-                        "{} {} (once the operation on it finishes)",
-                        "Deleting:".green(),
-                        name
-                    ),
+                    Ok(r) if r.disk.is_set() => {
+                        // Why it is still there, when its storage couldn't
+                        // be removed (spec/24-storage.md S42).
+                        let why = r.disk.as_option().and_then(|d| {
+                            d.conditions
+                                .iter()
+                                .find(|c| c.kind == "Ready" && c.reason == "DeleteFailed")
+                                .map(|c| format!("{}; it is tried again until it can", c.message))
+                        });
+                        println!(
+                            "{} {} ({})",
+                            "Deleting:".green(),
+                            name,
+                            why.as_deref()
+                                .unwrap_or("once the operation on it finishes")
+                        )
+                    }
                     Ok(_) => println!("{} {}", "Disk deleted:".green(), name),
                     Err(e) => err(rpc_err(e)),
                 }

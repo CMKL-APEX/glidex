@@ -493,6 +493,38 @@ async fn hyperstor_host_tokens_are_for_administrators_and_hyperstor_datastores()
     assert!(e.contains("not found"), "{e}");
 }
 
+/// spec/24-storage.md S45: giving up on a deleted disk's storage is for
+/// administrators, with a recent login, not for the disk's own project.
+#[tokio::test(flavor = "multi_thread")]
+async fn giving_up_on_a_disks_storage_is_for_administrators() {
+    let h = harness();
+    let admin = h.admin("root");
+    let user = h.user("alice");
+    let t = h.token(&user);
+    let (s, v) = h
+        .rest(
+            "POST",
+            "/disks",
+            Some(json!({"project": h.project(), "name": "mine", "size_gib": 1})),
+            &admin,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["disk"]["id"].as_str().unwrap().to_string();
+    for (what, id) in [("a disk", id.as_str()), ("none", "nope")] {
+        let uri = format!("/disks/{id}/abandon");
+        let (s, v) = h.rest("POST", &uri, None, &t).await;
+        assert!(
+            s == StatusCode::FORBIDDEN || s == StatusCode::UNAUTHORIZED,
+            "{what}: {s} {v}"
+        );
+        // An API token never is a recent login.
+        let (s, v) = h.rest("POST", &uri, None, &admin).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{what}: {v}");
+        assert_eq!(v["error"], "reauth_required", "{what}: {v}");
+    }
+}
+
 /// A shared datastore (spec/24-storage.md S3): claimed with its marker, disks
 /// on it bound to no node and locked while they are worked on.
 #[tokio::test(flavor = "multi_thread")]

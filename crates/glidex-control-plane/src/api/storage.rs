@@ -467,6 +467,15 @@ pub async fn delete_disk(c: Caller, Path(id): Path<String>) -> Result<Response, 
     })
 }
 
+/// `POST /disks/{id}/abandon`.
+pub async fn abandon_disk(c: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, ApiErr> {
+    let req = pb::AbandonDiskRequest {
+        id,
+        ..Default::default()
+    };
+    Ok(Proto(StatusCode::OK, svc::abandon_disk(&c, req).await?))
+}
+
 pub async fn disk_events(c: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, ApiErr> {
     let req = pb::ListDiskEventsRequest {
         id,

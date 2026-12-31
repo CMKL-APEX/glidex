@@ -326,6 +326,7 @@ same ids and names.
 |  | `ResizeDisk` | `POST /disks/{id}/resize` |
 |  | `ExtendRoot` | `POST /disks/{id}/extend-root` |
 |  | `DeleteDisk` | `DELETE /disks/{id}` |
+|  | `AbandonDisk` | `POST /disks/{id}/abandon` |
 |  | `ListDiskEvents` | `GET /disks/{id}/events` |
 | `DatastoreService` | `ListDatastores` | `GET /datastores` |
 |  | `GetDatastore` | `GET /datastores/{id}` |

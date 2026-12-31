@@ -5648,6 +5648,50 @@ impl VmManager {
         Ok(())
     }
 
+    /// Drop the record of deleted disk `id`, whose storage couldn't be
+    /// removed, and leave that storage where it is (spec/24-storage.md
+    /// S45). What was left is logged and returned: nothing in glidex names
+    /// it from here on.
+    pub async fn abandon_disk(&self, id: &str) -> Result<String, VmManagerError> {
+        // Not under a try of this node's: it may be removing it right now.
+        let give_up = tokio::time::Instant::now() + Duration::from_secs(60);
+        let _guard = loop {
+            match self.images.begin(id, "delete") {
+                Ok(g) => break g,
+                Err(e) if tokio::time::Instant::now() >= give_up => return Err(e.into()),
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        };
+        let disk = self.images.get_disk(id)?;
+        if !crate::controller::disk::delete_failed(&disk) {
+            return Err(ImageError::InUse(if disk.deletion_requested_at.is_some() {
+                format!(
+                    "disk {}'s deletion hasn't failed; its storage may still be removed",
+                    disk.name
+                )
+            } else {
+                format!("disk {} is not being deleted; delete it first", disk.name)
+            })
+            .into());
+        }
+        let left = self.images.storage_name(&disk);
+        self.store.commit(Commit {
+            delete_disks: vec![disk.id.as_str()],
+            ..Default::default()
+        })?;
+        let _ = self.store.delete_events(&event_key("disk", &disk.id));
+        self.images.uncache_disk(&disk.id);
+        self.disk_retry.lock().unwrap().remove(&disk.id);
+        tracing::warn!(
+            disk = %disk.name,
+            id = %disk.id,
+            project = %disk.project,
+            datastore = %disk.datastore,
+            "gave up on a deleted disk's storage; left behind: {left}"
+        );
+        Ok(left)
+    }
+
     // ---- networks -----------------------------------------------------
 
     /// A NIC bound to vfio-pci for a DPDK uplink must not also be passed

@@ -302,6 +302,33 @@ Refused, with `409 conflict` and the reason:
 Deleting a datastore leaves its directory and files, or its volume group
 and pool, alone; clean them up yourself.
 
+### Disks that can't be deleted
+
+Glidex removes a deleted disk's file or volume first, and its record
+once that is gone. While the datastore is away the disk stays, marked
+**deleting**, and Glidex tries again, at most 5 minutes apart. Its
+`Ready` condition (`DeleteFailed`) and its events say why:
+
+```bash
+gxctl disk show <disk>
+```
+
+Bring the datastore back, and the disk goes by itself. If it never will
+come back, give up on the disk, as a `system-admin` with a recent login:
+
+```bash
+gxctl disk rm --leave-storage <disk id>
+```
+
+This drops the record and leaves the storage. It prints what was left
+and where, and the control plane's log keeps it (*gave up on a deleted
+disk's storage*). Remove that file or volume by hand if the datastore
+does come back: nothing in Glidex names it any more. It is refused for a
+disk whose deletion hasn't failed.
+
+A disk bound to a node that is gone for good is dropped with the node's
+other records, by `gxctl node purge`.
+
 ## Moving VMs and disks
 
 - A stopped VM whose disks are all on shared datastores can be placed on

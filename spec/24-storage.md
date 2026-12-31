@@ -150,7 +150,7 @@ later milestones (§11, §12).
 | S42 | **A deleted disk's record stays, marked as being deleted, until its storage is gone; removing the storage is retried** (settled 2026-12-31; glidex#994), on every kind of datastore. The disk controller removes the volume or file first, then the record. When the removal fails, the disk's `Ready` condition is `False` with reason `DeleteFailed` and the driver's message, and the controller tries again: after 5 s, then twice as long each time, up to 5 min. A volume or file that is already gone counts as removed. When no node reaches a shared datastore, so that none can try, the leader sets the same condition, saying so. | The record went first and the storage second, and a failure was only logged: a hyperstor volume then stayed in its pool with nothing in glidex that named it. A crash between the two steps did the same. At every control-plane start the controllers run before the hyperstor key is loaded (S32), so a deletion taken up then failed without the datastore being at fault. One rule for all drivers is one code path, and a share that is down for a minute no longer leaves files. |
 | S43 | **Deleting a VM doesn't wait for storage that can't be removed.** The node that finishes the VM's deletion tries once to remove the storage of the VM's own disks (its root disk, a fork's clones) that it works on, then one write removes the VM's record with the records of the disks whose storage went. The others keep their record, released from the VM and marked as being deleted, for the disk controller (S42). | The VM's CPUs, memory, name and addresses shouldn't be held by a storage outage. The VM's own recorded deletion is never taken back, so a crash after the storage went only makes the next try find it gone. In the normal case the disk goes in the same write as the VM, as before, so a VM of the same name can be made at once. |
 | S44 | **A disk being deleted keeps its name and counts against its project's `disk_gib` until it is gone, and can't be used** (settled 2026-12-31): attaching it, or making a VM with it, is refused (`409`, *is being deleted*), as resizing and moving it are. | Its space is still in use, so the quota stays truthful. The price: while its storage is away, a project at its limit can't make room by deleting disks. Attaching wasn't refused before; the window was too short to matter, and it no longer is. |
-| S45 | **A `system-admin` may give up on a deleted disk's storage** (settled 2026-12-31): `gxctl disk rm --leave-storage <disk>` (`leave_storage` on `DeleteDisk`, `?leave_storage=true`) drops the record without removing the storage. It is taken only for a disk whose deletion has failed (`DeleteFailed`), else `409`. It needs a recent sign-in. The control plane's log, the audit log and the answer name the disk's id, its volume or file, and its datastore. glidex never gives up by itself. | A datastore that will never answer again would keep its disks, and so its own record, for ever. Giving up after a set time would bring the silent leak back after a long outage. It is the host operator's call, not a project editor's, because it leaves space in use that no quota counts. |
+| S45 | **A `system-admin` may give up on a deleted disk's storage** (settled 2026-12-31): `gxctl disk rm --leave-storage <disk id>` (`AbandonDisk`, `POST /disks/{id}/abandon`) drops the record without removing the storage. It is taken only for a disk whose deletion has failed (`DeleteFailed`), else `409`. Its action, `abandonDisk`, is asked of the disk's datastore and needs a recent sign-in. The control plane's log and the answer name the disk's volume or file and its datastore; the audit log names the disk. glidex never gives up by itself. | A datastore that will never answer again would keep its disks, and so its own record, for ever. Giving up after a set time would bring the silent leak back after a long outage. It is the host operator's call, not a project editor's, because it leaves space in use that no quota counts. An operation of its own, not an option of `DeleteDisk`: it needs another permission, and an administrator may not see the disk's project. |
 
 ## 3. What changes, at a glance
 
@@ -957,13 +957,13 @@ level is needed.
 |---|---|
 | 1 | The disk controller's deletion round, its backoff and condition; the leader's condition when no node reaches the datastore; attaching a disk being deleted refused (S42, S44). **Implemented**, with its unit tests and a cluster test of a shared datastore that goes away and comes back |
 | 2 | A VM's own disks (S43), with the store's checks on what a VM's node may write (`cluster/sync.rs`). **Implemented** (unit-tested). The checks also refused an agent letting go of a kept disk (`--keep-disk`) that it works on itself, as it finished a VM's deletion; fixed with it |
-| 3 | `leave_storage`: the proto field, REST, its Cedar action with step-up, gxctl, audit (S45) |
-| 4 | The Disks page shows why a disk is still there; the operator docs on storage that stays away |
+| 3 | `AbandonDisk`: the RPC, REST, its Cedar action with step-up, gxctl, the operator docs (S45). **Implemented** (unit- and API-tested) |
+| 4 | The Disks page shows why a disk is still there |
 
 **Tests:** on a driver that fails and then succeeds: a disk's deletion;
 a VM's own disk, whose VM goes at once; a restart in between; a volume
 already gone; the record's writes counted over many failures. In a
-cluster: a datastore no node reaches. Then `leave_storage`: refused
+cluster: a datastore no node reaches. Then `AbandonDisk`: refused
 before a failure and to a project's editor, and taken after one. On a
 host, not run yet: hyperstor's API made unreachable from the servers
 while a disk and a VM are deleted, then restored; both volumes end in
@@ -1636,7 +1636,7 @@ described below; fix 5 is part of S2.
 | S7 | The CSI adapter, **only if the §12.3 gate is met** | S6 |
 | S8 | The `hyperstor` driver (§11.2, S20–S24): enrollment, volumes, images as cloned volumes, vhost-user disks for both hypervisors. **Implemented** (§11.2 as built). | S3, hyperstor HS3 |
 | S9 | hyperstor host certificates for VM nodes (§11.2.1, S36–S40, glidex#665 part 1): host tokens from glidex, the node's host name in its status, the warning, the docs. **Implemented:** S36–S39 (tasks 2–4 and 6, glidex#667), S40 (task 5, with hyperstor#440's `identity` in `hello`). | S8, hyperstor D375 (D382 for a realm-bound identity) |
-| S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). Tasks 1 and 2 of 4 implemented. | S8 |
+| S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). Tasks 1–3 of 4 implemented. | S8 |
 | — | Per-datastore quotas (S15): queued, no milestone yet | S2 |
 
 ## 17. Questions

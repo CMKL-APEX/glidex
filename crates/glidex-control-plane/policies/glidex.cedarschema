@@ -425,6 +425,10 @@ namespace Glidex {
   // strong as a join token (spec/24-storage.md S38).
   action createHyperstorHostToken in ["host.cluster.critical", "host-scoped"]
     appliesTo { principal: [User, Token], resource: [Cluster, Datastore], context: Ctx };
+  // Drops a deleted disk's record and leaves its storage in use, which no
+  // quota counts then (spec/24-storage.md S45).
+  action abandonDisk in ["host.cluster.critical", "host-scoped"]
+    appliesTo { principal: [User, Token], resource: [Cluster, Datastore], context: Ctx };
   // Putting a disk on it: permitted to all (base.use-datastore); a site
   // policy can forbid a datastore to some.
   action useDatastore in ["shared"]

@@ -672,6 +672,17 @@ service DiskService {
       rest: "DELETE /disks/{id}"
     };
   }
+  // Give up on a deleted disk whose storage couldn't be removed: drop its
+  // record and leave its file or volume where it is, for someone to remove
+  // by hand (spec/24-storage.md S45). For the host's administrator, who
+  // names the disk by its id; refused unless its deletion has failed.
+  rpc AbandonDisk(AbandonDiskRequest) returns (AbandonDiskResponse) {
+    option (glidex.api.v1.op) = {
+      action: "abandonDisk"
+      kind: KIND_WRITE
+      rest: "POST /disks/{id}/abandon"
+    };
+  }
   rpc ListDiskEvents(ListDiskEventsRequest) returns (ListDiskEventsResponse) {
     option (glidex.api.v1.op) = {
       action: "readDisk"
@@ -904,6 +915,19 @@ message DeleteDiskRequest {
 message DeleteDiskResponse {
   // Still there while an operation on it finishes; absent once gone.
   Disk disk = 1;
+}
+
+message AbandonDiskRequest {
+  // The disk's id; a name is a project's own.
+  string id = 1;
+}
+message AbandonDiskResponse {
+  // What was left behind: the file's path on its datastore, the device, or
+  // the hyperstor volume's id.
+  string storage = 1;
+  // The datastore it is on: its id and name.
+  string datastore = 2;
+  string datastore_name = 3 [json_name = "datastore_name"];
 }
 
 message ListDiskEventsRequest {

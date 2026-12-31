@@ -521,6 +521,12 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
     )
     .add(
         "POST",
+        "/disks/{id}/abandon",
+        "abandonDisk",
+        post(storage::abandon_disk),
+    )
+    .add(
+        "POST",
         "/disks/{id}/move",
         "moveDisk",
         post(storage::move_disk),

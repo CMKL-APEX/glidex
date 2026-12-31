@@ -452,6 +452,24 @@ impl ImageManager {
         driver.delete_volume(disk)
     }
 
+    /// `disk`'s storage as a person finds it on its datastore: the hyperstor
+    /// volume's id, or the file or device as this node knows it.
+    pub fn storage_name(&self, disk: &Disk) -> String {
+        use crate::datastore::VolumeBinding;
+        if self.datastore_is_hyperstor(&disk.datastore) {
+            return format!(
+                "hyperstor volume {}",
+                crate::datastore::hyperstor::volume_id(disk)
+            );
+        }
+        match self.driver(disk).map(|d| d.binding(disk)) {
+            Ok(VolumeBinding::VhostUserBlk { volume, .. }) => format!("hyperstor volume {volume}"),
+            Ok(b) => b.path().display().to_string(),
+            // A datastore this node isn't on.
+            Err(_) => format!("the {} disk {}", disk.format.extension(), disk.id),
+        }
+    }
+
     /// Remove a file or volume no record names any more: what a disk left
     /// behind when it moved, or what a create made for a disk that went
     /// meanwhile. A failure is logged, and it stays as an orphan
