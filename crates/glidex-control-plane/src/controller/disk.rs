@@ -479,7 +479,11 @@ impl VmManager {
     /// with one event, only when `why` is new, so that a long outage
     /// doesn't fill the store. `false` when the record is gone, which isn't
     /// written back.
-    fn record_delete_failed(&self, id: &str, why: String) -> Result<bool, VmManagerError> {
+    pub(crate) fn record_delete_failed(
+        &self,
+        id: &str,
+        why: String,
+    ) -> Result<bool, VmManagerError> {
         let mut d = match self.images.get_disk(id) {
             Ok(d) => d,
             Err(ImageError::NotFound(_)) => return Ok(false),
