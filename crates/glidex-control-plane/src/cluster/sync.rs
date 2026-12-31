@@ -479,16 +479,16 @@ pub fn check_status_write(
             (TableId::Disks, op) => {
                 let cur = get(TableId::Disks, key)?
                     .ok_or_else(|| format!("disk {key} does not exist"))?;
-                if !disk_is_nodes(&cur, node) {
-                    // Its VM's node releases it, or asks its deletion, and a
-                    // hyperstor disk's worker may be another server (S22).
-                    if let Op::Put { value, .. } = op {
-                        let new: Value =
-                            serde_json::from_slice(value).map_err(|e| e.to_string())?;
-                        if vms_node_disk_write(&get, ws, &cur, &new, node)? {
-                            continue;
-                        }
+                // Its VM's node releases it, or asks its deletion, whether it
+                // works on the disk itself or not: a hyperstor disk's worker
+                // may be another server (S22).
+                if let Op::Put { value, .. } = op {
+                    let new: Value = serde_json::from_slice(value).map_err(|e| e.to_string())?;
+                    if vms_node_disk_write(&get, ws, &cur, &new, node)? {
+                        continue;
                     }
+                }
+                if !disk_is_nodes(&cur, node) {
                     return Err(format!("disk {key} is not bound to this node"));
                 }
                 if let Op::Put { value, .. } = op {
@@ -929,8 +929,8 @@ fn check_move_progress(cur: &Value, new: &Value) -> Result<(), String> {
     }
 }
 
-/// Whether `new` is a write to disk `cur` that `node` may make without
-/// working on it, as the node of the VM that holds it (spec/24-storage.md
+/// Whether `new` is a write to disk `cur` that `node` may make as the node
+/// of the VM that holds it, even without working on it (spec/24-storage.md
 /// S22, D11): a hyperstor disk's worker is a server, maybe another one,
 /// and only the VM's node sees its instance end and its record go. That is
 /// the claim released while the VM is placed there; or, in the write that
@@ -1869,6 +1869,32 @@ mod tests {
             assert!(
                 check("n1", vec![gone.clone(), put(TableId::Disks, "d1", &w)]).is_err(),
                 "{what}"
+            );
+        }
+        // The same where the VM's node works on the disk itself (a
+        // node-local disk of an agent's).
+        let mut local = owned.clone();
+        local["node"] = "n1".into();
+        local["worker"] = Value::Null;
+        db.write(Origin::Api, |tx| -> Result<(), StoreError> {
+            tx.open_table(TableId::Disks.definition())?
+                .insert("d1", local.to_string().as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+        for (what, asked, owner) in [
+            ("kept", Value::Null, Value::Null),
+            ("asked", 1.into(), "vm1".into()),
+        ] {
+            let mut w = local.clone();
+            w["attached_to"] = Value::Null;
+            w["owner"] = owner;
+            w["deletion_requested_at"] = asked;
+            let ops = vec![gone.clone(), put(TableId::Disks, "d1", &w)];
+            assert_eq!(check("n1", ops), Ok(()), "{what}, on its own node");
+            assert!(
+                check("n1", vec![put(TableId::Disks, "d1", &w)]).is_err(),
+                "{what} alone, on its own node"
             );
         }
         // Another's disk: its deletion is not the VM's to ask.

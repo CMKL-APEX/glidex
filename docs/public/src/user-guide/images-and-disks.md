@@ -484,7 +484,10 @@ A root disk that was created along with a VM is deleted with the VM,
 unless you delete the VM with `--keep-disk` (in the web UI, **Keep disk**
 in the delete dialog); a kept disk is then like any other and can be
 deleted. The VM's page lists its disks and marks that one *deleted with
-the VM*.
+the VM*. If its file or volume can't be removed now, the VM still goes,
+and the disk stays as above until it can be; until then a new VM of the
+same name can't be created from an image, because its root disk would
+have the same name.
 
 ### Where a disk lives
 

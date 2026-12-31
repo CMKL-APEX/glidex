@@ -2603,8 +2603,8 @@ impl VmManager {
             }
         }
         // Disks: what staging held let go first (a hyperstor volume can't
-        // be deleted while attached), then claims cleared, the owned root
-        // disk (and a fork's clones) deleted (unless kept).
+        // be deleted while attached), then the owned root disk's (and a
+        // fork's clones') storage removed (unless kept), then claims cleared.
         if has(FINALIZER_DISKS) && !vm.status.staged_disks.is_empty() {
             let left = self.unstage_disks(&vm.id, &vm.status.staged_disks).await;
             if !left.is_empty() {
@@ -2666,6 +2666,25 @@ impl VmManager {
                 }
             }
         }
+        // Their storage goes before their records (spec/24-storage.md S43).
+        // The VM's recorded deletion is what makes that safe: it is never
+        // taken back, and after a crash here this runs again and finds the
+        // storage gone. One try: a disk whose storage can't be removed now
+        // is left to the disk controller, and doesn't hold the VM.
+        let mut busy = Vec::new();
+        let mut stuck = Vec::new();
+        for mut d in std::mem::take(&mut owned) {
+            busy.push(self.images.begin(&d.id, "delete")?);
+            let (images, disk) = (self.images.clone(), d.clone());
+            match blocking(move || images.remove_disk_storage(&disk)).await? {
+                Ok(()) => owned.push(d),
+                Err(e) => {
+                    d.deletion_requested_at.get_or_insert(crate::tenancy::now());
+                    stuck.push((d.id.clone(), e.to_string()));
+                    detach.push(d);
+                }
+            }
+        }
         let ev_key = event_key("vm", &vm.id);
         {
             let mut vms = self.vms.write().await;
@@ -2694,7 +2713,15 @@ impl VmManager {
         self.images.sync_keys(crate::store::TableId::Disks, &ids);
         for d in &owned {
             self.images.uncache_disk(&d.id);
-            self.images.remove_disk_file(d);
+        }
+        drop(busy);
+        for (id, why) in stuck {
+            // Not in the write above: a VM's node may ask its disk's
+            // deletion there and nothing more (cluster/sync.rs).
+            if let Err(e) = self.record_delete_failed(&id, why) {
+                tracing::warn!(disk = %id, "recording why the disk is still there: {e}");
+            }
+            self.queue.add(Key::Disk(id));
         }
         if has(FINALIZER_RUNTIME) {
             let _ = std::fs::remove_file(self.firmware_vars_path(&vm.id));
@@ -2722,7 +2749,7 @@ impl VmManager {
 /// What deleting a VM does to one of its disks.
 #[derive(Debug, PartialEq)]
 enum DiskOnDelete {
-    /// Its record goes with the VM's, and this node removes its file.
+    /// This node removes its file, and its record goes with the VM's.
     Delete,
     /// Its record is written with the VM's deletion.
     Put,
@@ -3020,6 +3047,61 @@ mod tests {
                 want,
                 "cached, works here: {works_here}"
             );
+        }
+    }
+
+    /// A deleted VM goes though its own disk's storage can't be removed:
+    /// the disk stays, let go and being deleted, with why, and goes once
+    /// its storage does (S43, #994). In the normal case both go at once.
+    #[tokio::test]
+    async fn a_vm_goes_though_its_disks_storage_cant_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = VmManager::with_db_path(dir.path().join("glidex.db")).unwrap();
+        let config: crate::models::VmConfig = serde_json::from_value(serde_json::json!({
+            "vcpu_count": 1, "mem_size_mib": 512, "rootfs_path": "/r", "kernel_args": "", "firmware_path": "/f.fd"
+        }))
+        .unwrap();
+        for stuck in [false, true] {
+            // The same name each time: the last one's is free again.
+            let mut vm = m.create_vm("own".into(), config.clone()).await.unwrap();
+            vm.finalizers = FINALIZERS.iter().map(|f| f.to_string()).collect();
+            vm.spec.config.root_disk = Some("own-root".into());
+            vm.spec.config.owns_root_disk = true;
+            let disk: crate::images::Disk = serde_json::from_value(serde_json::json!({
+                "id": "own-root", "name": "own-root", "format": "raw", "size_bytes": 1 << 20,
+                "origin": {"kind": "blank"}, "created_at": 0,
+                "attached_to": vm.id, "owner": vm.id,
+            }))
+            .unwrap();
+            m.images.put_disk(&disk).unwrap();
+            let path = m.images.disk_path(&disk);
+            if stuck {
+                // A file can't be removed where a directory is.
+                std::fs::create_dir_all(&path).unwrap();
+            } else {
+                std::fs::write(&path, b"data").unwrap();
+            }
+
+            m.finalize_deletion(&vm).await.unwrap();
+            assert!(m.vm(&vm.id).await.is_none(), "the VM went, stuck: {stuck}");
+            if !stuck {
+                assert!(m.images.get_disk("own-root").is_err());
+                assert!(!path.exists());
+                continue;
+            }
+            let d = m.images.get_disk("own-root").unwrap();
+            assert_eq!(d.attached_to, None);
+            assert!(d.deletion_requested_at.is_some());
+            assert!(
+                crate::controller::disk::delete_failed(&d),
+                "{:?}",
+                d.conditions
+            );
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::write(&path, b"data").unwrap();
+            m.reconcile_disk("own-root").await.unwrap();
+            assert!(m.images.get_disk("own-root").is_err(), "then the disk did");
+            assert!(!path.exists());
         }
     }
 

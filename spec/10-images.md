@@ -691,8 +691,8 @@ default), but some do not (AlmaLinux sets `growpart` off in
   is gone ([24-storage.md](24-storage.md) S42, §8.4). The call returns
   `204` once the record is gone (normally at once), or `202` with the
   disk when that failed or an operation on it has to finish first. A VM's
-  own disk, deleted with it, still goes record first (S43, not built
-  yet).
+  own disk goes with it the same way; one that can't be removed doesn't
+  hold the VM (S43).
 
   In a cluster, a disk on a node-local datastore that no VM has placed
   yet is bound to no node, so no node's controller acts on it, and it
