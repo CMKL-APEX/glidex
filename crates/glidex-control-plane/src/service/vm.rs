@@ -230,6 +230,7 @@ pub fn vm_pb_plain(vm: &Vm) -> pb::Vm {
         credential: config.credential.clone(),
         service_account: config.service_account.clone(),
         metadata_helper: config.metadata_helper,
+        guest_agent: config.guest_agent,
         nics: config
             .networks
             .iter()
@@ -1017,6 +1018,7 @@ pub async fn create_vm(call: &Call, mut req: pb::CreateVmRequest) -> ServiceResu
         kernel_image: None,
         generate_seed: req.generate_seed,
         metadata_helper: req.metadata_helper,
+        guest_agent: req.guest_agent,
         kernel_from_disk: req.kernel_from_disk.unwrap_or(false),
         nic_bindings: Vec::new(),
         root_disk: None,

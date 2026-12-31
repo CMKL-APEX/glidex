@@ -109,6 +109,8 @@ export interface VmResponse {
   service_account?: string;
   /** `false`: the seed glidex generates leaves out `glidex-meta` (spec/29-workload-identity.md W16). */
   metadata_helper?: boolean;
+  /** `false`: the seed glidex generates leaves out `glidex-agent` (spec/33-agent-sandboxes.md D26). */
+  guest_agent?: boolean;
   nics?: NicState[];
   /** Firmware image id the VM boots through. */
   firmware?: string;
@@ -361,6 +363,8 @@ export interface CreateVmRequest {
   service_account?: string;
   /** `false` leaves `glidex-meta` off the generated seed; unset puts it on (W16). */
   metadata_helper?: boolean;
+  /** `false` leaves `glidex-agent` off the generated seed; unset puts it on (spec/33 D26). */
+  guest_agent?: boolean;
   /** `port_security: false` needs `setPortSecurity` (spec/09-networking.md decision 19). */
   networks?: { network: string; port_security?: boolean; allowed_addresses?: string[] }[];
   rootfs_path?: string;

@@ -399,6 +399,7 @@ fn seed_image_is_a_cidata_volume_with_nocloud_files() {
         growpart: false,
         pylon_guest_agent: None,
         metadata_helper: None,
+        guest_agent: None,
     };
 
     cloud_init::write_seed_image(image.to_str().unwrap(), &seed).unwrap();
@@ -426,10 +427,11 @@ fn seed_image_is_a_cidata_volume_with_nocloud_files() {
     assert_eq!(leftovers, vec![std::ffi::OsString::from("seed.img")]);
 }
 
-/// A Pylon VM's seed carries the guest agent (spec/30-pylon.md P19) and
-/// `glidex-meta` (spec/29-workload-identity.md W16): the release's agent
-/// is 1.6 MB and the helper about 0.5 MB (1 MB here, for room), 3.6 MB
-/// together in base64, in the 8 MiB volume.
+/// A Pylon VM's seed carries Pylon's guest agent (spec/30-pylon.md P19),
+/// `glidex-meta` (spec/29-workload-identity.md W16) and `glidex-agent`
+/// (spec/33-agent-sandboxes.md D26): Pylon's release agent is 1.6 MB and
+/// glidex's two about 0.5 MB each (1 MB here, for room), 4.9 MB together
+/// in base64, in the 8 MiB volume.
 #[test]
 fn seed_image_holds_the_pylon_guest_agent() {
     let tmp = TempDir::new().unwrap();
@@ -440,13 +442,14 @@ fn seed_image_holds_the_pylon_guest_agent() {
         instance_id: "vm-pylon".into(),
         hostname: "pylon".into(),
         pylon_guest_agent: Some(std::sync::Arc::new(agent)),
-        metadata_helper: Some(std::sync::Arc::new(helper)),
+        metadata_helper: Some(std::sync::Arc::new(helper.clone())),
+        guest_agent: Some(std::sync::Arc::new(helper)),
         ..Default::default()
     };
     cloud_init::write_seed_image(image.to_str().unwrap(), &seed).unwrap();
     let user_data = mtype(&image, "user-data");
     assert_eq!(user_data, seed.user_data());
-    assert!(user_data.len() > 3_500_000, "{}", user_data.len());
+    assert!(user_data.len() > 4_800_000, "{}", user_data.len());
     assert!(user_data.contains("pylon-guest-agent.service"));
     assert!(user_data.contains("glidex-meta.service"));
 }

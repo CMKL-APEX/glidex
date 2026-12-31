@@ -1397,6 +1397,17 @@ impl VmManager {
                 tracing::info!(vm_id = %vm.id, path, "no glidex-meta on this host; the guest's metadata goes over the network only");
             }
         }
+        // On by default too; its unit also starts only with a vsock device.
+        if config.guest_agent != Some(false) {
+            let path = crate::vsock::GUEST_AGENT;
+            seed.guest_agent = blocking(move || std::fs::read(path))
+                .await?
+                .ok()
+                .map(std::sync::Arc::new);
+            if seed.guest_agent.is_none() {
+                tracing::info!(vm_id = %vm.id, path, "no glidex-agent on this host; the guest has no agent (its forks need nic-up)");
+            }
+        }
         if seed.ssh_authorized_keys.is_empty() && seed.passwd_hash.is_none() {
             tracing::info!(vm_id = %vm.id, "VM has no login credential; the guest has no way to log in");
         }

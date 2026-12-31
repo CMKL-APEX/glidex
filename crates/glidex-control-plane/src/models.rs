@@ -159,6 +159,11 @@ pub struct VmConfig {
     /// (spec/29-workload-identity.md W16). Unset: it goes on the seed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_helper: Option<bool>,
+    /// `Some(false)`: the generated seed leaves out `glidex-agent`, the
+    /// guest agent (spec/33-agent-sandboxes.md D26). Unset: it goes on
+    /// the seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_agent: Option<bool>,
     /// Path of the boot disk. For a managed root disk (`root_disk`) this
     /// is that disk's file, so backends see one field either way.
     pub rootfs_path: String,

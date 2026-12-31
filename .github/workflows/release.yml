@@ -1,10 +1,10 @@
 name: Release files
 
-# Attaches glidex-meta, the guest helper, to each published release: the
-# static builds for x86_64 and aarch64, its unit and their SHA256SUMS, built
-# from the release's tag (spec/29-workload-identity.md W18). For guests whose
-# seed didn't install it (docs/public/src/user-guide/vms.md, "Workload
-# identity"). Run by hand with a tag to attach them to a release again.
+# Attaches the guest programs, glidex-meta and glidex-agent, to each
+# published release: the static builds for x86_64 and aarch64, their units
+# and their SHA256SUMS, built from the release's tag
+# (spec/29-workload-identity.md W18). For guests whose seed didn't install
+# them (docs/public/src/user-guide/vms.md, "Workload identity"). Run by hand with a tag to attach them to a release again.
 
 on:
   release:

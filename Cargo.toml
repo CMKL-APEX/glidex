@@ -16,6 +16,7 @@ members = [
     "crates/glidex-e2e",
     "crates/glidex-metad",
     "crates/glidex-meta",
+    "crates/glidex-agent",
     "crates/glidex",
 ]
 resolver = "2"
@@ -29,6 +30,10 @@ homepage = "https://cmkl-apex.github.io/glidex/docs/"
 
 # The guest helper goes into every VM's seed disk: keep it small.
 [profile.release.package.glidex-meta]
+opt-level = "s"
+strip = true
+
+[profile.release.package.glidex-agent]
 opt-level = "s"
 strip = true
 

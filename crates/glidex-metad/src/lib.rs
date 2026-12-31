@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The header a request needs (W3): a guest web application tricked into
 /// fetching a URL doesn't send it.
@@ -35,6 +35,8 @@ pub struct Config {
     /// The control plane's `metad.sock`. Its owner is the control plane's
     /// user, which the VMs' shims run as: the relay takes only that user.
     pub control_plane: PathBuf,
+    /// How long a guest agent's `wait` is held with nothing to say.
+    pub agent_hold: Duration,
 }
 
 /// Where VM shims relay their guests' vsock connections (§7.2).
@@ -42,6 +44,10 @@ pub const RELAY_SOCKET: &str = "/run/glidex-metad/relay.sock";
 
 /// The vsock port metad answers on (W15).
 pub const VSOCK_PORT: u32 = 8775;
+
+/// How long a guest agent's `wait` is held with nothing to say: under the
+/// agent's own 30 s read timeout (spec/33-agent-sandboxes.md D26).
+pub const AGENT_HOLD: Duration = Duration::from_secs(20);
 
 /// Who a request comes from, as metad can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,8 +92,16 @@ pub fn relayed_vm(line: &str) -> Option<String> {
 pub enum Route {
     Index,
     Instance,
-    Identity { audience: String, ttl: Option<u64> },
+    Identity {
+        audience: String,
+        ttl: Option<u64>,
+    },
     GlidexToken,
+    /// The guest agent's open request (spec/33 D26): answered at once
+    /// when the VM isn't `since`, else when there is something to do.
+    AgentWait {
+        since: Option<String>,
+    },
 }
 
 /// The request's route, or why it is refused (§7).
@@ -131,6 +145,9 @@ pub fn route(
             Ok(Route::Identity { audience, ttl })
         }
         "/v1/glidex/token" => Ok(Route::GlidexToken),
+        "/v1/agent/wait" => Ok(Route::AgentWait {
+            since: q.get("since").filter(|v| !v.is_empty()).cloned(),
+        }),
         _ => Err((StatusCode::NOT_FOUND, "no such endpoint; see /v1/")),
     }
 }
@@ -247,13 +264,16 @@ pub async fn handle<B>(
         }
         v
     };
+    if let Route::AgentWait { since } = &route {
+        return agent_wait(cfg, caller, since.as_deref()).await;
+    }
     let (path, body) = match &route {
         Route::Index => {
             return reply(
                 StatusCode::OK,
                 "application/json",
                 Bytes::from(
-                    json!({ "endpoints": ["/v1/instance", "/v1/identity?audience=…[&ttl=…]", "/v1/glidex/token"] })
+                    json!({ "endpoints": ["/v1/instance", "/v1/identity?audience=…[&ttl=…]", "/v1/glidex/token", "/v1/agent/wait[?since=…]"] })
                         .to_string(),
                 ),
             );
@@ -264,6 +284,7 @@ pub async fn handle<B>(
             ask(json!({ "audience": audience, "ttl": ttl })),
         ),
         Route::GlidexToken => ("/v1/glidex/token", ask(json!({}))),
+        Route::AgentWait { .. } => unreachable!("answered above"),
     };
     match ask_control_plane(&cfg.control_plane, path, &body).await {
         Ok((status, bytes)) if status.is_success() && route_is_identity(&route) => {
@@ -283,6 +304,44 @@ pub async fn handle<B>(
             )
         }
     }
+}
+
+/// A guest agent's `wait` (spec/33-agent-sandboxes.md D26): only over
+/// vsock, where the VM is known by its device and its network may be held
+/// down. The answer names the VM; an agent that last saw another one was
+/// restored as a fork (D27). Nothing is asked of an agent yet, so a
+/// `since` that is this VM is held, then answered with nothing to do.
+async fn agent_wait(cfg: &Config, caller: &Caller, since: Option<&str>) -> Response<Full<Bytes>> {
+    if let Caller::Port(_) = caller {
+        return error(
+            StatusCode::FORBIDDEN,
+            "the guest agent asks over vsock only",
+        );
+    }
+    let vm_id = match ask_control_plane(&cfg.control_plane, "/v1/instance", &caller.ask()).await {
+        Ok((status, bytes)) if status.is_success() => serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|v| v["vm_id"].as_str().map(str::to_string)),
+        Ok((status, bytes)) => return reply(status, "application/json", bytes),
+        Err(e) => {
+            tracing::warn!("the control plane: {e}");
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the control plane isn't answering",
+            );
+        }
+    };
+    let Some(vm_id) = vm_id else {
+        return error(StatusCode::BAD_GATEWAY, "the control plane named no VM");
+    };
+    if since == Some(vm_id.as_str()) {
+        tokio::time::sleep(cfg.agent_hold).await;
+    }
+    reply(
+        StatusCode::OK,
+        "application/json",
+        Bytes::from(json!({ "vm_id": vm_id, "action": "none" }).to_string()),
+    )
 }
 
 fn route_is_identity(r: &Route) -> bool {
@@ -322,6 +381,16 @@ mod tests {
         assert_eq!(
             route(&get, "/v1/glidex/token", None, &ok),
             Ok(Route::GlidexToken)
+        );
+        assert_eq!(
+            route(&get, "/v1/agent/wait", Some("since=v1"), &ok),
+            Ok(Route::AgentWait {
+                since: Some("v1".into())
+            })
+        );
+        assert_eq!(
+            route(&get, "/v1/agent/wait", Some("since="), &ok),
+            Ok(Route::AgentWait { since: None })
         );
         // The header, exactly.
         for h in [headers(&[]), headers(&[("metadata-flavor", "glidex")])] {
@@ -414,6 +483,7 @@ mod tests {
         let cfg = Config {
             listen: "127.0.0.1:0".parse().unwrap(),
             control_plane: sock,
+            agent_hold: Duration::from_millis(200),
         };
         let limiter = Limiter::default();
         let get = |uri: &str| {
@@ -449,6 +519,70 @@ mod tests {
             let r = handle(&cfg, &limiter, &caller, get("/v1/instance")).await;
             assert_eq!(r.status(), StatusCode::OK, "{caller:?}");
         }
+    }
+
+    /// A guest agent's wait: refused over the network; answered at once
+    /// for a caller that isn't the VM it last saw (a fork, D27), held for
+    /// one that is.
+    #[tokio::test]
+    async fn an_agent_waits_over_vsock_and_learns_its_vm() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("metad.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let svc = hyper::service::service_fn(
+                        |req: Request<hyper::body::Incoming>| async move {
+                            assert_eq!(req.uri().path(), "/v1/instance");
+                            let body = req.into_body().collect().await.unwrap().to_bytes();
+                            let asked: Value = serde_json::from_slice(&body).unwrap();
+                            let vm = asked["vm"].as_str().unwrap_or("by-cid").to_string();
+                            Ok::<_, std::convert::Infallible>(Response::new(Full::new(
+                                Bytes::from(json!({ "vm_id": vm }).to_string()),
+                            )))
+                        },
+                    );
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(s), svc)
+                        .await;
+                });
+            }
+        });
+        let hold = Duration::from_millis(300);
+        let cfg = Config {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            control_plane: sock,
+            agent_hold: hold,
+        };
+        let limiter = Limiter::default();
+        let wait = |q: &str| {
+            Request::get(format!("/v1/agent/wait{q}"))
+                .header("metadata-flavor", "Glidex")
+                .body(())
+                .unwrap()
+        };
+        let port = Caller::Port("169.254.192.3:40000".parse().unwrap());
+        let r = handle(&cfg, &limiter, &port, wait("")).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+        let fork = Caller::Vm("f1".into());
+        for q in ["", "?since=p1"] {
+            let t = Instant::now();
+            let r = handle(&cfg, &limiter, &fork, wait(q)).await;
+            assert!(t.elapsed() < hold, "{q:?} answered at once");
+            assert_eq!(r.status(), StatusCode::OK);
+            let body = r.into_body().collect().await.unwrap().to_bytes();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v, json!({ "vm_id": "f1", "action": "none" }));
+        }
+        let t = Instant::now();
+        let r = handle(&cfg, &limiter, &fork, wait("?since=f1")).await;
+        assert!(t.elapsed() >= hold, "held while nothing changed");
+        assert_eq!(r.status(), StatusCode::OK);
+        let r = handle(&cfg, &limiter, &Caller::Cid(7), wait("")).await;
+        assert_eq!(r.status(), StatusCode::OK, "a QEMU guest by its CID");
     }
 
     #[test]

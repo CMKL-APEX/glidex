@@ -120,6 +120,7 @@ async fn main() {
         control_plane: arg(&args, "--control-plane")
             .unwrap_or_else(|| "/run/glidex-cp/metad.sock".into())
             .into(),
+        agent_hold: glidex_metad::AGENT_HOLD,
     });
     let limiter = Arc::new(Limiter::default());
     let shared: Shared = (cfg.clone(), limiter.clone());

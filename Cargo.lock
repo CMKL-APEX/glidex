@@ -1365,6 +1365,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "glidex-agent"
+version = "0.0.11-dev"
+dependencies = [
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "glidex-api"
 version = "0.0.11-dev"
 dependencies = [

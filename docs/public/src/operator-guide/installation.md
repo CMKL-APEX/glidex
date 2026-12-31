@@ -214,23 +214,24 @@ say what it needs and leave the installing to the tool:
    `--prebuilt` no build tools are needed (`clang`, `pkg-config`, the
    OpenSSL headers, `unzip`), and the installer needs no internet access.
 
-#### The guest helper with `--prebuilt`
+#### The guest programs with `--prebuilt`
 
-The installer builds the guest metadata helper (`glidex-meta`) as a
-static musl binary only when it builds glidex itself. With `--prebuilt`,
-build it on the build host as well, or the installed host's VMs reach
-metadata over the network only, and VMs on OVN, isolated and bridged
-networks get none:
+The installer builds the guest programs, the metadata helper
+(`glidex-meta`) and the guest agent (`glidex-agent`), as static musl
+binaries only when it builds glidex itself. With `--prebuilt`, build them
+on the build host as well, or the installed host's VMs reach metadata
+over the network only (VMs on OVN, isolated and bridged networks get
+none) and have no agent:
 
 ```bash
-scripts/build-guest-helper.sh out   # glidex-meta-x86_64, glidex-meta-aarch64, ...
+scripts/build-guest-helper.sh out   # glidex-meta-x86_64, glidex-agent-x86_64, ...
 ```
 
-Then copy `out/glidex-meta-<arch>` to
-`target/<arch>-unknown-linux-musl/release/glidex-meta` beside the
+Then copy each `out/<program>-<arch>` to
+`target/<arch>-unknown-linux-musl/release/<program>` beside the
 `target/release` the installer takes (`$CARGO_TARGET_DIR` if set). Each
-release from v0.0.10 on also has these files attached, with their
-`SHA256SUMS`.
+release from v0.0.10 on also has `glidex-meta`'s files attached, with
+their `SHA256SUMS`, and releases after v0.0.11 `glidex-agent`'s too.
 
 ## What gets installed
 
@@ -248,6 +249,7 @@ release from v0.0.10 on also has these files attached, with their
 | `/usr/local/bin/cloud-hypervisor` | The pinned Cloud Hypervisor. |
 | `/usr/local/bin/pylon`, `/usr/local/bin/pylond` | Pylon and its core arbiter, with `--with-pylon`. |
 | `/usr/local/share/glidex/glidex-meta` | The guest metadata helper, which glidex puts on the seed disk of VMs with `metadata_helper` on (unless `--no-networking` or `--no-services`). Read by the control plane, never run on the host. |
+| `/usr/local/share/glidex/glidex-agent` | The guest agent, which glidex puts on the seed disk of VMs with `guest_agent` on (unless `--no-networking` or `--no-services`). Read by the control plane, never run on the host. |
 | `/usr/local/share/glidex/pylon-guest-agent` | Pylon's guest agent, with `--with-pylon`, for Pylon VMs' seed disks. |
 | `/usr/local/share/glidex/vmm.json` | Which VMM is at `/usr/local/bin/cloud-hypervisor` (upstream Cloud Hypervisor, or Pylon's on aarch64), its release and its SHA-256, for the node's `versions.vmm`. |
 | `/usr/local/share/glidex/ui/` | The built web UI. After an update, its `assets/` also holds the previous build's files, for pages opened before the update (see [Updating](#updating)). |

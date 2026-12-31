@@ -1773,9 +1773,10 @@ struct CreateFlags {
     node: Option<String>,
     start: bool,
     no_metadata_helper: bool,
+    no_guest_agent: bool,
 }
 
-const CREATE_USAGE: &str = "Usage: create <name> (--image I [--disk-size GiB] | --root-disk D | --rootfs PATH) [--vcpus N] [--memory MiB|NG] [--hypervisor ch|qemu|pylon] [--firmware F|PATH|none] [--kernel K|PATH] [--initrd PATH] [--follow-kernel] [--kernel-args A] [--network N|none]... [--credential C|none] [--data-disk D]... [--cloud-init PATH] [--gpus N[:pool][:nvlink]] [--devices pool[:n],...] [--vfio PATH]... [--min-vcpus N] [--max-vcpus N] [--cpu-weight N] [--service-account SA] [--no-metadata-helper] [--node N] [--start]";
+const CREATE_USAGE: &str = "Usage: create <name> (--image I [--disk-size GiB] | --root-disk D | --rootfs PATH) [--vcpus N] [--memory MiB|NG] [--hypervisor ch|qemu|pylon] [--firmware F|PATH|none] [--kernel K|PATH] [--initrd PATH] [--follow-kernel] [--kernel-args A] [--network N|none]... [--credential C|none] [--data-disk D]... [--cloud-init PATH] [--gpus N[:pool][:nvlink]] [--devices pool[:n],...] [--vfio PATH]... [--min-vcpus N] [--max-vcpus N] [--cpu-weight N] [--service-account SA] [--no-metadata-helper] [--no-guest-agent] [--node N] [--start]";
 
 const CREATE_VALUE_FLAGS: &[&str] = &[
     "--image",
@@ -1845,6 +1846,7 @@ fn parse_create(args: &[&str]) -> Result<CreateFlags, String> {
         node: None,
         start: false,
         no_metadata_helper: false,
+        no_guest_agent: false,
     };
     let mut i = 0;
     while i < rest.len() {
@@ -1862,6 +1864,11 @@ fn parse_create(args: &[&str]) -> Result<CreateFlags, String> {
             }
             "--no-metadata-helper" => {
                 f.no_metadata_helper = true;
+                i += 1;
+                continue;
+            }
+            "--no-guest-agent" => {
+                f.no_guest_agent = true;
                 i += 1;
                 continue;
             }
@@ -2090,6 +2097,7 @@ async fn create_unprompted(client: &ApiClient, args: &[&str]) {
         devices: f.devices,
         node: f.node,
         metadata_helper: f.no_metadata_helper.then_some(false),
+        guest_agent: f.no_guest_agent.then_some(false),
         power: if f.start {
             PowerState::POWER_STATE_RUNNING.into()
         } else {
@@ -2928,11 +2936,13 @@ mod tests {
             "--gpus",
             "2:a100",
             "--no-metadata-helper",
+            "--no-guest-agent",
             "--start",
         ])
         .unwrap();
         assert_eq!(f.name, "web");
         assert!(f.no_metadata_helper);
+        assert!(f.no_guest_agent);
         assert_eq!(f.boot, BootDisk::Image("noble".into()));
         assert_eq!(
             (f.disk_size_gib, f.vcpus, f.memory_mib),
@@ -2950,6 +2960,7 @@ mod tests {
         let f = parse_create(&["web", "--rootfs", "/srv/root.img"]).unwrap();
         assert_eq!((f.vcpus, f.networks, f.firmware), (None, None, None));
         assert!(!f.no_metadata_helper);
+        assert!(!f.no_guest_agent);
         let f = parse_create(&["web", "--root-disk", "d", "--network", "none"]).unwrap();
         assert_eq!(f.networks, Some(Vec::new()));
         let f = parse_create(&[

@@ -477,6 +477,9 @@ message Vm {
   // for the vsock metadata channel (spec/29-workload-identity.md W16).
   // Unset: it is on the seed.
   optional bool metadata_helper = 52 [json_name = "metadata_helper"];
+  // False: the generated seed leaves out `glidex-agent`, the guest agent
+  // (spec/33-agent-sandboxes.md D26). Unset: it is on the seed.
+  optional bool guest_agent = 53 [json_name = "guest_agent"];
 }
 
 // What a fork was made from.
@@ -637,6 +640,9 @@ message CreateVmRequest {
   // channel, off the generated seed (spec/29-workload-identity.md W16).
   // Default: on.
   optional bool metadata_helper = 39 [json_name = "metadata_helper"];
+  // False: leave `glidex-agent`, the guest agent, off the generated seed
+  // (spec/33-agent-sandboxes.md D26). Default: on.
+  optional bool guest_agent = 40 [json_name = "guest_agent"];
 }
 
 // The answer to a VM write (§12.3).
