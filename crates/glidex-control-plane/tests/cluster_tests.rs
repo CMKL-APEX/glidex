@@ -11026,12 +11026,13 @@ async fn a_kernel_is_extracted_from_a_disk_on_its_node() {
     assert_eq!(img.owner.as_deref(), Some(vm_id.as_str()));
     assert!(agent.manager.images().image_file(&img).exists());
     assert!(!server.manager.images().image_file(&img).exists());
-    let (_, ev) = call(&server, "GET", &format!("/images/{id}/events"), None, &[]).await;
-    assert!(
+    // The leader writes the event after the image's `Ready`, on its own.
+    wait_for("the extraction's event", || async {
+        let (_, ev) = call(&server, "GET", &format!("/images/{id}/events"), None, &[]).await;
         ev.to_string()
-            .contains("from kd (vda1:/boot/vmlinuz-6.12.0-test) on agent1"),
-        "{ev}"
-    );
+            .contains("from kd (vda1:/boot/vmlinuz-6.12.0-test) on agent1")
+    })
+    .await;
 
     // Started, the VM takes its kernel from the disk on the agent: the one
     // just extracted, as the disk hasn't changed since.
@@ -12501,6 +12502,24 @@ async fn begin_sleep(
     .unwrap()
 }
 
+/// A VM on `node` asked to run, which is what an evacuation moves, whose
+/// launch fails before it records an instance: a directory is where its
+/// `launch.json` goes. The tests' firmware and disk don't exist, so a launch
+/// that got further would leave an instance whose hypervisor has exited. To
+/// a migration's source that is a guest that has left: it would write `sent`
+/// and `Switching`, also after a cancel, in the middle of the stand-ins'
+/// steps (#436).
+async fn asked_to_run_but_not_launched(server: &Cp, name: &str, node: &str) -> String {
+    let (s, v) = call(server, "POST", "/vms", Some(vm_body(name, node)), &[]).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = vm_of(&v)["id"].as_str().unwrap().to_string();
+    glidex_control_plane::paths::ensure_vm_dir(&id).unwrap();
+    std::fs::create_dir(glidex_control_plane::paths::vm_paths(&id).launch).unwrap();
+    let (s, v) = call(server, "POST", &format!("/vms/{id}/start"), None, &[]).await;
+    assert!(s.is_success(), "{s} {v}");
+    id
+}
+
 /// A node's evacuation (spec/34-operations.md D33–D35, O15–O17), with
 /// stand-in migrations as the migration tests have: `POST
 /// /nodes/{id}/evacuate` drains the node and starts the operation, its
@@ -12524,16 +12543,8 @@ async fn a_node_is_evacuated_by_one_migration_per_vm() {
     })
     .await;
     let mut ids = Vec::new();
-    // Asked to run: what an evacuation moves.
-    let running = |name: &str| {
-        let mut b = vm_body(name, &server_id);
-        b["power"] = json!("POWER_STATE_RUNNING");
-        b
-    };
     for name in ["moved", "refused"] {
-        let (s, v) = call(&server, "POST", "/vms", Some(running(name)), &[]).await;
-        assert_eq!(s, StatusCode::CREATED, "{v}");
-        ids.push(vm_of(&v)["id"].as_str().unwrap().to_string());
+        ids.push(asked_to_run_but_not_launched(&server, name, &server_id).await);
     }
     for id in &ids {
         wait_for("the VMs placed", || async {
@@ -12783,9 +12794,7 @@ async fn a_node_is_evacuated_by_one_migration_per_vm() {
     )
     .await;
     assert!(s.is_success(), "{s} {v}");
-    let (s, v) = call(&server, "POST", "/vms", Some(running("cancelled")), &[]).await;
-    assert_eq!(s, StatusCode::CREATED, "{v}");
-    let cancelled = vm_of(&v)["id"].as_str().unwrap().to_string();
+    let cancelled = asked_to_run_but_not_launched(&server, "cancelled", &server_id).await;
     wait_for("the VM placed", || async {
         server
             .manager
@@ -12842,6 +12851,8 @@ async fn a_node_is_evacuated_by_one_migration_per_vm() {
             .is_some_and(|m| m.phase == MigrationPhase::Cancelling)
     })
     .await;
+    let vm = server.manager.get_vm(&cancelled).await.unwrap();
+    assert!(vm.status.instance.is_none(), "no guest to have left");
     target_writes(&agent.manager, &cancelled, "the target's release", |m| {
         m.target_released = true
     })
