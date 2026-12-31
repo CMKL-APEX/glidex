@@ -282,9 +282,11 @@ interface in the host's own network configuration.
 - **The address carries RDMA only.** TCP and `ping` to it are
   unreliable, so a failed `ping` says nothing. Look at `gxctl uplinks`,
   or test with an RDMA tool such as `ib_write_lat`.
-- **Ubuntu 26.04 is needed.** The `ip` command of older releases can't
-  mark the address as glidex's. On those the uplink shows a warning and
-  RoCE stays off.
+- **Ubuntu 26.04, or NVIDIA's drivers.** The `ip` command of older
+  releases can't mark the address as glidex's. On those `glidex-netd`
+  uses the one in `mlnx-iproute2`, a package of NVIDIA's network drivers
+  (MLNX_OFED or DOCA), for RoCE only. Without either, the uplink shows a
+  warning and RoCE stays off.
 - glidex doesn't set priority flow control (PFC) on the NIC. Set it on
   the NICs and the switch as the network needs.
 

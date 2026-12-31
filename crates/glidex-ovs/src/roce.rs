@@ -166,7 +166,7 @@ fn ip_of(v: &Value, key: &str) -> Option<IpAddr> {
 /// `ip -j …`. Unreadable output is an error, not an empty host: netd would
 /// miss a conflict and write over it.
 fn ip_json(exec: &dyn Exec, args: &[&str]) -> Result<Vec<Value>, OvsError> {
-    let cmd = Cmd::new(Program::Ip, args.iter().copied());
+    let cmd = Cmd::new(Program::IpAddrProto, args.iter().copied());
     let out = exec.check(&cmd)?;
     if out.stdout.iter().all(u8::is_ascii_whitespace) {
         return Ok(Vec::new());
@@ -297,7 +297,10 @@ pub enum Action {
 }
 
 fn ip_cmd<S: AsRef<str>>(args: &[S]) -> Cmd {
-    Cmd::new(Program::Ip, args.iter().map(|a| a.as_ref().to_string()))
+    Cmd::new(
+        Program::IpAddrProto,
+        args.iter().map(|a| a.as_ref().to_string()),
+    )
 }
 
 fn add_addr(ip: IpAddr, dev: &str) -> Cmd {
@@ -692,7 +695,7 @@ impl Applied {
 fn explain(cmd: &Cmd, e: OvsError) -> String {
     let e = e.to_string();
     let hint = if e.contains("\"proto\" is a garbage") {
-        " (this host's iproute2 can't mark addresses; RoCE uplinks need Ubuntu 26.04's)"
+        " (this host's iproute2 can't mark addresses; RoCE uplinks need Ubuntu 26.04's, or the mlnx-iproute2 package of NVIDIA's drivers)"
     } else {
         ""
     };
@@ -926,7 +929,7 @@ mod tests {
             ]
         );
         assert_eq!(done.errors.len(), 1);
-        assert!(done.errors[0].contains("Ubuntu 26.04"), "{done:?}");
+        assert!(done.errors[0].contains("mlnx-iproute2"), "{done:?}");
     }
 
     #[test]
@@ -1088,7 +1091,7 @@ mod tests {
     /// Real addresses, routes and neighbour entries, inside a network
     /// namespace of its own: set up, a peer's MAC change, a link that goes
     /// down, adoption, and turning it off. Needs an iproute2 that marks
-    /// addresses (Ubuntu 26.04's). As root:
+    /// addresses (Ubuntu 26.04's or NVIDIA's). As root:
     ///
     /// ```text
     /// unshare -n <test binary> --ignored roce_in_a_network_namespace

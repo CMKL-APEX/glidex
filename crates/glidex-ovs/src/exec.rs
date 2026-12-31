@@ -26,6 +26,9 @@ pub enum Program {
     OvnNbctl,
     OvnSbctl,
     Ip,
+    /// An `ip` that can mark addresses (`IFA_PROTO`): `PATH`'s, or else the
+    /// one NVIDIA's drivers install (spec/09-networking.md §8.7.2).
+    IpAddrProto,
     Nft,
     /// Conntrack accounting of router SNAT zones (spec/14-clustering.md §13.3).
     Conntrack,
@@ -66,7 +69,7 @@ impl Program {
             Program::OvsVswitchd => "ovs-vswitchd",
             Program::OvnNbctl => "ovn-nbctl",
             Program::OvnSbctl => "ovn-sbctl",
-            Program::Ip => "ip",
+            Program::Ip | Program::IpAddrProto => "ip",
             Program::Nft => "nft",
             Program::Conntrack => "conntrack",
             Program::Iptables => "iptables",
@@ -238,13 +241,35 @@ pub trait Exec: Send + Sync {
 /// then refused, since nothing in that path needs them.
 pub struct SystemExec {
     ovs_bin_dir: Mutex<Option<PathBuf>>,
+    /// The `ip` found for [`Program::IpAddrProto`].
+    addr_proto_ip: Mutex<Option<PathBuf>>,
     sudo: bool,
+}
+
+/// Where NVIDIA's drivers (MLNX_OFED, DOCA) put their own iproute2, which
+/// isn't on `PATH`.
+const NVIDIA_IP: &str = "/opt/mellanox/iproute2/sbin/ip";
+
+/// Whether `ip` can mark addresses, by its own usage text: `ip address help`
+/// changes nothing, and names `ADDRPROTO` only where `proto` is taken.
+fn marks_addresses(ip: &Path) -> bool {
+    Command::new(ip)
+        .args(["address", "help"])
+        .env_remove("NOTIFY_SOCKET")
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| usage_has_addr_proto(&o.stdout) || usage_has_addr_proto(&o.stderr))
+}
+
+fn usage_has_addr_proto(usage: &[u8]) -> bool {
+    String::from_utf8_lossy(usage).contains("ADDRPROTO")
 }
 
 impl SystemExec {
     pub fn new() -> Self {
         Self {
             ovs_bin_dir: Mutex::new(None),
+            addr_proto_ip: Mutex::new(None),
             sudo: false,
         }
     }
@@ -252,6 +277,7 @@ impl SystemExec {
     pub fn with_ovs_bin_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
             ovs_bin_dir: Mutex::new(Some(dir.into())),
+            addr_proto_ip: Mutex::new(None),
             sudo: false,
         }
     }
@@ -261,12 +287,34 @@ impl SystemExec {
     pub fn sudo() -> Self {
         Self {
             ovs_bin_dir: Mutex::new(None),
+            addr_proto_ip: Mutex::new(None),
             sudo: true,
         }
     }
 
+    /// The first `ip` that `marks` addresses. One that was found is kept
+    /// while it is there. With none it is `PATH`'s, whose refusal says why,
+    /// and the next command looks again: a package may bring one.
+    fn addr_proto_ip(&self, marks: impl Fn(&Path) -> bool) -> PathBuf {
+        let on_path = Path::new(Program::Ip.name());
+        let mut found = self.addr_proto_ip.lock().unwrap();
+        if let Some(ip) = found.as_deref()
+            && (ip == on_path || ip.is_file())
+        {
+            return ip.to_path_buf();
+        }
+        *found = [on_path, Path::new(NVIDIA_IP)]
+            .into_iter()
+            .find(|ip| marks(ip))
+            .map(Path::to_path_buf);
+        found.clone().unwrap_or_else(|| on_path.to_path_buf())
+    }
+
     fn resolve(&self, cmd: &Cmd) -> Result<PathBuf, OvsError> {
         let program = cmd.program;
+        if program == Program::IpAddrProto {
+            return Ok(self.addr_proto_ip(marks_addresses));
+        }
         if program == Program::Configure {
             // Absolute, so it can only ever be the build tree's script.
             return cmd
@@ -734,6 +782,39 @@ impl Exec for RecordingExec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roce_commands_use_an_ip_that_marks_addresses() {
+        // iproute2 6.1's usage, and 6.19's.
+        assert!(!usage_has_addr_proto(
+            b"Usage: ip address {add|change|replace} IFADDR dev IFNAME [ LIFETIME ]\n"
+        ));
+        assert!(usage_has_addr_proto(
+            b"          [ proto ADDRPROTO ]\nADDRPROTO := [ NAME | NUMBER ]\n"
+        ));
+
+        let (path, nvidia) = (Path::new("ip"), Path::new(NVIDIA_IP));
+        // `PATH`'s wins where both can.
+        assert_eq!(SystemExec::new().addr_proto_ip(|_| true), path);
+        // With neither it is `PATH`'s, and the next command looks again.
+        let exec = SystemExec::new();
+        assert_eq!(exec.addr_proto_ip(|_| false), path);
+        assert_eq!(exec.addr_proto_ip(|ip| ip == nvidia), nvidia);
+        // One that was found isn't asked again.
+        let exec = SystemExec::new();
+        assert_eq!(exec.addr_proto_ip(|_| true), path);
+        assert_eq!(exec.addr_proto_ip(|_| panic!("asked again")), path);
+        // Errors and tests name it as they do any `ip`.
+        assert_eq!(
+            Cmd::new(Program::IpAddrProto, ["addr"]).display(),
+            "ip addr"
+        );
+        // Every other command keeps `PATH`'s.
+        assert_eq!(
+            exec.resolve(&Cmd::new(Program::Ip, ["addr"])).unwrap(),
+            path
+        );
+    }
 
     #[test]
     fn commands_run_without_the_services_notify_socket() {
