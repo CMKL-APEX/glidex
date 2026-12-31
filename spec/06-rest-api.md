@@ -398,7 +398,7 @@ the record is gone (normally at once), or `202` with the disk
 |---|---|
 | `phase` | `pending`, `creating`, `ready`, `resizing`, `missing`, `failed` |
 | `status` | `phase`, with `busy` while an operation runs and `missing` when the file is gone (kept for older clients) |
-| `conditions` | `Ready` with reasons `Converged`, `Progressing`, `ImageNotReady`, `ResizePending`, `ResizeInvalid`, `ExtendRootPending`, `InvalidDisk`, `ToolUnavailable`, `IoError`, `FileMissing`, `Deleting` |
+| `conditions` | `Ready` with reasons `Converged`, `Progressing`, `ImageNotReady`, `ResizePending`, `ResizeInvalid`, `ExtendRootPending`, `InvalidDisk`, `ToolUnavailable`, `IoError`, `FileMissing`, `DeleteFailed`, `Deleting` |
 | `pending_size_bytes` | a resize not applied yet |
 | `owner` | the VM the disk was made for (deleted with it unless `keep_disk`) |
 | `deleting` | `true` while a deletion is in progress |

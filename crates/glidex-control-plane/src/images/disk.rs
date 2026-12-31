@@ -444,14 +444,21 @@ impl ImageManager {
         })
     }
 
-    /// Remove a disk's file after its record is gone. Failures are logged:
-    /// the file stays as an orphan (spec §6.5).
+    /// Remove a disk's file or volume, under its lock. One that is gone
+    /// already counts as removed.
+    pub fn remove_disk_storage(&self, disk: &Disk) -> Result<(), ImageError> {
+        let driver = self.driver(disk)?;
+        let _lock = driver.lock(disk)?;
+        driver.delete_volume(disk)
+    }
+
+    /// Remove a file or volume no record names any more: what a disk left
+    /// behind when it moved, or what a create made for a disk that went
+    /// meanwhile. A failure is logged, and it stays as an orphan
+    /// (spec/24-storage.md §8.4). A deleted disk's goes before its record
+    /// instead ([`Self::remove_disk_storage`]).
     pub fn remove_disk_file(&self, disk: &Disk) {
-        let gone = self.driver(disk).and_then(|d| {
-            let _lock = d.lock(disk)?;
-            d.delete_volume(disk)
-        });
-        if let Err(e) = gone {
+        if let Err(e) = self.remove_disk_storage(disk) {
             tracing::warn!(disk = %disk.name, "could not remove disk file: {}", e);
         }
     }

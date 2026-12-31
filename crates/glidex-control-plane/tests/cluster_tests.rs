@@ -4053,6 +4053,99 @@ async fn a_shared_datastore_serves_every_node_and_its_disks_follow_their_vm() {
     assert_eq!(launch["volume_locks"], json!([lock]), "{launch}");
 }
 
+/// A disk deleted while its shared datastore is away stays, says why, and
+/// goes once the datastore is back: tried by its worker, or, with no node
+/// left to work on it, said by the leader (spec/24-storage.md S42).
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_disk_deleted_while_its_datastore_is_away_goes_when_it_is_back() {
+    let _one = serial().await;
+    let root = datastore_root();
+    let server = lone_server().await;
+    let dir = root.join(format!("away-{}", uuid::Uuid::new_v4().simple()));
+    let unmounted = dir.with_extension("unmounted");
+    std::fs::create_dir(&dir).unwrap();
+    let body = json!({ "name": "away", "path": dir, "driver": "DATASTORE_DRIVER_SHARED_DIR" });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (s, v) = call(&server, "POST", "/datastores", Some(body.clone()), &[]).await;
+        if s == StatusCode::CONFLICT && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        }
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        break;
+    }
+    let reachable = async |want: bool| {
+        wait_for("the probe's answer", || async {
+            let m = server.manager.clone();
+            tokio::task::spawn_blocking(move || m.probe_datastores())
+                .await
+                .unwrap();
+            let (_, v) = call(&server, "GET", "/datastores/away", None, &[]).await;
+            v["datastore"]["node_status"].as_array().is_some_and(|r| {
+                !r.is_empty() && r.iter().all(|r| (r["reachable"] == true) == want)
+            })
+        })
+        .await;
+    };
+    reachable(true).await;
+
+    let (_, projects) = call(&server, "GET", "/projects", None, &[]).await;
+    let project = projects["projects"][0]["id"].as_str().unwrap().to_string();
+    let mut ids = Vec::new();
+    for name in ["worked", "unworked"] {
+        let (s, d) = call(
+            &server,
+            "POST",
+            "/disks",
+            Some(json!({ "name": name, "project": project, "size_gib": 1, "datastore": "away" })),
+            &[],
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{d}");
+        let id = d["disk"]["id"].as_str().unwrap().to_string();
+        disk_created(&server, &id).await;
+        ids.push(id);
+    }
+    let why = |id: &str| {
+        let d = server.manager.images().get_disk(id).unwrap();
+        d.conditions
+            .iter()
+            .find(|c| c.kind == "Ready" && c.reason == "DeleteFailed")
+            .map(|c| c.message.clone())
+    };
+
+    std::fs::rename(&dir, &unmounted).unwrap();
+    // Its worker tries, and says what is wrong.
+    let (s, v) = call(&server, "DELETE", &format!("/disks/{}", ids[0]), None, &[]).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "still there: {v}");
+    assert_eq!(v["disk"]["deleting"], true, "{v}");
+    assert!(why(&ids[0]).is_some(), "{v}");
+    // No node works on this one, and none can.
+    reachable(false).await;
+    let mut d = server.manager.images().get_disk(&ids[1]).unwrap();
+    d.worker = None;
+    server.manager.images().put_disk(&d).unwrap();
+    let (s, v) = call(&server, "DELETE", &format!("/disks/{}", ids[1]), None, &[]).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "still there: {v}");
+    let said = why(&ids[1]).expect("the leader says why");
+    assert!(said.contains("no node reaches datastore away"), "{said}");
+
+    std::fs::rename(&unmounted, &dir).unwrap();
+    reachable(true).await;
+    for id in &ids {
+        wait_for("the disk to go", || async {
+            let (s, _) = call(&server, "DELETE", &format!("/disks/{id}"), None, &[]).await;
+            s == StatusCode::NOT_FOUND || s == StatusCode::NO_CONTENT
+        })
+        .await;
+        assert!(
+            !dir.join("disks").join(format!("{id}.qcow2")).exists(),
+            "its file went too"
+        );
+    }
+}
+
 /// A linked disk on a shared datastore, made by a node that doesn't have
 /// the image (the agent, the only node on the datastore): it brings the
 /// image into the datastore from the server, and the disk overlays that

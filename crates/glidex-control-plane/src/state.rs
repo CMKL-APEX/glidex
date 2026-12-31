@@ -3708,7 +3708,7 @@ impl VmManager {
 
     /// A disk a VM of `project` may claim: exists, in that project,
     /// unclaimed (by anyone but `vm_id`), not busy.
-    fn attachable_disk_in(
+    pub(crate) fn attachable_disk_in(
         &self,
         vms: &HashMap<String, Vm>,
         key: &str,
@@ -3721,6 +3721,11 @@ impl VmManager {
                 "disk {} belongs to another project",
                 d.name
             )));
+        }
+        // It may stay a while, until its storage is gone (spec/24-storage.md
+        // S42, S44).
+        if d.deletion_requested_at.is_some() {
+            return Err(ImageError::InUse(format!("disk {} is being deleted", d.name)).into());
         }
         if let Some(other) = Self::disk_claimed_by(vms, &d.id, vm_id) {
             return Err(
@@ -5613,9 +5618,11 @@ impl VmManager {
             // as if the disk had gone before the move did).
             self.running_move(&disk, None, self.operations_supported())?;
             // A create is let finish, then the disk controller deletes the
-            // disk instead of trying again (spec/24-storage.md S29).
+            // disk instead of trying again (spec/24-storage.md S29). A
+            // deletion already running is what is asked for.
             if let Some(op) = self.images.busy_op(&disk.id)
                 && op != "create"
+                && op != "delete"
             {
                 return Err(
                     ImageError::Busy(format!("disk {} is busy ({})", disk.name, op)).into(),
@@ -5626,7 +5633,18 @@ impl VmManager {
             self.images.put_disk(&d)?;
             d
         };
+        // Asked again while its storage can't be removed: try now, if this
+        // node works on it, not when its wait is up (S42).
+        self.disk_retry.lock().unwrap().remove(&disk.id);
         self.reconcile_now(Key::Disk(disk.id.clone())).await?;
+        // The write above queued the disk too, so the controller's worker
+        // may have begun the try first: the answer is that one's.
+        let give_up = tokio::time::Instant::now() + Duration::from_secs(60);
+        while self.images.busy_op(&disk.id) == Some("delete")
+            && tokio::time::Instant::now() < give_up
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         Ok(())
     }
 

@@ -176,7 +176,18 @@ impl StorageDriver for FileDriver {
         let path = self.path(disk);
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            // Gone already; but without its directory, which the datastore's
+            // filesystem not being mounted looks like, that can't be told.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if self.dir.is_dir() {
+                    Ok(())
+                } else {
+                    Err(ImageError::NotReady(format!(
+                        "{} is not there: is the datastore mounted on this node?",
+                        self.dir.display()
+                    )))
+                }
+            }
             Err(e) => Err(ImageError::Io(format!("{}: {}", path.display(), e))),
         }
     }
@@ -463,6 +474,25 @@ mod tests {
         copy.join().unwrap().unwrap();
         assert_eq!(drv.copy_written(&d), None, "renamed into place");
         assert!(tmp.path().join("d1.raw").exists());
+    }
+
+    /// A file that is gone counts as removed; one whose directory isn't
+    /// there (its filesystem isn't mounted) doesn't (S42).
+    #[test]
+    fn deleting_tells_a_gone_file_from_a_missing_directory() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("disks");
+        let drv = FileDriver::new(dir.clone());
+        let d = disk("g1", DiskFormat::Raw);
+        assert!(matches!(
+            drv.delete_volume(&d),
+            Err(ImageError::NotReady(_))
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        drv.delete_volume(&d).unwrap();
+        std::fs::write(drv.path(&d), b"x").unwrap();
+        drv.delete_volume(&d).unwrap();
+        assert!(names(&dir).is_empty());
     }
 
     /// A shared volume's lock is taken once; a node-local one has none (S16).
