@@ -75,6 +75,10 @@ guests.
 | W20 | Mapping in Kubernetes | User name **`glidex:` + `sub`** (the SPIFFE ID: unique, never reused). Groups **`glidex:tenant:<tenant>`** and **`glidex:project:<tenant>/<project>`**, from `glidex.tenant` and `glidex.project`, so RBAC can bind a whole project as well as one VM. A claim validation rule requires `sub` to start with `spiffe://<trust domain>/`. | Settled 2026-12-21. Groups use slugs, as the claims carry them (§4.2): renaming a tenant or project changes its group, and its bindings must follow. Binding one VM (by user name) never changes. |
 | W21 | The generator | glidex prints the **authenticator configuration** for a directory: `GET /directory/kubernetes-authentication?audience=<aud>` (the caller's directory, beside `/directory/keys`) answers the `jwt` entry (issuer URL, audience, the W20 mappings and rule) and an example `RoleBinding` of a project's group; `gxctl directory kubernetes-auth` prints it (`--audience`, `--ca-file` to embed the issuer's CA when it isn't publicly trusted), and the directory's page in the UI has a **Kubernetes** copy button. Any signed-in user of the directory may read it: it holds no secret, and the issuer is public in the discovery document anyway. | Settled 2026-12-21 (docs, check and generator). Like the federation card's exchange snippet: the mapping in W20 is easy to get wrong by hand (prefixes, CEL quoting). |
 | W22 | The Kubernetes check | **k3s in a glidex VM** on the test cluster, its API server given W21's configuration; a second VM calls it with its identity token. Nothing outside glidex is needed, and both VMs are deleted afterwards. | Settled 2026-12-21. |
+| W23 | Vault as a relying party (WI2) | Vault, and OpenBao, its fork with the same API, trust a directory's issuer through a **JWT auth mount** (`auth/jwt`, `role_type=jwt`); nothing changes in glidex's tokens. The mount reads the keys by **discovery**: `oidc_discovery_url` is the directory's issuer URL, `bound_issuer` the same, and `oidc_discovery_ca_pem` its CA when that isn't publicly trusted. The guest asks for a token whose `aud` is the role's audience and logs in with `write auth/jwt/login role=<role> jwt=-`, the token on standard input. | Settled 2026-12-31. Discovery follows the directory's key rotation (§4.4) with no change in Vault; static `jwt_validation_pubkeys` would have to be updated by hand at each rotation. Vault must reach the issuer over HTTPS. |
+| W24 | Mapping in Vault | **One role per project**: `user_claim` **`sub`**, so each VM is its own entity alias, never reused; `bound_audiences` the role's audience; `bound_claims` **`/glidex/tenant`** and **`/glidex/project`** (JSON pointers into the `glidex` claim, §4.2); `claim_mappings` of `/glidex/tenant`, `/glidex/project` and `/glidex/vm/name` to alias metadata `tenant`, `project` and `vm_name`, so one templated policy can serve every project. One VM is bound by adding `bound_subject` (its SPIFFE ID). `token_ttl` is no longer than the identity token's lifetime by default (15 min); the role keeps Vault's expiration leeway. | Settled 2026-12-31 (a role per project). The claims carry slugs (§4.2): renaming a tenant or project changes what the role must match, as with W20's groups. |
+| W25 | The Vault generator | `GET /directory/vault-authentication?audience=<aud>&tenant=<t>&project=<p>` (the caller's directory, beside W21's route) answers two JSON request bodies: the mount's **config** (W23) and the project's **role** (W24), with `role` (default `<tenant>-<project>`) and `policies` as options. `gxctl directory vault-auth` prints them as two commands, `bao write auth/jwt/config -` and `bao write auth/jwt/role/<role> -`, each reading its body from a heredoc (`--audience`, `--tenant`, `--project`, `--ca-file`, `--role`, `--policy`, `--mount` for a mount other than `jwt`, `--cli vault` for the `vault` command); the directory's page in the UI has a **Vault** card beside the Kubernetes one. Any signed-in user of the directory may read it, as W21. | Settled 2026-12-31 (docs, check and generator). JSON pointers, the audience list and the PEM's escaping are easy to get wrong by hand; the bodies hold no secret. |
+| W26 | The Vault check | **OpenBao in a glidex VM** on the test cluster, a dev server whose root token never leaves that VM, given W25's config and role; VMs of two projects log in with their identity tokens. Nothing outside glidex is needed, and the VMs are deleted afterwards. The docs say the steps apply to Vault as well. | Settled 2026-12-31. OpenBao is under the MPL, so a public repository's test can install it without a licence question; its `auth/jwt` is Vault's. |
 
 ## 3. Relation to tenancy (T5, T6, T7)
 
@@ -416,7 +420,9 @@ W10 keeps the token and audit formats ready for this; the grants
 - Interop checks (spec/20-idp-checks.md style): AWS `AssumeRoleWithWebIdentity`
   and Vault's JWT auth accept an identity token; a Kubernetes API server
   (k3s in a glidex VM) authenticates a guest with it and its RBAC binds
-  it by VM or by project (WI2-k8s, K1–K4 in §13).
+  it by VM or by project (WI2-k8s, K1–K4 in §13); OpenBao in a glidex
+  VM logs a guest in by its project's role and its policy reads only
+  that project's secrets (WI2-vault, B1–B4 in §13).
 
 ## 11. Changes to other specs (on acceptance)
 
@@ -452,6 +458,7 @@ W10 keeps the token and audit formats ready for this; the grants
 | **WI1c** vsock *(done, W14, W18)* | The tasks below | The functional tests over vsock (§10). |
 | **WI2** outside | Docs and checks for AWS, Vault, Google and Kubernetes as relying parties; per-VM metering of tokens | The interop checks of §10. |
 | **WI2-k8s** Kubernetes *(done, W19–W22)* | The generator, the docs and the check: the tasks below | K1–K4 (below) pass on the test cluster. |
+| **WI2-vault** Vault and OpenBao *(next, W23–W26)* | The generator, the docs and the check: the tasks below | B1–B4 (below) pass on the test cluster. |
 | **WI3** delegation | Agent grants, the actor exchange, `auth.actor` in Cedar, audit | Design review, then its own tests. |
 | **WI4** T6 | Delegated cluster keys (§6) | Lands with T6: tokens minted on a cluster apart from its directory verify against the directory's JWKS; a withdrawn cluster key stops verifying. |
 
@@ -498,6 +505,35 @@ WI2-k8s's tasks, one PR each:
      refused (`401`).
    - **K4**: a VM of another project gets its own user and groups, which
      the binding doesn't cover (`403`).
+
+WI2-vault's tasks, one PR each:
+
+1. **The generator** (W25). The API route, its RPC, `gxctl directory
+   vault-auth`, and the UI's **Vault** card. Tests: unit tests of the two
+   bodies (the issuer as discovery URL and bound issuer, the CA when
+   given, the audience, the JSON pointers, the mappings, the default role
+   name; refused without an issuer URL, an audience, a tenant or a
+   project), an API test (a plain signed-in user may read it; signed out
+   is refused), a UI e2e of the card.
+2. **The docs**. A section in the operator guide (beside *From a
+   Kubernetes pod* in workload federation's page, or a page of its own):
+   the mount and the role, reaching the issuer and its CA, a templated
+   policy on the alias metadata (`{{identity.entity.aliases.<accessor>.metadata.project}}`),
+   one VM by `bound_subject`, OpenBao and Vault alike; in the user guide's
+   workload identity section, a guest logging in with its token and
+   reading a secret.
+3. **The check** (W26). On the test cluster:
+   - **B1**: the mount takes the config by discovery; a project's VM logs
+     in with a token for the role's audience; the Vault token's entity
+     alias is the VM's `sub`, with metadata `tenant`, `project` and
+     `vm_name`.
+   - **B2**: with a policy templated on `project`, the guest reads a KV
+     secret under its project's path, and is refused (`403`) under another
+     project's.
+   - **B3**: a token for another audience, and an expired one (past the
+     role's leeway), are refused.
+   - **B4**: a VM of another project can't log in with the first
+     project's role (`bound_claims`).
 
 ## 14. References
 
