@@ -241,7 +241,7 @@ CodeQL analysis runs on them too.
 | `build-aarch64` | The same build and tests on GitHub's aarch64 runner, so an x86_64 assumption in code or a test shows up. Times out after 60 minutes. |
 | `fmt` | `cargo fmt --all --check` |
 | `audit` | `cargo audit`: `Cargo.lock` against the RustSec advisories. The ones accepted are in `.cargo/audit.toml`, each with its reason. A new advisory fails it on any pull request. |
-| `guest-helper` | `scripts/build-guest-helper.sh`: `glidex-meta` static for x86_64 and aarch64, each under 1 MiB, kept with its unit and `SHA256SUMS` as the run's artifact. |
+| `guest-helper` | `scripts/build-guest-helper.sh`: the guest programs, `glidex-meta` and `glidex-agent`, static for x86_64 and aarch64, each under 1 MiB, kept with their units and `SHA256SUMS` as the run's artifact. |
 | `proto` | In `crates/glidex-api`: `buf lint`, `buf format --exit-code`; `scripts/ui-kit-sync.sh --check` (the UI kit is glidex-commons' at the pinned tag); `buf generate` leaves `crates/glidex-ui/ui/src/gen` unchanged; `buf breaking` against `origin/main`. |
 
 [`docs.yml`](https://github.com/CMKL-APEX/glidex/blob/main/.github/workflows/docs.yml):
@@ -657,8 +657,8 @@ To make a release:
    updated `Cargo.lock`.
 2. When it has merged, tag that commit `v<version>` (`v0.0.8`) and
    publish the release notes. Publishing the release runs
-   `release.yml`, which builds `glidex-meta` from the tag and attaches
-   it, its unit and `SHA256SUMS` to the release (run it by hand with the
+   `release.yml`, which builds `glidex-meta` and `glidex-agent` from the
+   tag and attaches them, their units and `SHA256SUMS` to the release (run it by hand with the
    tag to attach them again). Then publish the library crates from that
    tag (see [Publishing to crates.io](#publishing-to-cratesio); a crate's
    first upload is by hand).

@@ -43,6 +43,12 @@ const PYLON_VMM_AARCH64: (&str, &str) = (
 /// architecture: the control plane puts it on the seeds it generates
 /// (spec/29-workload-identity.md W16; `glidex_control_plane::vsock::GUEST_HELPER`).
 const GUEST_HELPER: &str = "/usr/local/share/glidex/glidex-meta";
+/// `glidex-agent`, the guest agent, built and put on seeds the same way
+/// (spec/33-agent-sandboxes.md D26; `glidex_control_plane::vsock::GUEST_AGENT`).
+const GUEST_AGENT: &str = "/usr/local/share/glidex/glidex-agent";
+/// The guest programs: each package, and where the control plane reads it.
+const GUEST_PROGRAMS: [(&str, &str); 2] =
+    [("glidex-meta", GUEST_HELPER), ("glidex-agent", GUEST_AGENT)];
 /// Each Pylon release asset, where it is installed, its mode and its
 /// sha256. x86_64 only.
 const PYLON_ASSETS: [(&str, &str, &str, &str); 3] = [
@@ -3124,18 +3130,20 @@ fn guest_helper_target(platform: &Platform) -> String {
     format!("{}-unknown-linux-musl", platform.arch)
 }
 
-/// Where cargo puts the guest helper for `platform`.
-fn guest_helper_built(platform: &Platform) -> PathBuf {
+/// Where cargo puts guest program `name` for `platform`.
+fn guest_helper_built(platform: &Platform, name: &str) -> PathBuf {
     target_dir()
         .join(guest_helper_target(platform))
-        .join("release/glidex-meta")
+        .join("release")
+        .join(name)
 }
 
-/// Build `glidex-meta` static, linked by Rust's own `rust-lld` so no musl
-/// toolchain is needed. Without it guests' metadata still goes over the
-/// network, so a failure is a note, not the end of the install.
+/// Build `glidex-meta` and `glidex-agent` static, linked by Rust's own
+/// `rust-lld` so no musl toolchain is needed. Without them guests' metadata
+/// still goes over the network and forks need `nic-up`, so a failure is a
+/// note, not the end of the install.
 fn build_guest_helper(cargo: &str, platform: &Platform) {
-    section("Building the guest helper");
+    section("Building the guest programs");
     let target = guest_helper_target(platform);
     // Beside the cargo `install_rust` found, as that may not be on PATH.
     let rustup = match Path::new(cargo).parent() {
@@ -3159,6 +3167,8 @@ fn build_guest_helper(cargo: &str, platform: &Platform) {
             "--release",
             "-p",
             "glidex-meta",
+            "-p",
+            "glidex-agent",
             "--target",
             &target,
         ])
@@ -3166,9 +3176,9 @@ fn build_guest_helper(cargo: &str, platform: &Platform) {
         .current_dir(workspace_root())
         .status();
     match status {
-        Ok(s) if s.success() => println!("{}", "Guest helper built".green()),
+        Ok(s) if s.success() => println!("{}", "Guest programs built".green()),
         other => println!(
-            "{} the guest helper did not build ({:?}); guests will reach metadata over the network only",
+            "{} the guest programs did not build ({:?}); guests will reach metadata over the network only, with no agent",
             "Note:".yellow(),
             other
         ),
@@ -3176,20 +3186,22 @@ fn build_guest_helper(cargo: &str, platform: &Platform) {
 }
 
 fn install_guest_helper(platform: &Platform) -> Result<()> {
-    let built = guest_helper_built(platform);
-    if !built.exists() {
-        println!(
-            "{} no {}; guests will reach metadata over the network only",
-            "Note:".yellow(),
-            built.display()
-        );
-        return Ok(());
-    }
-    // Read by the control plane, never run on the host.
-    if install_if_changed(&built, GUEST_HELPER, "0644")? {
-        println!("{} {}", "Updated:".green(), GUEST_HELPER);
-    } else {
-        println!("{} {}", "Up to date:".green(), GUEST_HELPER);
+    for (name, dest) in GUEST_PROGRAMS {
+        let built = guest_helper_built(platform, name);
+        if !built.exists() {
+            println!(
+                "{} no {}; guests' seeds go without {name}",
+                "Note:".yellow(),
+                built.display()
+            );
+            continue;
+        }
+        // Read by the control plane, never run on the host.
+        if install_if_changed(&built, dest, "0644")? {
+            println!("{} {}", "Updated:".green(), dest);
+        } else {
+            println!("{} {}", "Up to date:".green(), dest);
+        }
     }
     Ok(())
 }
@@ -6685,9 +6697,14 @@ mod tests {
             arch: "aarch64",
         };
         assert_eq!(guest_helper_target(&arm), "aarch64-unknown-linux-musl");
-        assert!(
-            guest_helper_built(&arm).ends_with("aarch64-unknown-linux-musl/release/glidex-meta")
-        );
+        for (name, dest) in GUEST_PROGRAMS {
+            assert!(
+                guest_helper_built(&arm, name)
+                    .ends_with(format!("aarch64-unknown-linux-musl/release/{name}")),
+                "{name}"
+            );
+            assert!(dest.ends_with(name), "{dest}");
+        }
         // With metad only.
         assert!(guest_helper_wanted(&Options::default()));
         let no_services = Options {

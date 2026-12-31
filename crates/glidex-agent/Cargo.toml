@@ -1,0 +1,18 @@
+[package]
+name = "glidex-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# Goes into guests on the cloud-init seed, not to crates.io.
+publish = false
+description = "Guest agent: asks glidex-metad over vsock what to do (spec/33-agent-sandboxes.md D26)"
+
+[[bin]]
+name = "glidex-agent"
+path = "src/main.rs"
+
+# Built static (musl) and put in every guest's seed, so it stays small:
+# std, libc and serde_json for the host's answers.
+[dependencies]
+libc = "0.2"
+serde_json = { workspace = true }

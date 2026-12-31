@@ -50,6 +50,10 @@ pub struct SeedConfig {
     /// into the guest and run as a service (spec/29-workload-identity.md
     /// W15, W16).
     pub metadata_helper: Option<Arc<Vec<u8>>>,
+    /// `glidex-agent`, the guest agent that asks `glidex-metad` what to do
+    /// (spec/33-agent-sandboxes.md D26): written into the guest and run as
+    /// a service.
+    pub guest_agent: Option<Arc<Vec<u8>>>,
 }
 
 impl Default for SeedConfig {
@@ -64,6 +68,7 @@ impl Default for SeedConfig {
             growpart: false,
             pylon_guest_agent: None,
             metadata_helper: None,
+            guest_agent: None,
         }
     }
 }
@@ -87,6 +92,10 @@ WantedBy=multi-user.target\n";
 /// One file, also attached to each release (W18).
 const METADATA_HELPER_UNIT: &str = include_str!("../../glidex-meta/glidex-meta.service");
 
+/// `glidex-agent`'s unit: as root, only where the VM has a vsock device
+/// (`--check`). Also attached to each release, beside `glidex-meta`'s.
+const GUEST_AGENT_UNIT: &str = include_str!("../../glidex-agent/glidex-agent.service");
+
 impl std::fmt::Debug for SeedConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SeedConfig")
@@ -106,6 +115,7 @@ impl std::fmt::Debug for SeedConfig {
                 "metadata_helper",
                 &self.metadata_helper.as_ref().map(|a| a.len()),
             )
+            .field("guest_agent", &self.guest_agent.as_ref().map(|a| a.len()))
             .finish()
     }
 }
@@ -134,6 +144,7 @@ impl SeedConfig {
             growpart: false,
             pylon_guest_agent: None,
             metadata_helper: None,
+            guest_agent: None,
         }
     }
 
@@ -215,6 +226,7 @@ impl SeedConfig {
                 PYLON_GUEST_AGENT_UNIT,
             ),
             ("glidex-meta", &self.metadata_helper, METADATA_HELPER_UNIT),
+            ("glidex-agent", &self.guest_agent, GUEST_AGENT_UNIT),
         ]
         .into_iter()
         .filter_map(|(name, bin, unit)| bin.as_ref().map(|b| (name, b.as_slice(), unit)))
@@ -486,6 +498,7 @@ mod tests {
             hostname: "h".into(),
             pylon_guest_agent: Some(Arc::new(vec![1, 2, 3])),
             metadata_helper: Some(Arc::new(helper.clone())),
+            guest_agent: Some(Arc::new(vec![4; 1500])),
             ..Default::default()
         };
         let ud = seed.user_data();
@@ -512,10 +525,15 @@ mod tests {
             "{ud}"
         );
         assert!(
-            ud.ends_with("runcmd:\n  - [systemctl, daemon-reload]\n  - [systemctl, enable, --now, pylon-guest-agent.service]\n  - [systemctl, enable, --now, glidex-meta.service]\n"),
+            ud.ends_with("runcmd:\n  - [systemctl, daemon-reload]\n  - [systemctl, enable, --now, pylon-guest-agent.service]\n  - [systemctl, enable, --now, glidex-meta.service]\n  - [systemctl, enable, --now, glidex-agent.service]\n"),
             "{ud}"
         );
         assert!(format!("{seed:?}").contains("metadata_helper: Some(2000)"));
+        assert!(format!("{seed:?}").contains("guest_agent: Some(1500)"));
+        assert!(
+            ud.contains("      ExecCondition=/usr/local/sbin/glidex-agent --check\n"),
+            "{ud}"
+        );
     }
 
     #[test]

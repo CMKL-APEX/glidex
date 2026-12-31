@@ -58,10 +58,11 @@ jobs:
     - name: Run tests, replaying write sets
       run: GLIDEX_CHECK_WRITE_SETS=1 cargo test --verbose
 
-  # glidex-meta, the guest helper, as guests get it: static (musl) for
-  # both architectures, linked by Rust's rust-lld, under 1 MiB each
-  # (spec/29-workload-identity.md W15, W16). The builds and the unit are
-  # kept as the run's artifact; release.yml attaches the same to a release.
+  # The guest programs, glidex-meta and glidex-agent, as guests get them:
+  # static (musl) for both architectures, linked by Rust's rust-lld, under
+  # 1 MiB each (spec/29-workload-identity.md W15, W16; spec/33 D26). The
+  # builds and units are kept as the run's artifact; release.yml attaches
+  # the same to a release.
   guest-helper:
 
     runs-on: ubuntu-26.04

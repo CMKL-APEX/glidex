@@ -40,6 +40,11 @@ pub fn relay() -> glidex_vm_shim::launch::VsockRelay {
 /// plane puts it on the seeds it generates (W16).
 pub const GUEST_HELPER: &str = "/usr/local/share/glidex/glidex-meta";
 
+/// `glidex-agent`, the guest agent, as the installer puts it on a host
+/// beside `glidex-meta`: the control plane puts it on the seeds it
+/// generates (spec/33-agent-sandboxes.md D26).
+pub const GUEST_AGENT: &str = "/usr/local/share/glidex/glidex-agent";
+
 /// The device QEMU's vsock opens.
 pub const VHOST_VSOCK: &str = "/dev/vhost-vsock";
 

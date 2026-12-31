@@ -1,0 +1,12 @@
+[Unit]
+Description=glidex guest agent (asks the host over vsock; spec/33 D26)
+After=local-fs.target
+
+[Service]
+ExecCondition=/usr/local/sbin/glidex-agent --check
+ExecStart=/usr/local/sbin/glidex-agent
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
