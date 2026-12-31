@@ -79,31 +79,31 @@ The commands look like this:
 # bao auth enable -path=jwt jwt   (once, if the mount doesn't exist yet)
 bao write auth/jwt/config - <<'GLIDEX'
 {
-  "bound_issuer": "https://glidex.example.com/d/local",
-  "oidc_discovery_url": "https://glidex.example.com/d/local"
+  "oidc_discovery_url": "https://glidex.example.com/d/local",
+  "bound_issuer": "https://glidex.example.com/d/local"
 }
 GLIDEX
 bao write auth/jwt/role/acme-web - <<'GLIDEX'
 {
+  "role_type": "jwt",
+  "user_claim": "sub",
   "bound_audiences": [
     "vault.example.com"
   ],
-  "bound_claims": {
-    "/glidex/project": "web",
-    "/glidex/tenant": "acme"
-  },
   "bound_claims_type": "string",
+  "bound_claims": {
+    "/glidex/tenant": "acme",
+    "/glidex/project": "web"
+  },
   "claim_mappings": {
-    "/glidex/project": "project",
     "/glidex/tenant": "tenant",
+    "/glidex/project": "project",
     "/glidex/vm/name": "vm_name"
   },
-  "role_type": "jwt",
   "token_policies": [
     "acme-web"
   ],
-  "token_ttl": 900,
-  "user_claim": "sub"
+  "token_ttl": 900
 }
 GLIDEX
 ```
