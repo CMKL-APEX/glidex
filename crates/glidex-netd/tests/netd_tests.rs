@@ -924,6 +924,7 @@ fn on_behalf_of_is_accepted_and_optional() {
 
 use glidex_ovs::uplink::{UplinkKind, UplinkSpec};
 
+const LINK_UP: &str = "ip link set dev gxup0 up";
 const UP_BRIDGE: &str = r#"{"data":[["gxbr-up","system",["map",[["glidex-owner","glidex"],["glidex-role","bridge"]]],["set",[]]]],"headings":["name","datapath_type","external_ids","ports"]}"#;
 
 fn uplink_exec(nic_addr: bool, gateway_ok: bool) -> Arc<RecordingExec> {
@@ -1021,16 +1022,20 @@ fn free_nic_becomes_active_uplink() {
     let netd = up_netd(exec.clone(), &dir, Duration::from_secs(60));
     let res = ensure(&netd, kernel_uplink(false), false).unwrap();
     assert_eq!(res.phase, UplinkPhase::Active);
+    assert!(exec.calls().iter().any(|c| c == LINK_UP));
     assert!(
         exec.calls()
             .iter()
             .any(|c| c.starts_with("ovs-vsctl --may-exist add-port gxbr-up gxup0"))
     );
-    // Idempotent.
+    // Repeating the request brings the NIC back up without adding the port again.
+    exec.clear_calls();
     assert_eq!(
         ensure(&netd, kernel_uplink(false), false).unwrap().phase,
         UplinkPhase::Active
     );
+    assert!(exec.calls().iter().any(|c| c == LINK_UP));
+    assert!(!exec.calls().iter().any(|c| c.contains("add-port")));
     // A bridge with uplinks can't be deleted.
     assert_eq!(
         netd.handle(
@@ -1043,6 +1048,31 @@ fn free_nic_becomes_active_uplink() {
         .code(),
         "conflict"
     );
+}
+
+#[test]
+fn kernel_uplink_is_brought_up_again_at_start() {
+    let dir = TempDir::new().unwrap();
+    {
+        let netd = up_netd(uplink_exec(false, true), &dir, Duration::from_secs(60));
+        ensure(&netd, kernel_uplink(false), false).unwrap();
+    }
+    let exec = uplink_exec(false, true);
+    let report = restarted(exec.clone(), &dir).reconcile_startup();
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(exec.calls().iter().any(|c| c == LINK_UP));
+}
+
+#[test]
+fn failed_link_up_leaves_no_uplink() {
+    let dir = TempDir::new().unwrap();
+    let exec = uplink_exec(false, true);
+    let netd = up_netd(exec.clone(), &dir, Duration::from_secs(60));
+    exec.on(LINK_UP, Output::failed(1, "device busy"));
+    let err = ensure(&netd, kernel_uplink(false), false).unwrap_err();
+    assert_eq!(err.code(), "command_failed");
+    assert!(!exec.calls().iter().any(|c| c.contains("add-port")));
+    assert!(uplinks(&netd).is_empty());
 }
 
 #[test]
@@ -1062,7 +1092,7 @@ fn in_use_nic_needs_migrate_and_confirm() {
         !exec
             .calls()
             .iter()
-            .any(|c| c.contains("add-port gxbr-up gxup0")),
+            .any(|c| c == LINK_UP || c.contains("add-port gxbr-up gxup0")),
         "nothing changed"
     );
 }
@@ -1080,6 +1110,10 @@ fn migration_is_pending_until_committed_with_the_token() {
         exec.calls()
             .contains(&"ip addr replace 192.0.2.10/24 dev gxbr-up".to_string())
     );
+
+    exec.clear_calls();
+    ensure(&netd, kernel_uplink(true), true).unwrap();
+    assert!(!exec.calls().iter().any(|c| c == LINK_UP));
 
     let err = netd
         .handle(
@@ -1710,6 +1744,9 @@ fn a_migration_that_fails_at_start_is_rolled_back_held_and_reapplied() {
             .any(|c| c.starts_with("ovs-vsctl --may-exist add-port gxbr-up gxup0")),
         "not re-added"
     );
+
+    ensure(&netd, kernel_uplink(true), true).unwrap();
+    assert!(!exec.calls().iter().any(|c| c == LINK_UP));
 
     // Re-applied: a fresh migration, pending a commit like the first time.
     let r: UplinkResult = serde_json::from_value(

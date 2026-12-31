@@ -2,7 +2,7 @@
 
 use crate::OvsError;
 use crate::bridge::{self, Datapath};
-use crate::exec::Exec;
+use crate::exec::{Cmd, Exec, Program};
 use crate::host::HostCapabilities;
 use crate::names::{MAX_IFNAME, validate_ifname, validate_name};
 use crate::nic;
@@ -182,6 +182,17 @@ pub fn check(exec: &dyn Exec, caps: &HostCapabilities, spec: &UplinkSpec) -> Res
     Ok(())
 }
 
+/// Bring a kernel uplink's interface administratively up.
+pub fn bring_up(exec: &dyn Exec, spec: &UplinkSpec) -> Result<(), OvsError> {
+    if let UplinkKind::Kernel { ifname } = &spec.kind {
+        exec.check(&Cmd::new(
+            Program::Ip,
+            ["link", "set", "dev", ifname.as_str(), "up"],
+        ))?;
+    }
+    Ok(())
+}
+
 /// Add the OVS port (after any DPDK driver binding, done by the caller).
 pub fn add_port(
     exec: &dyn Exec,
@@ -219,6 +230,9 @@ pub fn add_port(
         }
     }
     args.extend(tags);
+    // OVS does not bring a kernel NIC up. Fail before attaching the port
+    // if activation fails, so the caller can leave it unrecorded.
+    bring_up(exec, spec)?;
     vsctl::run(exec, args)
 }
 
@@ -382,14 +396,27 @@ mod tests {
         };
         add_port(&exec, &dpdk, Some("ixgbe")).unwrap();
         let calls = exec.calls();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[0], "ip link set dev gxup0 up");
         assert_eq!(
-            calls[0],
+            calls[1],
             "ovs-vsctl --may-exist add-port gxbr-up gxup0 -- set Interface gxup0 external_ids:glidex-owner=glidex external_ids:glidex-role=uplink external_ids:glidex-uplink=gxup0"
         );
-        assert!(calls[1].contains("type=afxdp options:xdp-mode=native options:n_rxq=4"));
+        assert!(calls[2].contains("type=afxdp options:xdp-mode=native options:n_rxq=4"));
         assert!(
-            calls[2].contains("type=dpdk options:dpdk-devargs=0000:41:00.0 options:n_rxq=2")
-                && calls[2].contains("external_ids:glidex-orig-driver=ixgbe")
+            calls[3].contains("type=dpdk options:dpdk-devargs=0000:41:00.0 options:n_rxq=2")
+                && calls[3].contains("external_ids:glidex-orig-driver=ixgbe")
         );
+    }
+
+    #[test]
+    fn activation_failure_does_not_attach_the_port() {
+        let exec = RecordingExec::new();
+        exec.on(
+            "ip link set dev gxup0 up",
+            Output::failed(1, "Cannot find device gxup0"),
+        );
+        assert!(add_port(&exec, &kernel(), None).is_err());
+        assert_eq!(exec.calls(), vec!["ip link set dev gxup0 up"]);
     }
 }

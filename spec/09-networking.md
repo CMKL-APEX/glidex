@@ -25,7 +25,7 @@ protocol/client library), control-plane `network.rs`; packaging in
 | M3 netd | yes | root netd, both sockets, peer-group auth, restart + reconcile |
 | M4 NAT | yes | `nat_network_e2e`: DHCP `10.88.0.2`, NAT to the host's gateway |
 | M5 installer + UI | yes (installer command list, UI builds) | UI through the Vite proxy; full installer run not done |
-| M6 bridged | yes | `bridged_uplink_e2e`: refused, rolled back, committed, VM on LAN, restored |
+| M6 bridged | Kernel NIC brought up on add, repeat and netd startup (recording executor) | `bridged_uplink_e2e`: refused, rolled back, committed, VM on LAN, restored. Test with an initially disabled NIC not run yet |
 | M7 DPDK / vhost-user | yes | `vhost_user_e2e` on OVS-DPDK 25.11.0 (no DPDK *NIC* uplink: no IOMMU on the test host) |
 | M8 AF_XDP + source build | yes | `afxdp_uplink_e2e` (generic mode, veth); the source build is unit-tested only |
 | M9 source routes (§8.6) | `glidex-ovs` `srcroute.rs` (plan, apply, report; 17 unit tests); netd: `source_routes` config and start check, `source_tables`/`arp_saved`, the start pass (before the OVS check), the `ip monitor address` watcher and 60 s pass, `list_source_routes` (4 tests); the installer's `rt_protos.d` file; `GET /ovs/status` `source_routes` (API test) and the host page's **Ports that share a subnet** card (UI e2e, mocked) | `in_a_network_namespace` (ignored, root, Linux 6.8): two veth ports in one subnet with strict filtering, each address answers out of its own port, without its rule the second address's pings are dropped, ARP settings set and restored. The netd binary in a namespace (2026-11-03): rules at start, a new address's rule within a second, a removed address's rule deleted, `list_source_routes` over the socket. On the HGX host (2026-11-04, main at `3f9bdf0`; Linux 6.8, eight IPoIB ports in one /24, `rp_filter` 2): before, every address's traffic left by one port; with the subnet in `netd.json`, the start pass added eight tables (4200–4207) and rules, `ip route get` and pings to a peer (20 from each address, all answered) left by each address's own port, a rule deleted by hand was back within 30 s, and `list_source_routes` reported every address `ok`. hyperstor's `check` passes but has no endpoints there, so its rule check didn't run. Strict (2026-11-05, netd from main at `3f9bdf0`, `conf/all` 0 and the IPoIB ports 1 for the test, then back to 2): with the rules, 10 pings from each of the eight addresses all answered and no reverse-path drops; with an address's rule deleted (three addresses), 0 of 10 answered and 10 drops each |
@@ -717,11 +717,13 @@ changes nothing else).
 
 | Kind | Commands |
 |---|---|
-| `Kernel` | `add-port <br> <ifname>` + tags |
+| `Kernel` | `ip link set dev <ifname> up`, then `add-port <br> <ifname>` + tags |
 | `Afxdp` | `add-port <br> <ifname> -- set Interface <ifname> type=afxdp options:xdp-mode=<mode> options:n_rxq=<n>` + tags |
 | `Dpdk` | read `/sys/bus/pci/devices/<bdf>/driver` → record; write `vfio-pci` to `driver_override`; write `<bdf>` to `driver/unbind`, then to `/sys/bus/pci/drivers_probe`; `add-port <br> <name> -- set Interface <name> type=dpdk options:dpdk-devargs=<bdf> options:n_rxq=<n>` + tags |
 
-`delete_uplink` reverses; for DPDK it clears `driver_override` (writes
+Repeating `ensure_uplink` for the same active kernel uplink brings the
+NIC up again. `delete_uplink` removes the port without bringing the
+kernel NIC down. For DPDK it clears `driver_override` (writes
 `\n`) and re-probes so the recorded driver binds again. `UplinkState`
 reports `Interface.error`, `link_state`, and for AF_XDP the effective
 XDP mode **(verify** which `ovs-appctl` command reports it**)**, since

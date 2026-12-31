@@ -187,8 +187,13 @@ gxctl uplink-add gxbr-up --kernel eno2
 gxctl uplink-add gxbr-fast --afxdp enp65s0f0 --xdp-mode native --rxq 4
 gxctl uplink-add gxbr-fast --dpdk 0000:41:00.0 --name up0 --rxq 2
 gxctl uplinks gxbr-up                # list a bridge's uplinks
-gxctl uplink-rm gxbr-up eno2         # remove it; the NIC is restored
+gxctl uplink-rm gxbr-up eno2         # remove the uplink
 ```
+
+For a kernel uplink, `glidex-netd` brings the NIC up when you add the
+uplink and when netd restores it at startup. If the NIC is disabled,
+repeat the same `gxctl uplink-add` for the active uplink to bring it
+back up. Removing the uplink does not bring the NIC down.
 
 `--xdp-mode` is `best_effort` (default), `native`,
 `native_with_zerocopy` or `generic`. `--rxq` is 1–64. A NIC used by a
