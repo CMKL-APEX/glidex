@@ -469,7 +469,7 @@ async fn main() {
         for s in servers {
             let _ = s.await;
         }
-        return;
+        glidex_control_plane::restart::exit();
     }
 
     print_status("Loading authorization policies");
@@ -655,10 +655,7 @@ async fn main() {
     if let Err(e) = vm_manager.database().checkpoint() {
         tracing::warn!("the state's checkpoint at shutdown failed: {e}");
     }
-    // Asked to come back in another mode (now a cluster agent).
-    if glidex_control_plane::restart::is_requested() {
-        std::process::exit(glidex_control_plane::restart::EXIT_CODE);
-    }
+    glidex_control_plane::restart::exit();
 }
 
 async fn shutdown_signal() {
