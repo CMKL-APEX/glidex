@@ -916,8 +916,10 @@ One round of the disk controller, on the node that works on the disk
 1. A VM still claims it, or an operation runs on it: wait, as now
    (10-images.md §6.5, S29).
 2. Remove its storage under the volume lock (S16). Every driver's
-   `delete_volume` already takes a missing volume as removed, so a round
-   after a crash or a lost answer is safe.
+   `delete_volume` takes a missing volume as removed, so a round after a
+   crash or a lost answer is safe. A file datastore whose `disks/`
+   directory isn't there (its filesystem isn't mounted) can't tell, and
+   the removal fails.
 3. **Removed:** delete the record and its events.
 4. **Failed:** set `Ready=False/DeleteFailed` with the driver's message
    and try again later (S42). The record is written, and one warning
@@ -925,9 +927,10 @@ One round of the disk controller, on the node that works on the disk
    fill the store. The wait is in memory: a restarted control plane
    tries at once.
 
-`DELETE /disks/{id}` runs the first round itself: `204` when the disk is
-gone, else `202` with the disk, whose condition says why. Asking again
-runs a round at once.
+`DELETE /disks/{id}` on the node that works on the disk runs the first
+round itself, or waits for the one the controller has begun: `204` when
+the disk is gone, else `202` with the disk, whose condition says why.
+Asking again there tries at once.
 
 **Giving up (S45).** The server that is asked drops the record. A round
 running elsewhere at that moment doesn't write the record back (as for a
@@ -949,10 +952,10 @@ needed.
 
 | Task | Content |
 |---|---|
-| 1 | The disk controller's deletion round, its backoff and condition; the leader's condition when no node reaches the datastore; attaching a disk being deleted refused (S42, S44) |
+| 1 | The disk controller's deletion round, its backoff and condition; the leader's condition when no node reaches the datastore; attaching a disk being deleted refused (S42, S44). **Implemented**, with its unit tests and a cluster test of a shared datastore that goes away and comes back |
 | 2 | A VM's own disks (S43), with the store's checks on what a VM's node may write (`cluster/sync.rs`) |
 | 3 | `leave_storage`: the proto field, REST, its Cedar action with step-up, gxctl, audit (S45) |
-| 4 | The Disks page shows why a disk is still there; user and operator docs |
+| 4 | The Disks page shows why a disk is still there; the operator docs on storage that stays away |
 
 **Tests:** on a driver that fails and then succeeds: a disk's deletion;
 a VM's own disk, whose VM goes at once; a restart in between; a volume
@@ -1630,7 +1633,7 @@ described below; fix 5 is part of S2.
 | S7 | The CSI adapter, **only if the §12.3 gate is met** | S6 |
 | S8 | The `hyperstor` driver (§11.2, S20–S24): enrollment, volumes, images as cloned volumes, vhost-user disks for both hypervisors. **Implemented** (§11.2 as built). | S3, hyperstor HS3 |
 | S9 | hyperstor host certificates for VM nodes (§11.2.1, S36–S40, glidex#665 part 1): host tokens from glidex, the node's host name in its status, the warning, the docs. **Implemented:** S36–S39 (tasks 2–4 and 6, glidex#667), S40 (task 5, with hyperstor#440's `identity` in `hello`). | S8, hyperstor D375 (D382 for a realm-bound identity) |
-| S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). **Not built.** | S8 |
+| S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). Task 1 of 4 implemented. | S8 |
 | — | Per-datastore quotas (S15): queued, no milestone yet | S2 |
 
 ## 17. Questions

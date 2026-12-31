@@ -471,8 +471,16 @@ disk that is still being made (a create that is copying, or retrying
 after a failure) can be deleted: the delete is taken, and the disk goes
 once the running attempt ends. A disk busy with a resize, move or
 root-partition extension refuses it (`409 conflict`, *disk … is busy
-(…)*). A
-root disk that was created along with a VM is deleted with the VM,
+(…)*).
+
+The disk is gone from the list once its file or volume is. If that can't
+be removed now (its datastore is away, say), the disk stays, marked
+**deleting**, with the reason in its `Ready` condition and its events,
+and Glidex tries again, at most 5 minutes apart, until it is gone.
+Deleting it again usually tries at once. Until then it keeps its name,
+counts against the project's disk quota and can't be attached to a VM.
+
+A root disk that was created along with a VM is deleted with the VM,
 unless you delete the VM with `--keep-disk` (in the web UI, **Keep disk**
 in the delete dialog); a kept disk is then like any other and can be
 deleted. The VM's page lists its disks and marks that one *deleted with

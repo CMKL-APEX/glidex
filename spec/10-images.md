@@ -685,16 +685,14 @@ default), but some do not (AlmaLinux sets `growpart` off in
   create runs on it; during a create it is recorded, and the disk is
   deleted once that attempt ends ([24-storage.md](24-storage.md) S29);
 - otherwise records `deletion_requested_at` and runs the disk controller
-  at once, which deletes the record first, then the file. If the file
-  cannot be removed, this is logged and the file stays behind as an
-  orphan (§2). The call returns `204` once the record is gone (normally
-  at once), or `202` with the disk (`deleting: true`) when an operation
-  on it has to finish first.
-
-  **To change with S10** ([24-storage.md](24-storage.md) S42–S45, §8.4;
-  not built yet): the file or volume goes first, then the record. If it
-  can't be removed, the disk stays, `deleting: true`, with the reason in
-  its `Ready` condition, and glidex tries again until it is gone.
+  at once, which removes the file or volume first, then the record. If
+  it can't be removed, the disk stays, `deleting: true`, with the reason
+  in its `Ready` condition (`DeleteFailed`), and is tried again until it
+  is gone ([24-storage.md](24-storage.md) S42, §8.4). The call returns
+  `204` once the record is gone (normally at once), or `202` with the
+  disk when that failed or an operation on it has to finish first. A VM's
+  own disk, deleted with it, still goes record first (S43, not built
+  yet).
 
   In a cluster, a disk on a node-local datastore that no VM has placed
   yet is bound to no node, so no node's controller acts on it, and it

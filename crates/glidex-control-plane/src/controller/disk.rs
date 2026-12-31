@@ -19,6 +19,24 @@ type Next = Result<Option<Duration>, VmManagerError>;
 const NOT_READY_FIRST: Duration = Duration::from_secs(3);
 const NOT_READY_MAX: Duration = Duration::from_secs(60);
 
+/// A deleted disk whose storage can't be removed is tried again after
+/// this, then twice as long each time, up to [`DELETE_RETRY_MAX`]
+/// (spec/24-storage.md S42).
+const DELETE_RETRY_FIRST: Duration = Duration::from_secs(5);
+const DELETE_RETRY_MAX: Duration = Duration::from_secs(300);
+
+/// The `Ready` condition's reason on a deleted disk whose storage couldn't
+/// be removed (spec/24-storage.md S42).
+pub(crate) const DELETE_FAILED: &str = "DeleteFailed";
+
+/// Whether `d`'s storage couldn't be removed when it was last tried.
+pub(crate) fn delete_failed(d: &Disk) -> bool {
+    d.deletion_requested_at.is_some()
+        && d.conditions
+            .iter()
+            .any(|c| c.kind == "Ready" && c.reason == DELETE_FAILED)
+}
+
 /// How often a mover looks for a cancel of the move it copies, and at its
 /// copy's progress.
 const CANCEL_LOOK: Duration = Duration::from_millis(500);
@@ -348,11 +366,32 @@ impl VmManager {
             tracing::info!(disk = %disk.name, "disk deleted (never bound to a node)");
             return Ok(None);
         }
+        // No node reaches its datastore, and none works on it: nobody would
+        // say why it is still there (S42).
+        if disk.deletion_requested_at.is_some()
+            && self.cluster().is_some()
+            && self.store.database().can_write()
+            && self.images.is_shared(&disk)
+            && !self.has_live_worker(&disk)
+            && self.pick_worker(&disk).await.is_none()
+        {
+            if !delete_failed(&disk) {
+                self.record_delete_failed(
+                    &disk.id,
+                    format!(
+                        "no node reaches datastore {} now",
+                        self.datastore_name(&disk.datastore)
+                    ),
+                )?;
+            }
+            return Ok(Some(Duration::from_secs(30)));
+        }
         if !self.is_local_disk(&disk) {
             return Ok(None);
         }
 
-        // Deletion: record first, then the file (10-images.md §6.5).
+        // Deletion: the file or volume, then the record (spec/24-storage.md
+        // §8.4).
         if disk.deletion_requested_at.is_some() {
             if let Some(vm) = Self::disk_claimed_by(&*self.vms.read().await, &disk.id, None) {
                 let mut d = disk;
@@ -366,18 +405,7 @@ impl VmManager {
                 self.images.put_disk(&d)?;
                 return Ok(Some(Duration::from_secs(5)));
             }
-            if self.images.busy_op(&disk.id).is_some() {
-                return Ok(Some(Duration::from_secs(1)));
-            }
-            self.store.commit(Commit {
-                delete_disks: vec![disk.id.as_str()],
-                ..Default::default()
-            })?;
-            let _ = self.store.delete_events(&event_key("disk", &disk.id));
-            self.images.uncache_disk(&disk.id);
-            self.images.remove_disk_file(&disk);
-            tracing::info!(disk = %disk.name, "disk deleted");
-            return Ok(None);
+            return self.delete_round(disk).await;
         }
 
         // A move to another datastore, by its mover (spec/24-storage.md §8.3).
@@ -394,6 +422,95 @@ impl VmManager {
                 self.ready_round(disk).await
             }
         }
+    }
+
+    /// Whether the node recorded as working on shared disk `d` is ready.
+    fn has_live_worker(&self, d: &Disk) -> bool {
+        let Some(w) = &d.worker else { return false };
+        self.nodes()
+            .get(w)
+            .ok()
+            .flatten()
+            .is_some_and(|n| !n.status.phase.is_tombstone() && n.status.ready == Tristate::True)
+    }
+
+    /// One try at deleting `disk`, which nothing uses: its storage, then
+    /// its record. Storage that can't be removed keeps the record, with
+    /// why, and is tried again later (spec/24-storage.md S42, §8.4).
+    async fn delete_round(&self, disk: Disk) -> Next {
+        if delete_failed(&disk) {
+            // Each failure writes the record, and that write queues it.
+            if let Some(left) = self.disk_retry_left(&disk.id) {
+                return Ok(Some(left));
+            }
+        } else {
+            // A wait its create left isn't its deletion's.
+            self.disk_retry.lock().unwrap().remove(&disk.id);
+        }
+        let Ok(_guard) = self.images.begin(&disk.id, "delete") else {
+            return Ok(Some(Duration::from_secs(1)));
+        };
+        let (images, d) = (self.images.clone(), disk.clone());
+        let removed = tokio::task::spawn_blocking(move || images.remove_disk_storage(&d))
+            .await
+            .map_err(|e| ImageError::Io(e.to_string()))?;
+        if let Err(e) = removed {
+            if !self.record_delete_failed(&disk.id, e.to_string())? {
+                return Ok(None);
+            }
+            return Ok(Some(self.disk_retry_after(
+                &disk.id,
+                DELETE_RETRY_FIRST,
+                DELETE_RETRY_MAX,
+            )));
+        }
+        self.store.commit(Commit {
+            delete_disks: vec![disk.id.as_str()],
+            ..Default::default()
+        })?;
+        let _ = self.store.delete_events(&event_key("disk", &disk.id));
+        self.images.uncache_disk(&disk.id);
+        self.disk_retry.lock().unwrap().remove(&disk.id);
+        tracing::info!(disk = %disk.name, "disk deleted");
+        Ok(None)
+    }
+
+    /// Say on deleted disk `id` why its storage is still there. Written,
+    /// with one event, only when `why` is new, so that a long outage
+    /// doesn't fill the store. `false` when the record is gone, which isn't
+    /// written back.
+    fn record_delete_failed(&self, id: &str, why: String) -> Result<bool, VmManagerError> {
+        let mut d = match self.images.get_disk(id) {
+            Ok(d) => d,
+            Err(ImageError::NotFound(_)) => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let message = format!("its storage couldn't be removed: {why}");
+        if delete_failed(&d)
+            && d.conditions
+                .iter()
+                .any(|c| c.kind == "Ready" && c.message == message)
+        {
+            return Ok(true);
+        }
+        tracing::warn!(disk = %d.name, id = %d.id, datastore = %d.datastore, "deleting the disk: {message}");
+        set_cond(
+            &mut d.conditions,
+            "Ready",
+            Tristate::False,
+            DELETE_FAILED,
+            message.clone(),
+        );
+        self.put_disk_with_event(
+            &d,
+            Some(Event::new(
+                "controller",
+                EventKind::Warning,
+                DELETE_FAILED,
+                message,
+            )),
+        )?;
+        Ok(true)
     }
 
     /// Copy the disk to its new datastore, record it there, remove the old
@@ -1465,6 +1582,125 @@ mod tests {
             m.images.get_disk("dc")
         );
         assert!(!path.exists(), "no file made for it: {}", path.display());
+    }
+
+    /// A manager on a temporary database, with ready disk `id`, being
+    /// deleted, whose file can't be removed: a directory is in its place.
+    fn stuck(dir: &std::path::Path, id: &str) -> (std::sync::Arc<VmManager>, std::path::PathBuf) {
+        let m = VmManager::with_db_path(dir.join("t.db")).unwrap();
+        let mut d = Disk::new(
+            id.into(),
+            id.into(),
+            "p".into(),
+            DiskFormat::Raw,
+            4 << 20,
+            DiskOrigin::Blank,
+        );
+        d.phase = DiskPhase::Ready;
+        m.images.put_disk(&d).unwrap();
+        let path = m.images.disk_path(&d);
+        std::fs::create_dir_all(&path).unwrap();
+        (m, path)
+    }
+
+    fn ready_reason(m: &VmManager, id: &str) -> (String, String) {
+        let d = m.images.get_disk(id).unwrap();
+        let c = d.conditions.iter().find(|c| c.kind == "Ready").unwrap();
+        (c.reason.clone(), c.message.clone())
+    }
+
+    /// A deleted disk whose storage can't be removed keeps its record, with
+    /// why, written and noted once however often it is tried; it can't be
+    /// used meanwhile; and it goes once its storage does (S42, S44, #994).
+    #[tokio::test]
+    async fn a_deleted_disk_stays_until_its_storage_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, path) = stuck(dir.path(), "dd");
+        m.delete_disk("dd").await.unwrap();
+        let first = m.images.get_disk("dd").unwrap();
+        assert!(first.deletion_requested_at.is_some());
+        assert!(delete_failed(&first), "{:?}", first.conditions);
+        assert!(ready_reason(&m, "dd").1.contains("couldn't be removed"));
+
+        // It can't be given to a VM.
+        let e = m
+            .attachable_disk_in(&Default::default(), "dd", "p", None)
+            .unwrap_err();
+        assert!(e.to_string().contains("is being deleted"), "{e}");
+
+        // Not again before its wait is up, however often it is queued.
+        let left = m.reconcile_disk("dd").await.unwrap().unwrap();
+        assert!(left <= DELETE_RETRY_FIRST, "{left:?}");
+        // Asked again: tried at once, and nothing new is written.
+        for _ in 0..3 {
+            m.delete_disk("dd").await.unwrap();
+        }
+        assert_eq!(m.images.get_disk("dd").unwrap(), first);
+        let events = m.object_events("disk", "dd").unwrap();
+        let failed = events.iter().filter(|e| e.reason == DELETE_FAILED).count();
+        assert_eq!(failed, 1, "{events:?}");
+
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"data").unwrap();
+        m.delete_disk("dd").await.unwrap();
+        assert!(matches!(
+            m.images.get_disk("dd"),
+            Err(ImageError::NotFound(_))
+        ));
+        assert!(!path.exists(), "its file went too");
+    }
+
+    /// The waits between tries double, up to five minutes.
+    #[tokio::test]
+    async fn a_failed_deletion_waits_longer_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, _path) = stuck(dir.path(), "dw");
+        m.delete_disk("dw").await.unwrap();
+        let mut waits = vec![];
+        for _ in 0..8 {
+            // Its wait is up.
+            m.disk_retry.lock().unwrap().get_mut("dw").unwrap().0 = std::time::Instant::now();
+            let d = m.images.get_disk("dw").unwrap();
+            waits.push(m.delete_round(d).await.unwrap().unwrap().as_secs());
+        }
+        assert_eq!(waits, [10, 20, 40, 80, 160, 300, 300, 300]);
+    }
+
+    /// A control plane that stopped before the storage was gone, or between
+    /// the storage and the record, finishes the deletion when it is back.
+    #[tokio::test]
+    async fn a_deletion_goes_on_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, path) = stuck(dir.path(), "dr");
+        m.delete_disk("dr").await.unwrap();
+        assert_eq!(ready_reason(&m, "dr").0, DELETE_FAILED);
+        drop(m);
+        // Its storage is gone already: that counts as removed.
+        std::fs::remove_dir(&path).unwrap();
+        let m = VmManager::with_db_path(dir.path().join("t.db")).unwrap();
+        assert!(m.images.get_disk("dr").is_ok(), "the record outlived it");
+        m.reconcile_disk("dr").await.unwrap();
+        assert!(m.images.get_disk("dr").is_err());
+    }
+
+    /// A round whose try fails after the record went (given up elsewhere)
+    /// doesn't write it back.
+    #[tokio::test]
+    async fn a_failed_deletion_doesnt_bring_back_a_dropped_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, _path) = stuck(dir.path(), "dg");
+        let mut d = m.images.get_disk("dg").unwrap();
+        d.deletion_requested_at = Some(1);
+        m.images.put_disk(&d).unwrap();
+        m.store
+            .commit(Commit {
+                delete_disks: vec!["dg"],
+                ..Default::default()
+            })
+            .unwrap();
+        m.images.uncache_disk("dg");
+        assert_eq!(m.delete_round(d).await.unwrap(), None);
+        assert!(m.images.get_disk("dg").is_err());
     }
 
     /// A round after a cancel (spec/34-operations.md D26): pending, it ends

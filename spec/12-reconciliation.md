@@ -962,7 +962,7 @@ Creating | Ready | Resizing | Missing | Failed`), `actual_size_bytes`,
 `partitions`, `free_tail_bytes`, `pending_growpart`,
 `applied_extend_root_seq`, `attached_to` (mirrors the claim), conditions
 `Ready` (`Converged`, `ImageNotReady`, `Busy`, `ResizePending`,
-`ResizeInvalid`, `ToolUnavailable`, `IoError`, `FileMissing`).
+`ResizeInvalid`, `ToolUnavailable`, `IoError`, `FileMissing`, `DeleteFailed`).
 
 - **Create.** `Pending` until the source image is `Ready`, then today's
   temp-file + rename. A crash mid-create leaves `Creating` and the
