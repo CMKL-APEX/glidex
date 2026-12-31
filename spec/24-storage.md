@@ -964,10 +964,17 @@ level is needed.
 a VM's own disk, whose VM goes at once; a restart in between; a volume
 already gone; the record's writes counted over many failures. In a
 cluster: a datastore no node reaches. Then `AbandonDisk`: refused
-before a failure and to a project's editor, and taken after one. On a
-host, not run yet: hyperstor's API made unreachable from the servers
-while a disk and a VM are deleted, then restored; both volumes end in
-hyperstor's trash.
+before a failure and to a project's editor, and taken after one.
+
+**Host check:** hyperstor's API made unreachable from the servers while a
+disk and a VM are deleted, then restored; both volumes end in hyperstor's
+trash. Refuse glidex's service user, on every server, both the management
+API (TCP 8849) and the cluster API (TCP 8850), which creates and deletes
+volumes: with only 8849 refused the volumes are simply deleted.
+
+| Date | Build | Hosts | Result |
+|---|---|---|---|
+| 2026-12-31 | main at #1004 (`1fe5347a`) | the two-server aarch64 test cluster, with its own hyperstor | **Passed.** With both ports refused, the VM's record went, and its root disk and the other disk stayed with `DeleteFailed` and the driver's connection error; attaching the deleting disk was refused (`409`). Refused for 3 min 5 s. Both records went 2 min 21 s after access came back, 5 min 15 s after the deletion, which is when the waits of S42 (5, 10, 20, 40, 80, 160 s) add up to; both volumes were then in the trash. An earlier round refused only 8849 and doesn't count. Not covered: a restart while the API is away, and `--leave-storage` |
 
 ## 9. Placement after creation: re-placing VMs
 
@@ -1636,7 +1643,7 @@ described below; fix 5 is part of S2.
 | S7 | The CSI adapter, **only if the §12.3 gate is met** | S6 |
 | S8 | The `hyperstor` driver (§11.2, S20–S24): enrollment, volumes, images as cloned volumes, vhost-user disks for both hypervisors. **Implemented** (§11.2 as built). | S3, hyperstor HS3 |
 | S9 | hyperstor host certificates for VM nodes (§11.2.1, S36–S40, glidex#665 part 1): host tokens from glidex, the node's host name in its status, the warning, the docs. **Implemented:** S36–S39 (tasks 2–4 and 6, glidex#667), S40 (task 5, with hyperstor#440's `identity` in `hello`). | S8, hyperstor D375 (D382 for a realm-bound identity) |
-| S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). **Implemented**; the host check isn't run yet. | S8 |
+| S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). **Implemented**; the host check passed on 2026-12-31. | S8 |
 | — | Per-datastore quotas (S15): queued, no milestone yet | S2 |
 
 ## 17. Questions
