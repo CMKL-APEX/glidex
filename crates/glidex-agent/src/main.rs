@@ -7,9 +7,12 @@
 //! The agent only asks: it never listens, and the host never connects to
 //! it (spec/29-workload-identity.md's *Out*).
 //!
-//! What it does with an answer comes with SB2's tasks: a VM id other than
-//! the one it last saw means the guest was restored as a fork, which the
-//! post-fork hook (D27) will act on; until then it is logged.
+//! An answer that says `fork` means this guest was restored from a
+//! checkpoint as another VM: the agent runs the post-fork hook (D27,
+//! `hook`) once for it, then reports it done (`POST /v1/agent/forked`),
+//! and the host brings the fork's NICs up.
+
+mod hook;
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -26,6 +29,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// The largest answer read.
 const MAX_ANSWER: u64 = 64 * 1024;
+/// How long to wait before asking again while the host still says
+/// `fork` for a fork whose hook has run.
+const AFTER_HOOK: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 5_000 });
+/// Where the guest's files are.
+const ROOT: &str = "/";
 
 struct Opts {
     check: bool,
@@ -79,14 +87,25 @@ fn main() {
         }
     }
     eprintln!("glidex-agent: asking vsock {}:{}", o.cid, o.port);
+    let guest = hook::Guest {
+        root: ROOT.into(),
+        system: true,
+    };
     let mut agent = Agent::default();
     let mut backoff = Duration::from_secs(1);
     loop {
         match wait(o.cid, o.port, agent.vm_id.as_deref()) {
             Ok(answer) => {
                 backoff = Duration::from_secs(1);
+                let first = agent.vm_id.as_deref() != Some(answer.vm_id.as_str());
                 if let Some(note) = agent.take(&answer) {
                     eprintln!("glidex-agent: {note}");
+                }
+                if first && let Err(e) = guest.generation(&answer.vm_id) {
+                    eprintln!("glidex-agent: /run/glidex/generation: {e}");
+                }
+                if let Some(f) = &answer.fork {
+                    agent.fork(f, &guest, || forked(o.cid, o.port));
                 }
             }
             Err(e) => {
@@ -103,6 +122,9 @@ fn main() {
 struct Agent {
     /// The VM the last answer named.
     vm_id: Option<String>,
+    /// The fork whose hook ran, and how: `Some(true)` reported,
+    /// `Some(false)` not yet, `None` failed (never reported).
+    hooked: Option<(String, Option<bool>)>,
 }
 
 /// One answer to `wait`.
@@ -110,6 +132,8 @@ struct Agent {
 struct Answer {
     vm_id: String,
     action: String,
+    /// With `action: fork`, what the hook needs.
+    fork: Option<hook::Fork>,
 }
 
 impl Agent {
@@ -125,7 +149,7 @@ impl Agent {
         };
         self.vm_id = Some(a.vm_id.clone());
         match a.action.as_str() {
-            "none" => note,
+            "none" | "fork" => note,
             other => Some(format!(
                 "{}the host asked for {other:?}, which this agent doesn't know",
                 note.map(|n| n + "; ").unwrap_or_default()
@@ -134,25 +158,84 @@ impl Agent {
     }
 }
 
+impl Agent {
+    /// The host says this VM is a fork whose hook is still to run: run it
+    /// once, then report it with `report` until that is taken. Meanwhile,
+    /// and after a failure, ask again only every few seconds.
+    fn fork(
+        &mut self,
+        f: &hook::Fork,
+        guest: &hook::Guest,
+        report: impl FnOnce() -> std::io::Result<()>,
+    ) {
+        let done = match &self.hooked {
+            Some((vm, state)) if *vm == f.vm_id => *state,
+            _ => {
+                eprintln!(
+                    "glidex-agent: fork: running the post-fork hook as {}",
+                    f.vm_id
+                );
+                let state = match guest.run(f) {
+                    Ok(()) => Some(false),
+                    Err(e) => {
+                        eprintln!("glidex-agent: fork: {e}; not reported, so its NICs stay held");
+                        None
+                    }
+                };
+                self.hooked = Some((f.vm_id.clone(), state));
+                state
+            }
+        };
+        if done == Some(false) {
+            match report() {
+                Ok(()) => {
+                    eprintln!("glidex-agent: fork: reported; its NICs come up");
+                    self.hooked = Some((f.vm_id.clone(), Some(true)));
+                    guest.network_up();
+                    return;
+                }
+                Err(e) => eprintln!("glidex-agent: fork: reporting: {e}"),
+            }
+        }
+        std::thread::sleep(AFTER_HOOK);
+    }
+}
+
 /// Ask metad once: `GET /v1/agent/wait[?since=<vm>]`.
 fn wait(cid: u32, port: u32, since: Option<&str>) -> std::io::Result<Answer> {
+    let query = since.map(|v| format!("?since={v}")).unwrap_or_default();
+    answer(&request(
+        cid,
+        port,
+        "GET",
+        &format!("/v1/agent/wait{query}"),
+    )?)
+}
+
+/// Report the post-fork hook done: `POST /v1/agent/forked`.
+fn forked(cid: u32, port: u32) -> std::io::Result<()> {
+    body(&request(cid, port, "POST", "/v1/agent/forked")?).map(|_| ())
+}
+
+/// One request to metad, and its raw response.
+fn request(cid: u32, port: u32, method: &str, path: &str) -> std::io::Result<Vec<u8>> {
     let mut s = connect(cid, port)?;
     set_read_timeout(&s, READ_TIMEOUT)?;
-    let query = since.map(|v| format!("?since={v}")).unwrap_or_default();
     write!(
         s,
-        "GET /v1/agent/wait{query} HTTP/1.1\r\n\
+        "{method} {path} HTTP/1.1\r\n\
          Host: 169.254.169.254\r\n\
          Metadata-Flavor: Glidex\r\n\
+         Content-Length: 0\r\n\
          Connection: close\r\n\r\n"
     )?;
     let mut raw = Vec::new();
     (&mut s).take(MAX_ANSWER).read_to_end(&mut raw)?;
-    answer(&raw)
+    Ok(raw)
 }
 
-/// The answer in an HTTP response, or why there is none.
-fn answer(raw: &[u8]) -> std::io::Result<Answer> {
+/// The JSON body of a 200 response, or why there is none.
+fn body(raw: &[u8]) -> std::io::Result<serde_json::Value> {
     let bad = |m: String| std::io::Error::other(m);
     let text = std::str::from_utf8(raw).map_err(|_| bad("an answer that isn't UTF-8".into()))?;
     let (head, body) = text
@@ -162,12 +245,22 @@ fn answer(raw: &[u8]) -> std::io::Result<Answer> {
     if status != "200" {
         return Err(bad(format!("metad answered {status}: {}", body.trim())));
     }
-    let v: serde_json::Value =
-        serde_json::from_str(body).map_err(|e| bad(format!("metad's answer: {e}")))?;
+    serde_json::from_str(body).map_err(|e| bad(format!("metad's answer: {e}")))
+}
+
+/// The answer in an HTTP response to `wait`, or why there is none.
+fn answer(raw: &[u8]) -> std::io::Result<Answer> {
+    let v = body(raw)?;
     let field = |k: &str| v[k].as_str().map(str::to_string);
+    let action = field("action").unwrap_or_else(|| "none".into());
+    let fork = match action.as_str() {
+        "fork" => Some(hook::Fork::parse(&v).map_err(std::io::Error::other)?),
+        _ => None,
+    };
     Ok(Answer {
-        vm_id: field("vm_id").ok_or_else(|| bad("an answer without vm_id".into()))?,
-        action: field("action").unwrap_or_else(|| "none".into()),
+        vm_id: field("vm_id").ok_or_else(|| std::io::Error::other("an answer without vm_id"))?,
+        action,
+        fork,
     })
 }
 
@@ -245,7 +338,8 @@ mod tests {
             answer(ok).unwrap(),
             Answer {
                 vm_id: "v1".into(),
-                action: "none".into()
+                action: "none".into(),
+                fork: None,
             }
         );
         let refused = b"HTTP/1.1 403 Forbidden\r\n\r\n{\"error\":\"only over vsock\"}";
@@ -266,6 +360,7 @@ mod tests {
         let ans = |vm: &str, action: &str| Answer {
             vm_id: vm.into(),
             action: action.into(),
+            fork: None,
         };
         assert_eq!(a.take(&ans("p", "none")).unwrap(), "this VM is p");
         assert_eq!(a.take(&ans("p", "none")), None);
@@ -274,6 +369,45 @@ mod tests {
         assert_eq!(a.vm_id.as_deref(), Some("f"));
         let n = a.take(&ans("f", "dance")).unwrap();
         assert!(n.contains("\"dance\""), "{n}");
+    }
+
+    /// A fork's hook runs once; its report is tried until taken, and the
+    /// hook isn't run again meanwhile.
+    #[test]
+    fn a_forks_hook_runs_once_and_is_reported() {
+        let root = std::env::temp_dir().join(format!("glidex-agent-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/hostname"), "p\n").unwrap();
+        let guest = hook::Guest {
+            root: root.clone(),
+            system: false,
+        };
+        let f = hook::Fork {
+            vm_id: "f".into(),
+            hostname: "f".into(),
+            nics: vec![],
+            random: vec![1; 64],
+            time_ns: 1,
+        };
+        let mut a = Agent::default();
+        a.fork(&f, &guest, || Err(std::io::Error::other("metad away")));
+        assert_eq!(a.hooked, Some(("f".into(), Some(false))));
+        std::fs::write(root.join("etc/hostname"), "changed since\n").unwrap();
+        a.fork(&f, &guest, || Ok(()));
+        assert_eq!(a.hooked, Some(("f".into(), Some(true))));
+        assert_eq!(
+            std::fs::read_to_string(root.join("etc/hostname")).unwrap(),
+            "changed since\n",
+            "not run again"
+        );
+        let mut asked = false;
+        a.fork(&f, &guest, || {
+            asked = true;
+            Ok(())
+        });
+        assert!(!asked, "reported once");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

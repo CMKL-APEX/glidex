@@ -139,6 +139,9 @@ impl VmManager {
             Err(why) => return self.fail_checkpoint(c, why).await,
         };
         c.phase = CheckpointPhase::Taking;
+        // Its forks' agents will run the hook only if this one is running
+        // (D27, D28).
+        c.guest_agent = self.agents.live(&vm.id);
         checkpoint::put_status(&self.database(), &c)
             .map_err(|e| VmManagerError::PersistenceError(e.to_string()))?;
 
@@ -378,6 +381,40 @@ impl VmManager {
                 .map(|fork| (crate::paths::vm_paths(&c.vm).vsock_socket, fork)),
         };
         Ok((ck_dir, mapping))
+    }
+
+    /// Fork `vm`'s NICs for its post-fork hook (spec/33-agent-sandboxes.md
+    /// D27): each one's MAC in its parent, as its guest still has it, and
+    /// its own. The parent's come from its checkpoint's `config.json`
+    /// (device `net<i>` is NIC `i`), the fork's from its status. Blocks.
+    pub fn fork_nic_macs(&self, vm: &Vm) -> Result<Vec<(String, String)>, String> {
+        let f = vm
+            .spec
+            .fork_of
+            .as_ref()
+            .ok_or_else(|| format!("VM {} isn't a fork", vm.name))?;
+        let data = self.db_path().parent().unwrap_or(std::path::Path::new("/"));
+        let saved: serde_json::Value =
+            std::fs::read_to_string(checkpoint::dir_of(data, &f.checkpoint).join("config.json"))
+                .map_err(|e| format!("its checkpoint's config.json: {e}"))
+                .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))?;
+        let mut out = Vec::new();
+        for net in saved["net"].as_array().into_iter().flatten() {
+            let (Some(id), Some(was)) = (net["id"].as_str(), net["mac"].as_str()) else {
+                continue;
+            };
+            let Some(index) = id.strip_prefix("net").and_then(|i| i.parse::<u8>().ok()) else {
+                continue;
+            };
+            let nic = vm
+                .status
+                .nics
+                .iter()
+                .find(|n| n.nic_index == index)
+                .ok_or_else(|| format!("its NIC {index} has no status yet"))?;
+            out.push((was.to_ascii_lowercase(), nic.mac.to_ascii_lowercase()));
+        }
+        Ok(out)
     }
 
     /// A fork's first launch (spec/33-agent-sandboxes.md §5.4, task 5b):

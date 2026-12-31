@@ -339,7 +339,7 @@ fn run_tool(cmd: &mut Command) -> Result<(), HypervisorError> {
 }
 
 /// Reduce a VM name to a valid RFC 1123 hostname label.
-fn sanitize_hostname(name: &str) -> String {
+pub(crate) fn sanitize_hostname(name: &str) -> String {
     let label: String = name
         .to_ascii_lowercase()
         .chars()

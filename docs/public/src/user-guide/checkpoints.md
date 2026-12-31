@@ -6,8 +6,8 @@ was, with its programs running and its files as they were, while the VM
 goes on. Agents use forks to try several paths from the same state, and
 people use them to copy a set-up machine without booting it again.
 
-This is the first stage of agent sandboxes (spec/33-agent-sandboxes.md,
-SB1). What it doesn't do yet is listed at the end of this page.
+This is agent sandboxes' first stages (spec/33-agent-sandboxes.md, SB1
+and part of SB2). What it doesn't do yet is listed at the end of this page.
 
 ## What can be checkpointed
 
@@ -70,7 +70,8 @@ ordinary VM in the same project:
 - **Configuration:** the VM's as it is now: vCPUs, memory, networks,
   restart policy.
 - **NICs:** on the same networks, with MACs of their own, and **held
-  down**: nothing goes in or out (below).
+  down**: nothing goes in or out until the fork has made itself its own
+  (below).
 - **Pylon:** a Pylon VM's forks register with `pylond` under their own
   ids and get cores from it as a booting VM does.
 - **First start:** restored from the checkpoint rather than booted.
@@ -101,9 +102,43 @@ the network it would talk as its parent. Its kernel's random number
 generator is reseeded as it resumes, if the guest has the `vmgenid`
 driver (Ubuntu's kernels do), but programs that seeded their own
 generator keep their parent's state. That is why glidex holds each of its NICs down: the port is
-plugged in but receives and forwards nothing until you bring it up.
+plugged in but receives and forwards nothing until it is brought up.
 
-Before you bring a NIC up, make the guest itself, from its
+### With the guest agent
+
+When the VM's guest agent, `glidex-agent`, was running as the checkpoint
+was taken, each fork does this itself within seconds of resuming. A VM
+gets the agent in its seed unless it was created with
+`--no-guest-agent`; one created before glidex had the agent has none
+(see [VMs](vms.md)). The agent, in the fork:
+
+- mixes 64 random bytes from the host into the kernel's generator;
+- sets each interface's MAC address to the fork's, drops the parent's
+  addresses, and changes netplan's MAC matches to follow;
+- writes a new `machine-id` and new SSH host keys, and restarts `ssh`;
+- sets the hostname to the fork's name (and its `127.0.1.1` line in
+  `/etc/hosts`);
+- sets the clock to the host's;
+- drops the parent's DHCP leases and neighbour entries;
+- writes the fork's VM id to `/run/glidex/generation`: a program that
+  keeps secrets of its own can watch that file and make new ones.
+
+It then tells glidex, which brings the fork's NICs up, and the fork asks
+for its own addresses. The API's `post_fork` on the fork says how it
+went: `pending` while glidex waits, `done` once its NICs are up, or
+`timed_out` if the agent hasn't reported within 60 s, and then its NICs
+stay held; bring them up by hand as below. Each change is also an event
+on the VM.
+
+Programs in the fork that seeded their own random generator, or hold
+tokens they were given, still have their parent's: the generation file
+is how they learn to start again.
+
+### Without it
+
+A fork of a VM whose agent wasn't running (one created before the agent,
+or with `--no-guest-agent`) keeps its NICs held, and its `post_fork` is
+`none`. Before you bring a NIC up, make the guest itself, from its
 [console](console.md):
 
 - set the interface's MAC address to the fork's (`gxctl get` shows it on
@@ -141,8 +176,9 @@ good, as they hold its snapshots.
 
 ## Not yet
 
-- A guest agent hook that gives a fork its own identity and brings its
-  network up (SB2). Until then, it is done by hand, as above.
+- `gxctl get` showing a fork's `post_fork`; checkpoints that freeze the
+  guest's filesystems; forks' shorter token lifetimes (SB2's remaining
+  tasks).
 - Families with a lifetime and their own quota, and keeping a fork
   (SB3).
 - Forks on another node (SB4).

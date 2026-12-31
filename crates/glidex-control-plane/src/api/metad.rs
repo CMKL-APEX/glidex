@@ -44,6 +44,8 @@ pub fn router(app: AppState) -> Router {
         .route("/v1/instance", post(instance))
         .route("/v1/identity", post(identity))
         .route("/v1/glidex/token", post(glidex_token))
+        .route("/v1/agent/wait", post(agent_wait))
+        .route("/v1/agent/forked", post(agent_forked))
         .layer(middleware::from_fn_with_state(app.clone(), only_metad))
         .with_state(app)
 }
@@ -220,6 +222,9 @@ pub enum Kind {
     Instance,
     Identity,
     GlidexToken,
+    /// A fork's agent ran the post-fork hook: bring its NICs up
+    /// (spec/33-agent-sandboxes.md D27).
+    Forked,
 }
 
 /// A question the leader answers for a node (`/cluster/v1/metadata`).
@@ -319,6 +324,9 @@ pub async fn leader_answer(app: &App, node: &str, q: &Question) -> Result<Value,
     if vm.status.placement.as_ref().map(|p| p.node.as_str()) != Some(node) {
         return Err(refused());
     }
+    if q.kind == Kind::Forked {
+        return forked_here(app, &vm).await;
+    }
     let resolved = issuer::vm_identity(app, &q.vm_id).await?;
     answer_here(app, &resolved, q)
 }
@@ -361,6 +369,119 @@ async fn identity(State(app): State<AppState>, Json(ask): Json<Ask>) -> Response
 /// `/v1/glidex/token`: a glidex token for the VM's service account (W6).
 async fn glidex_token(State(app): State<AppState>, Json(ask): Json<Ask>) -> Response {
     reply(app, ask, Kind::GlidexToken).await
+}
+
+/// The guest agent's VM, asked over vsock only (spec/33-agent-sandboxes.md
+/// D26): over the network, a fork's held port isn't there to ask from,
+/// and the agent's answers aren't the network's.
+async fn agent_vm(app: &App, ask: &Ask) -> Result<crate::models::Vm, super::ApiErr> {
+    if ask.peer.is_some() {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "the guest agent asks over vsock only",
+        ));
+    }
+    let id = vm_id_of(app, ask).await?;
+    app.manager
+        .get_vm(&id)
+        .await
+        .map_err(|_| unknown_vm("no running VM on this node has that id"))
+}
+
+/// A fork whose post-fork hook is still to run: its guest hasn't been
+/// seen running yet, or has and its agent hasn't reported (D27).
+fn hook_waiting(vm: &crate::models::Vm) -> bool {
+    vm.spec.fork_of.is_some()
+        && (vm.status.restore_pending
+            || vm.status.post_fork == Some(crate::models::PostFork::Pending))
+}
+
+/// `/v1/agent/wait` (D26, D27): what the guest agent asking is, and, in a
+/// fork whose hook is still to run, what it needs for it: each NIC's MAC
+/// as its guest has it (its parent's) and its own. metad adds the host's
+/// random bytes and time.
+async fn agent_wait(State(app): State<AppState>, Json(ask): Json<Ask>) -> Response {
+    let answer = async {
+        let vm = agent_vm(&app, &ask).await?;
+        app.manager.agents.seen(&vm.id);
+        let mut a = json!({
+            "vm_id": vm.id,
+            "hostname": crate::cloud_init::sanitize_hostname(&vm.name),
+        });
+        if hook_waiting(&vm) {
+            let manager = app.manager.clone();
+            let v = vm.clone();
+            let nics = tokio::task::spawn_blocking(move || manager.fork_nic_macs(&v))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r)
+                .map_err(|e| err(StatusCode::SERVICE_UNAVAILABLE, "fork_unreadable", e))?;
+            a["fork"] = json!({
+                "nics": nics.iter().map(|(was, mac)| json!({ "was": was, "mac": mac })).collect::<Vec<_>>(),
+            });
+        }
+        Ok::<_, super::ApiErr>(a)
+    };
+    match answer.await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `/v1/agent/forked` (D27): a fork's agent ran the hook. Its NICs held
+/// down come up, as the fork's own doing, where writes go (the leader in
+/// a cluster); its controller then records `post_fork: done`. A fork whose
+/// hook timed out is refused: its owner brings it up (`nic-up`).
+async fn agent_forked(State(app): State<AppState>, Json(ask): Json<Ask>) -> Response {
+    let answer = async {
+        let vm = agent_vm(&app, &ask).await?;
+        if !hook_waiting(&vm) {
+            let why = if vm.status.post_fork == Some(crate::models::PostFork::TimedOut) {
+                "its post-fork hook timed out: its owner brings its NICs up with nic-up"
+            } else {
+                "this VM isn't a fork waiting for its post-fork hook"
+            };
+            return Err(err(StatusCode::CONFLICT, "not_waiting", why));
+        }
+        let v = if app.auth.tenants.can_write() {
+            forked_here(&app, &vm).await?
+        } else {
+            let q = Question {
+                vm_id: vm.id.clone(),
+                kind: Kind::Forked,
+                audience: None,
+                ttl: None,
+            };
+            ask_leader(&app, &q).await?
+        };
+        app.manager.agents.report(&vm.id);
+        app.manager
+            .queue
+            .add(crate::controller::queue::Key::Vm(vm.id.clone()));
+        Ok::<_, super::ApiErr>(v)
+    };
+    match answer.await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Bring fork `vm`'s held NICs up, written here.
+async fn forked_here(app: &App, vm: &crate::models::Vm) -> Result<Value, super::ApiErr> {
+    if vm.spec.fork_of.is_none() {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "not_waiting",
+            "this VM isn't a fork",
+        ));
+    }
+    let n = app
+        .manager
+        .bring_held_nics_up(&vm.id, &format!("vm:{}", vm.id))
+        .await
+        .map_err(|e| err(StatusCode::CONFLICT, "nics_not_up", e.to_string()))?;
+    Ok(json!({ "nics_up": n }))
 }
 
 #[cfg(test)]

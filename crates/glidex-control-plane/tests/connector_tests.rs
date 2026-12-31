@@ -6250,4 +6250,35 @@ async fn metad_socket_answers_metad_alone_and_only_for_vm_ports() {
         let (s, _) = ask(uid, body).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
     }
+    // The guest agent's (spec/33-agent-sandboxes.md D26, D27): over vsock
+    // only, for a VM running here.
+    for path in ["/v1/agent/wait", "/v1/agent/forked"] {
+        let call = |uid: u32, body: Value| {
+            let mut req = Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            req.extensions_mut().insert(api::PeerUid(uid));
+            let router = router.clone();
+            async move {
+                let resp = router.oneshot(req).await.unwrap();
+                let status = resp.status();
+                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let (s, _) = call(uid + 1, json!({"cid": 3})).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{path}: not metad");
+        let (s, v) = call(uid, json!({"peer": "169.254.192.1"})).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{path}: over the network: {v}");
+        let (s, v) = call(uid, json!({"cid": 3})).await;
+        assert_eq!(
+            (s, v["error"].as_str()),
+            (StatusCode::NOT_FOUND, Some("unknown_vm")),
+            "{path}: {v}"
+        );
+    }
 }

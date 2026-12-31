@@ -317,8 +317,7 @@ The endpoint answers over two channels, at the same address:
   `glidex-agent`, which asks the host over the same vsock channel what to
   do; the host never connects to it. It is what makes a fork of the VM
   its own machine before its network comes up ([Checkpoints and
-  forks](checkpoints.md)); for now it only notes, in its journal, the VM
-  it runs in. To leave it out, create the VM with `"guest_agent": false`
+  forks](checkpoints.md)); its journal says what it did. To leave it out, create the VM with `"guest_agent": false`
   (`gxctl vm create --no-guest-agent`). In the guest, `systemctl status
   glidex-agent` shows it; it too starts only with a vsock device.
 - **Over the network**, for guests without the helper (an image whose

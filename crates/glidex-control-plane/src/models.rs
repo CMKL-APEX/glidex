@@ -554,6 +554,34 @@ pub struct ForkOf {
     pub root: String,
 }
 
+/// Where a fork's post-fork hook is (spec/33-agent-sandboxes.md D27,
+/// D28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostFork {
+    /// Its checkpoint's VM had no guest agent: its NICs stay held until
+    /// `nic-up` (D28).
+    #[serde(rename = "none")]
+    NoAgent,
+    /// Its guest runs, and its agent hasn't reported yet.
+    Pending,
+    /// Its agent reported the hook done, and its NICs were brought up.
+    Done,
+    /// No report within 60 s: its NICs stay held.
+    TimedOut,
+}
+
+impl PostFork {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PostFork::NoAgent => "none",
+            PostFork::Pending => "pending",
+            PostFork::Done => "done",
+            PostFork::TimedOut => "timed_out",
+        }
+    }
+}
+
 /// `status`: written only by the VM controller.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VmStatus {
@@ -571,6 +599,15 @@ pub struct VmStatus {
     /// runs, after which it boots from its disks like any VM (D12).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restore_pending: bool,
+    /// A fork's post-fork hook (spec/33-agent-sandboxes.md D27, D28): set
+    /// once its guest runs, from whether its checkpoint's VM had the guest
+    /// agent. Absent for a VM that isn't a fork, or a fork restored before
+    /// SB2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_fork: Option<PostFork>,
+    /// When `post_fork` became `pending` (unix s): it times out 60 s on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_fork_since: Option<u64>,
     /// Its hyperstor disks, attached on its node for it: detached once it
     /// has stopped (spec/24-storage.md §11.2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

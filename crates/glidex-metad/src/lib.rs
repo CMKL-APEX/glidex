@@ -102,6 +102,8 @@ pub enum Route {
     AgentWait {
         since: Option<String>,
     },
+    /// A fork's agent ran the post-fork hook (D27): a POST.
+    AgentForked,
 }
 
 /// The request's route, or why it is refused (§7).
@@ -111,8 +113,13 @@ pub fn route(
     query: Option<&str>,
     headers: &hyper::HeaderMap,
 ) -> Result<Route, (StatusCode, &'static str)> {
-    if method != Method::GET {
-        return Err((StatusCode::METHOD_NOT_ALLOWED, "only GET"));
+    // Only the agent's report is a POST: the rest only read.
+    let post = path.trim_end_matches('/') == "/v1/agent/forked";
+    if *method != if post { Method::POST } else { Method::GET } {
+        return Err((
+            StatusCode::METHOD_NOT_ALLOWED,
+            if post { "only POST" } else { "only GET" },
+        ));
     }
     if headers.contains_key("forwarded") || headers.contains_key("x-forwarded-for") {
         return Err((StatusCode::FORBIDDEN, "a forwarded request is refused"));
@@ -148,6 +155,7 @@ pub fn route(
         "/v1/agent/wait" => Ok(Route::AgentWait {
             since: q.get("since").filter(|v| !v.is_empty()).cloned(),
         }),
+        "/v1/agent/forked" => Ok(Route::AgentForked),
         _ => Err((StatusCode::NOT_FOUND, "no such endpoint; see /v1/")),
     }
 }
@@ -264,8 +272,10 @@ pub async fn handle<B>(
         }
         v
     };
-    if let Route::AgentWait { since } = &route {
-        return agent_wait(cfg, caller, since.as_deref()).await;
+    match &route {
+        Route::AgentWait { since } => return agent_wait(cfg, caller, since.as_deref()).await,
+        Route::AgentForked => return agent_forked(cfg, caller).await,
+        _ => {}
     }
     let (path, body) = match &route {
         Route::Index => {
@@ -273,7 +283,7 @@ pub async fn handle<B>(
                 StatusCode::OK,
                 "application/json",
                 Bytes::from(
-                    json!({ "endpoints": ["/v1/instance", "/v1/identity?audience=…[&ttl=…]", "/v1/glidex/token", "/v1/agent/wait[?since=…]"] })
+                    json!({ "endpoints": ["/v1/instance", "/v1/identity?audience=…[&ttl=…]", "/v1/glidex/token", "/v1/agent/wait[?since=…]", "/v1/agent/forked"] })
                         .to_string(),
                 ),
             );
@@ -284,7 +294,7 @@ pub async fn handle<B>(
             ask(json!({ "audience": audience, "ttl": ttl })),
         ),
         Route::GlidexToken => ("/v1/glidex/token", ask(json!({}))),
-        Route::AgentWait { .. } => unreachable!("answered above"),
+        Route::AgentWait { .. } | Route::AgentForked => unreachable!("answered above"),
     };
     match ask_control_plane(&cfg.control_plane, path, &body).await {
         Ok((status, bytes)) if status.is_success() && route_is_identity(&route) => {
@@ -306,11 +316,13 @@ pub async fn handle<B>(
     }
 }
 
-/// A guest agent's `wait` (spec/33-agent-sandboxes.md D26): only over
-/// vsock, where the VM is known by its device and its network may be held
-/// down. The answer names the VM; an agent that last saw another one was
-/// restored as a fork (D27). Nothing is asked of an agent yet, so a
-/// `since` that is this VM is held, then answered with nothing to do.
+/// A guest agent's `wait` (spec/33-agent-sandboxes.md D26, D27): only
+/// over vsock, where the VM is known by its device and a fork's network is
+/// held down. The answer names the VM and its hostname. In a fork whose
+/// post-fork hook is still to run it is `fork`, at once, with what the
+/// hook needs: the control plane's NICs, and here 64 random bytes and the
+/// host's time. Otherwise a `since` that is this VM is held, then
+/// answered with nothing to do.
 async fn agent_wait(cfg: &Config, caller: &Caller, since: Option<&str>) -> Response<Full<Bytes>> {
     if let Caller::Port(_) = caller {
         return error(
@@ -318,10 +330,13 @@ async fn agent_wait(cfg: &Config, caller: &Caller, since: Option<&str>) -> Respo
             "the guest agent asks over vsock only",
         );
     }
-    let vm_id = match ask_control_plane(&cfg.control_plane, "/v1/instance", &caller.ask()).await {
-        Ok((status, bytes)) if status.is_success() => serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|v| v["vm_id"].as_str().map(str::to_string)),
+    let mut a = match ask_control_plane(&cfg.control_plane, "/v1/agent/wait", &caller.ask()).await {
+        Ok((status, bytes)) if status.is_success() => {
+            match serde_json::from_slice::<Value>(&bytes) {
+                Ok(v) if v["vm_id"].is_string() => v,
+                _ => return error(StatusCode::BAD_GATEWAY, "the control plane named no VM"),
+            }
+        }
         Ok((status, bytes)) => return reply(status, "application/json", bytes),
         Err(e) => {
             tracing::warn!("the control plane: {e}");
@@ -331,17 +346,61 @@ async fn agent_wait(cfg: &Config, caller: &Caller, since: Option<&str>) -> Respo
             );
         }
     };
-    let Some(vm_id) = vm_id else {
-        return error(StatusCode::BAD_GATEWAY, "the control plane named no VM");
-    };
-    if since == Some(vm_id.as_str()) {
-        tokio::time::sleep(cfg.agent_hold).await;
+    if a["fork"].is_object() {
+        let random = match host_random() {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("/dev/urandom: {e}");
+                return error(StatusCode::SERVICE_UNAVAILABLE, "no random bytes");
+            }
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        a["fork"]["random"] = Value::from(random);
+        a["fork"]["time_ns"] = Value::from(now.as_nanos() as u64);
+        a["action"] = Value::from("fork");
+    } else {
+        if since.is_some() && since == a["vm_id"].as_str() {
+            tokio::time::sleep(cfg.agent_hold).await;
+        }
+        a["action"] = Value::from("none");
     }
     reply(
         StatusCode::OK,
         "application/json",
-        Bytes::from(json!({ "vm_id": vm_id, "action": "none" }).to_string()),
+        Bytes::from(a.to_string()),
     )
+}
+
+/// 64 bytes from the host's RNG, as hex: the fork's guest mixes them into
+/// its own (D27).
+fn host_random() -> std::io::Result<String> {
+    use std::io::Read;
+    let mut b = [0u8; 64];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// A fork's agent reports its post-fork hook done (D27): over vsock only;
+/// the control plane brings the fork's NICs up.
+async fn agent_forked(cfg: &Config, caller: &Caller) -> Response<Full<Bytes>> {
+    if let Caller::Port(_) = caller {
+        return error(
+            StatusCode::FORBIDDEN,
+            "the guest agent asks over vsock only",
+        );
+    }
+    match ask_control_plane(&cfg.control_plane, "/v1/agent/forked", &caller.ask()).await {
+        Ok((status, bytes)) => reply(status, "application/json", bytes),
+        Err(e) => {
+            tracing::warn!("the control plane: {e}");
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the control plane isn't answering",
+            )
+        }
+    }
 }
 
 fn route_is_identity(r: &Route) -> bool {
@@ -411,6 +470,14 @@ mod tests {
             route(&Method::POST, "/v1/instance", None, &ok)
                 .unwrap_err()
                 .0,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        assert_eq!(
+            route(&Method::POST, "/v1/agent/forked", None, &ok),
+            Ok(Route::AgentForked)
+        );
+        assert_eq!(
+            route(&get, "/v1/agent/forked", None, &ok).unwrap_err().0,
             StatusCode::METHOD_NOT_ALLOWED
         );
         assert_eq!(
@@ -529,18 +596,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("metad.sock");
         let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        // The control plane: `f2` is a fork whose hook is still to run.
         tokio::spawn(async move {
             loop {
                 let (s, _) = listener.accept().await.unwrap();
                 tokio::spawn(async move {
                     let svc = hyper::service::service_fn(
                         |req: Request<hyper::body::Incoming>| async move {
-                            assert_eq!(req.uri().path(), "/v1/instance");
+                            let path = req.uri().path().to_string();
                             let body = req.into_body().collect().await.unwrap().to_bytes();
                             let asked: Value = serde_json::from_slice(&body).unwrap();
                             let vm = asked["vm"].as_str().unwrap_or("by-cid").to_string();
+                            let answer = match (path.as_str(), vm.as_str()) {
+                                ("/v1/agent/wait", "f2") => json!({ "vm_id": vm, "hostname": "h",
+                                    "fork": { "nics": [{ "was": "02:00:00:00:00:01", "mac": "02:00:00:00:00:02" }] } }),
+                                ("/v1/agent/wait", _) => json!({ "vm_id": vm, "hostname": "h" }),
+                                ("/v1/agent/forked", _) => json!({ "nics_up": 1 }),
+                                (p, _) => panic!("asked {p}"),
+                            };
                             Ok::<_, std::convert::Infallible>(Response::new(Full::new(
-                                Bytes::from(json!({ "vm_id": vm }).to_string()),
+                                Bytes::from(answer.to_string()),
                             )))
                         },
                     );
@@ -563,26 +638,53 @@ mod tests {
                 .body(())
                 .unwrap()
         };
+        let forked = || {
+            Request::post("/v1/agent/forked")
+                .header("metadata-flavor", "Glidex")
+                .body(())
+                .unwrap()
+        };
+        let body = |r: Response<Full<Bytes>>| async move {
+            let b = r.into_body().collect().await.unwrap().to_bytes();
+            serde_json::from_slice::<Value>(&b).unwrap()
+        };
         let port = Caller::Port("169.254.192.3:40000".parse().unwrap());
         let r = handle(&cfg, &limiter, &port, wait("")).await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let r = handle(&cfg, &limiter, &port, forked()).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
 
-        let fork = Caller::Vm("f1".into());
+        let vm = Caller::Vm("f1".into());
         for q in ["", "?since=p1"] {
             let t = Instant::now();
-            let r = handle(&cfg, &limiter, &fork, wait(q)).await;
+            let r = handle(&cfg, &limiter, &vm, wait(q)).await;
             assert!(t.elapsed() < hold, "{q:?} answered at once");
             assert_eq!(r.status(), StatusCode::OK);
-            let body = r.into_body().collect().await.unwrap().to_bytes();
-            let v: Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(v, json!({ "vm_id": "f1", "action": "none" }));
+            assert_eq!(
+                body(r).await,
+                json!({ "vm_id": "f1", "hostname": "h", "action": "none" })
+            );
         }
         let t = Instant::now();
-        let r = handle(&cfg, &limiter, &fork, wait("?since=f1")).await;
+        let r = handle(&cfg, &limiter, &vm, wait("?since=f1")).await;
         assert!(t.elapsed() >= hold, "held while nothing changed");
         assert_eq!(r.status(), StatusCode::OK);
         let r = handle(&cfg, &limiter, &Caller::Cid(7), wait("")).await;
         assert_eq!(r.status(), StatusCode::OK, "a QEMU guest by its CID");
+
+        // A fork: answered at once, even for the VM it last saw, with what
+        // its hook needs; its report goes to the control plane.
+        let fork = Caller::Vm("f2".into());
+        let t = Instant::now();
+        let v = body(handle(&cfg, &limiter, &fork, wait("?since=f2")).await).await;
+        assert!(t.elapsed() < hold);
+        assert_eq!(v["action"], "fork");
+        assert_eq!(v["fork"]["nics"][0]["mac"], "02:00:00:00:00:02");
+        assert_eq!(v["fork"]["random"].as_str().unwrap().len(), 128);
+        assert!(v["fork"]["time_ns"].as_u64().unwrap() > 1_700_000_000_000_000_000);
+        let r = handle(&cfg, &limiter, &fork, forked()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(body(r).await, json!({ "nics_up": 1 }));
     }
 
     #[test]
