@@ -11,10 +11,11 @@
 //!   again, and deletes only what is still there.
 //! - After the driver starts, a port that trusts DSCP lists all 64 DSCPs,
 //!   the ones never mapped at priority 0.
-//! - Changing the PFC priorities takes the link down and up, so a bond's
+//! - Changing the PFC priorities can take the link down and up, so a bond's
 //!   members go one at a time, and never the last one that works.
-//! - The receive buffer the NIC sets aside for PFC can stay after PFC is
-//!   off again. [`observe`] doesn't read it and [`apply`] doesn't restore it.
+//! - Turning PFC on turns the NIC's link pause off, and turning PFC off
+//!   leaves it off. [`apply`] sets it back with `ethtool`, and the NIC then
+//!   puts its receive buffers back too.
 
 use crate::OvsError;
 use crate::exec::{Cmd, Exec, Output, Program, RecordingExec};
@@ -94,6 +95,9 @@ pub struct PortDcb {
     /// The driver's trust order; `None` when it (or this `dcb`) has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apptrust: Option<Vec<String>>,
+    /// Link pause, received and sent; `None` on a NIC without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<(bool, bool)>,
 }
 
 impl PortDcb {
@@ -112,6 +116,8 @@ pub struct Target {
     pfc: BTreeSet<u8>,
     dscp: BTreeSet<(u8, u8)>,
     apptrust: Option<Vec<String>>,
+    /// Link pause, once no priority has PFC; `None`: as it is.
+    pause: Option<(bool, bool)>,
     /// Back to firmware control afterwards, with these versions.
     firmware: Option<(bool, bool)>,
 }
@@ -132,6 +138,7 @@ impl Target {
             pfc: spec.pfc.clone(),
             dscp,
             apptrust: before.apptrust.as_ref().map(|_| vec![order.to_string()]),
+            pause: before.pause.filter(|_| spec.pfc.is_empty()),
             firmware: None,
         }
     }
@@ -142,6 +149,7 @@ impl Target {
             pfc: before.pfc.clone(),
             dscp: before.dscp.clone(),
             apptrust: before.apptrust.clone(),
+            pause: before.pause.filter(|_| before.pfc.is_empty()),
             firmware: (!before.host).then_some((before.cee, before.ieee)),
         }
     }
@@ -204,6 +212,9 @@ pub fn differences(target: &Target, now: &PortDcb) -> Vec<String> {
             list(&target.pfc)
         ));
     }
+    if target.pause.is_some() && target.pause != now.pause {
+        out.push("link pause isn't as it was before PFC".to_string());
+    }
     out
 }
 
@@ -218,6 +229,23 @@ fn show(exec: &dyn Exec, what: &str, port: &str) -> Result<Value, OvsError> {
     let out = exec.check(&cmd)?;
     serde_json::from_slice(&out.stdout)
         .map_err(|e| OvsError::Io(format!("{}: unreadable output: {e}", cmd.display())))
+}
+
+/// Link pause, received and sent; `None` when the NIC has none. Anything
+/// else unreadable is an error: PFC would turn it off for good.
+fn pause(exec: &dyn Exec, port: &str) -> Result<Option<(bool, bool)>, OvsError> {
+    let cmd = Cmd::new(Program::Ethtool, ["--json", "-a", port]);
+    let out = exec.run(&cmd)?;
+    if out.status != 0 && String::from_utf8_lossy(&out.stderr).contains("not supported") {
+        return Ok(None);
+    }
+    let out = exec.check(&cmd)?;
+    let on = |v: &Value, k: &str| v.get(0)?.get(k)?.as_bool();
+    serde_json::from_slice::<Value>(&out.stdout)
+        .ok()
+        .and_then(|v| Some((on(&v, "rx")?, on(&v, "tx")?)))
+        .map(Some)
+        .ok_or_else(|| OvsError::Io(format!("{}: unexpected output", cmd.display())))
 }
 
 fn driver(exec: &dyn Exec, port: &str) -> Option<String> {
@@ -269,6 +297,7 @@ pub fn observe(exec: &dyn Exec, port: &str) -> Result<PortDcb, OvsError> {
         pfc: (0u8..8).filter(|p| pfc[usize::from(*p)]).collect(),
         dscp,
         apptrust,
+        pause: pause(exec, port)?,
     })
 }
 
@@ -477,6 +506,14 @@ fn try_apply(
             return Err("its link didn't come back after PFC was changed".into());
         }
     }
+    if let Some((rx, tx)) = target.pause {
+        let now = observe(exec, port).map_err(|e| e.to_string())?;
+        if now.pause != target.pause {
+            let on = |b: bool| if b { "on" } else { "off" };
+            let args = ["-A", port, "rx", on(rx), "tx", on(tx)];
+            run(out, Cmd::new(Program::Ethtool, args))?;
+        }
+    }
     let left = differences(target, &observe(exec, port).map_err(|e| e.to_string())?);
     if !left.is_empty() {
         return Err(format!("set, but it didn't stay: {}", left.join("; ")));
@@ -648,6 +685,8 @@ pub struct FakePort {
     pub map: BTreeMap<u8, u8>,
     pub listed: BTreeSet<(u8, u8)>,
     pub trusts_dscp: bool,
+    /// Link pause, received and sent.
+    pub pause: (bool, bool),
     /// Times PFC took the link down.
     pub flaps: u32,
     /// Looks at the link until it is back; `u32::MAX` never.
@@ -684,6 +723,7 @@ impl FakeMlx5 {
         }
         let port = FakePort {
             host: true,
+            pause: (true, true),
             comes_back_after: 3,
             ..Default::default()
         };
@@ -723,8 +763,11 @@ impl FakeMlx5 {
     /// The commands that changed a port.
     pub fn changes(&self) -> Vec<String> {
         let mut calls = self.rest.calls();
-        calls
-            .retain(|c| (c.starts_with("dcb ") && !c.contains(" show ")) || c.contains("mlnx_qos"));
+        calls.retain(|c| {
+            (c.starts_with("dcb ") && !c.contains(" show "))
+                || c.contains("mlnx_qos")
+                || c.contains("ethtool -A")
+        });
         calls
     }
 
@@ -806,6 +849,9 @@ impl FakeMlx5 {
                         "took the bond's last link down"
                     );
                     p.pfc = on;
+                    if on != 0 {
+                        p.pause = (false, false);
+                    }
                     p.flaps += 1;
                     p.down_for = p.comes_back_after;
                 }
@@ -828,6 +874,20 @@ impl Exec for FakeMlx5 {
             Program::MlnxQos => {
                 self.change(args[1], |p| p.host = args[3] != "fw");
                 Ok(out)
+            }
+            Program::Ethtool if args[0] == "-A" => {
+                self.change(args[1], |p| {
+                    assert_eq!(p.pfc, 0, "PFC and link pause together");
+                    p.pause = (args[3] == "on", args[5] == "on");
+                });
+                Ok(out)
+            }
+            Program::Ethtool => {
+                let (rx, tx) = self.port(args[2]).pause;
+                Ok(Output::ok(format!(
+                    r#"[ {{"ifname": "{}", "autonegotiate": false, "rx": {rx}, "tx": {tx}}} ]"#,
+                    args[2]
+                )))
             }
             // Not installed, unless a test says otherwise.
             Program::Lldpctl if out == Output::default() => {
@@ -956,6 +1016,7 @@ mod tests {
             ]
         );
         assert!(out.flapped && nic.port("p0").trusts_dscp);
+        assert_eq!(nic.port("p0").pause, (false, false));
         // All 64 listed after a driver restart is the same thing.
         nic.restart_driver();
         let now = observe(&nic, "p0").unwrap();
@@ -964,9 +1025,28 @@ mod tests {
 
         let out = set(&nic, "p0", &Target::restored(&before));
         assert_eq!(out.error, None);
-        assert_eq!(out.done.last().unwrap(), "mlnx_qos -i p0 -d fw");
+        assert_eq!(
+            out.done[out.done.len() - 2..],
+            ["ethtool -A p0 rx on tx on", "mlnx_qos -i p0 -d fw"]
+        );
         assert_eq!(observe(&nic, "p0").unwrap(), before);
         assert!(!nic.port("p0").trusts_dscp);
+    }
+
+    #[test]
+    fn link_pause_that_can_t_be_read_stops_pfc() {
+        let nic = FakeMlx5::new(&["p0"], None);
+        let read = |stderr: &str| {
+            let exec = RecordingExec::default();
+            exec.set("ethtool --json -a p0", Output::failed(1, stderr));
+            pause(&exec, "p0")
+        };
+        assert_eq!(
+            read("netlink error: Operation not supported").unwrap(),
+            None
+        );
+        assert!(read("bad command line argument(s)").is_err());
+        assert_eq!(pause(&nic, "p0").unwrap(), Some((true, true)));
     }
 
     #[test]
@@ -1096,7 +1176,8 @@ mod tests {
                 .unwrap();
             }
             nic.change("p0", |p| {
-                p.pfc = rnd(256) as u8;
+                p.pfc = (rnd(2) * rnd(256)) as u8;
+                p.pause = (p.pfc == 0 && rnd(2) == 0, p.pfc == 0 && rnd(2) == 0);
                 p.host = rnd(2) == 0;
             });
             if rnd(2) == 0 {
@@ -1127,7 +1208,10 @@ mod tests {
                 assert_eq!(set(&nic, "p0", &Target::wanted(&s, &before)).done.len(), 0);
                 match rnd(4) {
                     0 => nic.restart_driver(),
-                    1 => nic.change("p0", |p| p.pfc = rnd(256) as u8),
+                    1 => nic.change("p0", |p| {
+                        p.pfc = rnd(256) as u8;
+                        p.pause = (false, false);
+                    }),
                     2 => nic.change("p0", |p| p.host = false),
                     _ => {}
                 }
@@ -1143,8 +1227,20 @@ mod tests {
                     .collect()
             };
             assert_eq!(
-                (used(&last), last.pfc, last.trusts_dscp, last.host),
-                (used(&first), first.pfc, first.trusts_dscp, first.host)
+                (
+                    used(&last),
+                    last.pfc,
+                    last.pause,
+                    last.trusts_dscp,
+                    last.host
+                ),
+                (
+                    used(&first),
+                    first.pfc,
+                    first.pause,
+                    first.trusts_dscp,
+                    first.host
+                )
             );
         }
     }

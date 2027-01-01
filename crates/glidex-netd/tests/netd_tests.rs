@@ -1560,6 +1560,7 @@ fn pfc_and_trust_are_set_one_member_at_a_time_and_put_back() {
     assert_eq!(netd.dcb_pass().errors, Vec::<String>::new());
     assert_eq!((nic.port("nic0").pfc, nic.port("nic1").pfc), (0, 1 << 5));
     assert!(!nic.port("nic0").trusts_dscp);
+    assert_eq!(nic.port("nic0").pause, (true, true));
     // Nothing is saved any more: what the host sets now is its own.
     nic.change("nic0", |p| p.pfc = 1);
     assert_eq!(netd.dcb_pass().done, Vec::<String>::new());

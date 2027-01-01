@@ -593,7 +593,7 @@ ReDB tables with JSON values:
 | `source_tables` | ifname | the routing table number given to the port (§8.6.3) |
 | `arp_saved` | ifname | the `arp_ignore` and `arp_announce` the port had before netd set them (§8.6.6) |
 | `roce` | `bridge/uplink` | the address netd added, the peers it was given (node, address, MAC), and the routes and neighbour entries it made for them (§8.7.2, §8.7.3) |
-| `dcb_saved` | physical port | the uplink it was set for, and the DCBX mode, PFC, trust and DSCP mappings the port had before netd set them (§8.7.4) |
+| `dcb_saved` | physical port | the uplink it was set for, and the DCBX mode, PFC, trust, DSCP mappings and link pause the port had before netd set them (§8.7.4) |
 
 ### 7.5 Configuration (`/etc/glidex/netd.json`, optional)
 
@@ -1223,7 +1223,8 @@ driver reports host mode and nothing overrides host-set PFC.
 
 **Changing PFC flaps the link.** When a port's set of PFC priorities
 changes, mlx5 takes the link down and up (`mlx5e_dcbnl_ieee_setpfc`
-calls `mlx5_toggle_port_link`). So netd:
+calls `mlx5_toggle_port_link`). On a ConnectX-6 with NVIDIA driver 2607
+the link stayed up, but netd doesn't rely on that. So it:
 - writes PFC only on a port whose values differ;
 - changes one bond member at a time, and waits up to 30 s for it to
   carry traffic again before the next: its link is up and, with LACP, it
@@ -1259,11 +1260,16 @@ or the uplink is deleted, as §8.6.6 does with `arp_saved`.
 - A port that is gone, or that left a bond whose uplink still has `dcb`,
   keeps its record: the bond may only be being set up again.
 - The uninstaller restores the ports too.
-- The NIC's receive buffers are not restored. On a BlueField-3 port with
-  no link, turning PFC on for one priority set 483,840 bytes aside for
-  it, and they stayed set aside after PFC was off again. `dcb buffer
-  set` reported success and changed nothing, and `mlnx_qos
-  --buffer_size` failed.
+- **Link pause** (`ethtool -a`) is recorded too. Turning PFC on turns it
+  off on ConnectX, and turning PFC off again leaves it off. So once no
+  priority has PFC, netd sets it back with `ethtool -A`. The NIC then
+  also puts back its receive buffers, which PFC had split. Checked on a
+  ConnectX-6 bond member carrying traffic. When link pause can't be
+  read, netd reports that and leaves the port alone.
+
+**PFC replaces link pause.** With PFC on, only its priorities are
+lossless. Where the NIC had link pause on, the host's other traffic loses
+it, and the receive buffer is split between the two.
 
 **The switch.** The values must match the switch's policy. PFC set only
 on the host does nothing: the switch must enable PFC on the same

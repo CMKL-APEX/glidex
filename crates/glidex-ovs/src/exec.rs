@@ -33,6 +33,8 @@ pub enum Program {
     Dcb,
     /// NVIDIA's tool, only to give a port's DCBX back to its firmware.
     MlnxQos,
+    /// A NIC's link pause, which PFC turns off.
+    Ethtool,
     /// What the switch announces, when `lldpd` runs.
     Lldpctl,
     Nft,
@@ -78,6 +80,7 @@ impl Program {
             Program::Ip | Program::IpAddrProto => "ip",
             Program::Dcb => "dcb",
             Program::MlnxQos => "mlnx_qos",
+            Program::Ethtool => "ethtool",
             Program::Lldpctl => "lldpctl",
             Program::Nft => "nft",
             Program::Conntrack => "conntrack",

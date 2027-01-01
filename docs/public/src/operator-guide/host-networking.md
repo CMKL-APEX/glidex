@@ -309,11 +309,14 @@ Here priority 3 is lossless, and packets with DSCP 26 get priority 3.
 hyperstor's sessions must use that DSCP. In the web UI it is **Set
 priority flow control** in the **RoCE…** form.
 
-- **The link goes down for a moment** when the lossless priorities
+- **The link can go down for a moment** when the lossless priorities
   change. In a bond, `glidex-netd` changes one NIC at a time and waits
   for it to come back, so the host stays connected; it never takes down
-  the only NIC that works. Without a bond, the host loses its network for
-  a few seconds.
+  the only NIC that works. Without a bond, the host may lose its network
+  for a few seconds.
+- **PFC turns off the NIC's link pause** (`ethtool -a`). Only the
+  priorities you name are then lossless; other traffic on the NIC loses
+  whatever protection link pause gave it.
 - **PFC on the NIC alone does nothing.** With `lldpd` on the host, glidex
   shows the switch's PFC priorities and warns when yours are missing.
   Without it, the switch's side shows as `unknown`.
@@ -326,8 +329,8 @@ priority flow control** in the **RoCE…** form.
   When something else changes PFC, glidex sets it again at most every 10
   minutes.
 - Repeating the command without these options, turning RoCE off or
-  removing the uplink gives each NIC its earlier settings back.
-  The receive buffer the NIC set aside for PFC can stay set aside.
+  removing the uplink gives each NIC its earlier settings back, link
+  pause included.
 
 ### Moving from addresses set by hand
 
