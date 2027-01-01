@@ -1105,6 +1105,7 @@ impl VmManager {
                 let mut d = out.disk;
                 d.attached_to = latest.attached_to.clone();
                 d.deletion_requested_at = latest.deletion_requested_at;
+                d.purge = latest.purge;
                 set_cond(&mut d.conditions, "Ready", Tristate::True, "Converged", "");
                 let msg = if out.warnings.is_empty() {
                     format!("{} bytes", d.size_bytes)

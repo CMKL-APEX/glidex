@@ -1656,7 +1656,25 @@ pub async fn delete_vm(call: &Call, req: pb::DeleteVmRequest) -> ServiceResult<O
             ),
         ));
     }
-    if m.delete_vm_as(&req.id, req.keep_disk.unwrap_or(false), &call.actor())
+    let keep_disk = req.keep_disk.unwrap_or(false);
+    let purge_disks = req.purge_disks.unwrap_or(false);
+    if purge_disks {
+        // Asked of each disk it would purge, before anything is recorded.
+        let c = vm.config();
+        for id in c.root_disk.iter().chain(c.data_disks.iter()) {
+            let Ok(d) = m.images().get_disk(id) else {
+                continue;
+            };
+            let fork_clone = vm.spec.fork_of.is_some()
+                && d.owner.as_deref() == Some(vm.id.as_str())
+                && matches!(d.origin, crate::images::DiskOrigin::Fork { .. });
+            let root = !keep_disk && c.owns_root_disk && c.root_disk.as_ref() == Some(id);
+            if fork_clone || root {
+                super::storage::require_purge(call, &d.id, &d.project)?;
+            }
+        }
+    }
+    if m.delete_vm_purging(&req.id, keep_disk, purge_disks, &call.actor())
         .await
         .map_err(manager_err)?
     {

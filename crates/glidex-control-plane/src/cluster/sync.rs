@@ -946,8 +946,10 @@ fn vms_node_disk_write(
     let Some(vm) = cur["attached_to"].as_str().or(cur["owner"].as_str()) else {
         return Ok(false);
     };
-    if !new["attached_to"].is_null() || !get(TableId::Vms, vm)?.is_some_and(|v| placed_on(&v, node))
-    {
+    let Some(vm_rec) = get(TableId::Vms, vm)?.filter(|v| placed_on(v, node)) else {
+        return Ok(false);
+    };
+    if !new["attached_to"].is_null() {
         return Ok(false);
     }
     if same_except(cur, new, &["attached_to"]).is_ok() {
@@ -958,7 +960,12 @@ fn vms_node_disk_write(
         .iter()
         .any(|o| matches!(o, Op::Delete { table: TableId::Vms, key } if key == vm.as_bytes()));
     if !deleted_here
-        || same_except(cur, new, &["attached_to", "owner", "deletion_requested_at"]).is_err()
+        || same_except(
+            cur,
+            new,
+            &["attached_to", "owner", "deletion_requested_at", "purge"],
+        )
+        .is_err()
     {
         return Ok(false);
     }
@@ -970,7 +977,14 @@ fn vms_node_disk_write(
             && cur["deletion_requested_at"].is_null()
             && new["deletion_requested_at"].is_u64()
             && new["owner"] == cur["owner"]);
-    Ok(owner_ok && asked_ok)
+    // Purged too, when the VM's deletion asked for it (spec/24-storage.md
+    // S46), and only with its deletion.
+    let purge_asked = vm_rec["meta"]["finalizers"].as_array().is_some_and(|f| {
+        f.iter()
+            .any(|x| x == crate::controller::vm::FINALIZER_PURGE_OWNED_DISKS)
+    });
+    let purge_ok = new["purge"] == cur["purge"] || (asked && purge_asked && new["purge"] == true);
+    Ok(owner_ok && asked_ok && purge_ok)
 }
 
 fn check_disk_status_only(cur: &Value, new: &Value, node: &str) -> Result<(), String> {
@@ -1875,6 +1889,51 @@ mod tests {
                 "{what}"
             );
         }
+        // Purged too only when the VM's deletion asked for it (S46).
+        let mut purged = asked.clone();
+        purged["purge"] = true.into();
+        assert!(
+            check("n1", vec![gone.clone(), put(TableId::Disks, "d1", &purged)]).is_err(),
+            "purge unasked"
+        );
+        let purging = serde_json::json!({
+            "meta": {
+                "deletion_requested_at": 1,
+                "finalizers": [crate::controller::vm::FINALIZER_PURGE_OWNED_DISKS],
+            },
+            "status": { "placement": { "node": "n1" } },
+        });
+        db.write(Origin::Api, |tx| -> Result<(), StoreError> {
+            tx.open_table(TableId::Vms.definition())?
+                .insert("vm1", purging.to_string().as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            check("n1", vec![gone.clone(), put(TableId::Disks, "d1", &purged)]),
+            Ok(()),
+            "purge asked"
+        );
+        let mut purged_kept = kept.clone();
+        purged_kept["purge"] = true.into();
+        assert!(
+            check(
+                "n1",
+                vec![gone.clone(), put(TableId::Disks, "d1", &purged_kept)]
+            )
+            .is_err(),
+            "purge without its deletion"
+        );
+        let plain = serde_json::json!({
+            "meta": { "deletion_requested_at": 1 },
+            "status": { "placement": { "node": "n1" } },
+        });
+        db.write(Origin::Api, |tx| -> Result<(), StoreError> {
+            tx.open_table(TableId::Vms.definition())?
+                .insert("vm1", plain.to_string().as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
         // The same where the VM's node works on the disk itself (a
         // node-local disk of an agent's).
         let mut local = owned.clone();

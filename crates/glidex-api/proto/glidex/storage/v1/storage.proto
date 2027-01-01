@@ -911,6 +911,10 @@ message MoveDiskResponse {
 
 message DeleteDiskRequest {
   string id = 1;
+  // Purge its storage from the datastore's trash too, for good (hyperstor
+  // keeps a deleted volume there for its grace period). Needs `purgeDisk`;
+  // added to a deletion already asked (spec/24-storage.md S46).
+  optional bool purge = 2;
 }
 message DeleteDiskResponse {
   // Still there while an operation on it finishes; absent once gone.

@@ -1160,11 +1160,34 @@ pub async fn delete_disk(
     req: pb::DeleteDiskRequest,
 ) -> ServiceResult<Option<DiskResponse>> {
     let d = visible_disk(call, &req.id).await?;
+    let purge = req.purge.unwrap_or(false);
+    if purge {
+        require_purge(call, &d.id, &d.project)?;
+    }
     call.manager()
-        .delete_disk(&d.id)
+        .delete_disk_purging(&d.id, purge)
         .await
         .map_err(manager_err)?;
     Ok(call.manager().get_disk(&d.id).await.ok())
+}
+
+/// May `call` purge disk `id` from its datastore's trash (spec/24-storage.md
+/// S46, S47): refused until every server honours it, and without
+/// `purgeDisk`.
+pub fn require_purge(call: &Call, id: &str, project: &str) -> ServiceResult<()> {
+    if !call.manager().disk_purge_supported() {
+        return Err(ServiceError::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            format!(
+                "not every server of the cluster can purge a disk yet (feature level {})",
+                crate::images::DISK_PURGE_FEATURE_LEVEL
+            ),
+        ));
+    }
+    let (e, es) = disk_entities(id, project);
+    call.require_action("purgeDisk", e, es, &[])?;
+    Ok(())
 }
 
 /// Give up on a deleted disk's storage (spec/24-storage.md S45). Asked of

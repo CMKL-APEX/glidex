@@ -295,6 +295,13 @@ pub trait StorageDriver: Send + Sync + std::fmt::Debug {
         Ok(())
     }
 
+    /// Remove `disk`'s volume for good: deleted, and purged from the
+    /// driver's trash, the purge waited for (spec/24-storage.md S46). One
+    /// gone already counts as removed. A driver without a trash deletes it.
+    fn purge_volume(&self, disk: &Disk) -> Result<(), ImageError> {
+        self.delete_volume(disk)
+    }
+
     /// `disk`'s volume, ready to be opened on this node.
     fn stage(&self, disk: &Disk) -> Result<VolumeBinding, ImageError> {
         let b = self.binding(disk);

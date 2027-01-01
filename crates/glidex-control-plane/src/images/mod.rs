@@ -563,6 +563,11 @@ pub struct ResizeSpec {
     pub extend_root: Option<bool>,
 }
 
+/// The feature level from which every server honours a disk's `purge`
+/// (spec/24-storage.md S46); a server below it leaves the volume in the
+/// trash.
+pub const DISK_PURGE_FEATURE_LEVEL: u32 = 8;
+
 /// A disk: spec (`format`, `origin`, `create`, `resize`, `extend_root`,
 /// `owner`) and status (`phase`, `size_bytes`, `pending_growpart`,
 /// `applied_extend_root_seq`, `conditions`). The record keeps its flat
@@ -602,6 +607,10 @@ pub struct Disk {
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deletion_requested_at: Option<u64>,
+    /// Its deletion purges its storage from the driver's trash too
+    /// (spec/24-storage.md S46).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub purge: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<crate::models::Condition>,
     /// The node holding the disk's file (spec/14-clustering.md §9.2). `None`
@@ -722,6 +731,7 @@ impl Disk {
             applied_extend_root_seq: 0,
             owner: None,
             deletion_requested_at: None,
+            purge: false,
             conditions: Vec::new(),
             node: None,
             datastore: local_datastore(),

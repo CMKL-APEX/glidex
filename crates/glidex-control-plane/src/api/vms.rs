@@ -179,6 +179,9 @@ pub struct DeleteVmQuery {
     keep_disk: bool,
     #[serde(default)]
     wait: Option<u64>,
+    /// Purge its own disks from their datastore's trash too (spec/24 S46).
+    #[serde(default)]
+    purge_disks: bool,
 }
 
 /// `204` once the VM is gone (at once when nothing ran, or with `?wait`
@@ -192,6 +195,7 @@ pub async fn delete_one(
         id,
         keep_disk: q.keep_disk.then_some(true),
         wait_secs: secs(q.wait),
+        purge_disks: q.purge_disks.then_some(true),
         ..Default::default()
     };
     Ok(match svc::delete_vm(&c, req).await? {
