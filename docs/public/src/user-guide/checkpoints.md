@@ -44,8 +44,21 @@ resumes it. The pause is about half a second per GiB of the VM's memory;
 the line shows how long it was. `--no-wait` returns at once, with the
 checkpoint `pending`.
 
-The checkpoint is crash-consistent: the disks are as they would be after
-a power cut at that instant, and the memory matches them.
+When the VM's guest agent, `glidex-agent`, is running (see *With the
+guest agent* below), it first flushes and freezes the guest's
+filesystems: each mounted, writable ext2/3/4, XFS, Btrfs or F2FS
+filesystem, the root last. The checkpoint is then **filesystem**
+consistent: the disks hold everything the guest had written, as after a
+clean `sync`. Once the VM runs again the agent thaws them. If the agent
+doesn't freeze them within 5 s, the checkpoint goes on without; the
+agent thaws them by itself 30 s after freezing, whatever happens, so
+the guest's disks are never left stuck.
+
+Without the agent, or without its answer in time, the checkpoint is
+**crash** consistent: the disks are as they would be after a power cut
+at that instant, and the memory matches them. The API's `consistency` on
+the checkpoint says which it got. The guest's journal
+(`journalctl -u glidex-agent`) shows each freeze and thaw.
 
 `gxctl checkpoint list sandbox` lists a VM's checkpoints,
 `gxctl checkpoint show <checkpoint>` shows one with its disks' snapshots.
@@ -112,6 +125,8 @@ gets the agent in its seed unless it was created with
 `--no-guest-agent`; one created before glidex had the agent has none
 (see [VMs](vms.md)). The agent, in the fork:
 
+- thaws the filesystems it froze for the checkpoint (the fork wakes up
+  as its parent was, frozen);
 - mixes 64 random bytes from the host into the kernel's generator;
 - sets each interface's MAC address to the fork's, drops the parent's
   addresses, and changes netplan's MAC matches to follow;
@@ -176,9 +191,8 @@ good, as they hold its snapshots.
 
 ## Not yet
 
-- `gxctl get` showing a fork's `post_fork`; checkpoints that freeze the
-  guest's filesystems; forks' shorter token lifetimes (SB2's remaining
-  tasks).
+- `gxctl get` showing a fork's `post_fork` and a checkpoint's
+  `consistency`; forks' shorter token lifetimes (SB2's remaining tasks).
 - Families with a lifetime and their own quota, and keeping a fork
   (SB3).
 - Forks on another node (SB4).

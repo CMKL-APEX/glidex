@@ -1029,6 +1029,10 @@ message Checkpoint {
   google.protobuf.Timestamp taken_at = 11 [json_name = "taken_at"];
   // Its deletion was asked for; its node is removing it.
   bool deleting = 12;
+  // How far its disks agree with its memory: `filesystem` when the VM's
+  // guest agent froze its filesystems for it, `crash` otherwise (as after
+  // a power cut). Empty until its node takes it.
+  string consistency = 13;
 }
 enum CheckpointPhase {
   CHECKPOINT_PHASE_UNSPECIFIED = 0;

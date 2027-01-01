@@ -1757,6 +1757,10 @@ fn checkpoint_pb(
         created_at: ts_opt(c.created_at).into(),
         taken_at: c.taken_at.and_then(ts_opt).into(),
         deleting: c.deletion_requested_at.is_some(),
+        consistency: c
+            .consistency
+            .map(|k| k.as_str().to_string())
+            .unwrap_or_default(),
         ..Default::default()
     }
 }

@@ -1,6 +1,8 @@
-//! A fork's post-fork hook, as the control plane follows it
-//! (spec/33-agent-sandboxes.md D27, D28): the guest agent's report, and
-//! the 60 s it is given.
+//! What a node knows of its VMs' guest agents (spec/33-agent-sandboxes.md
+//! D26): a fork's post-fork hook as the control plane follows it (D27,
+//! D28: the agent's report, and the 60 s it is given), and the freeze
+//! around a checkpoint (D29: the orders its open `wait` is answered with,
+//! and its report).
 
 use crate::models::PostFork;
 use std::collections::{HashMap, HashSet};
@@ -15,14 +17,65 @@ pub const TIMEOUT_SECS: u64 = 60;
 /// 30 s of a broken one.
 pub const AGENT_LIVE: Duration = Duration::from_secs(60);
 
+/// How long a checkpoint waits for its VM's agent to freeze the guest's
+/// filesystems before it goes on crash-consistent (D29).
+pub const FREEZE_WAIT: Duration = Duration::from_secs(5);
+
+/// The longest a `wait` is held here: metad asks for less than the
+/// agent's own 30 s read timeout.
+pub const MAX_HOLD: Duration = Duration::from_secs(25);
+
+/// What a VM's agent is asked to do next, with the checkpoint it is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Order {
+    Freeze(String),
+    Thaw(String),
+}
+
+impl Order {
+    pub fn action(&self) -> &'static str {
+        match self {
+            Order::Freeze(_) => "freeze",
+            Order::Thaw(_) => "thaw",
+        }
+    }
+
+    pub fn checkpoint(&self) -> &str {
+        match self {
+            Order::Freeze(c) | Order::Thaw(c) => c,
+        }
+    }
+}
+
+/// How a checkpoint's freeze went (D29).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freeze {
+    /// The agent reported its filesystems frozen.
+    Frozen,
+    /// It took the order but didn't report in time: it may freeze yet,
+    /// so it is sent a thaw all the same.
+    Asked,
+    /// It never took the order, which is withdrawn.
+    NotAsked,
+}
+
 /// What a node knows of its VMs' agents, in memory: when each last asked,
-/// and the forks whose agents reported the hook done. Lost with the
-/// process: an agent asks again within 20 s, and a fork whose report is
-/// lost times out with its NICs up.
+/// the forks whose agents reported the hook done, each VM's next order and
+/// the freeze it last reported. Lost with the process: an agent asks again
+/// within 20 s, a fork whose report is lost times out with its NICs held,
+/// and an agent thaws by itself 30 s after freezing.
 #[derive(Default)]
 pub struct Agents {
     seen: Mutex<HashMap<String, Instant>>,
     reported: Mutex<HashSet<String>>,
+    orders: Mutex<HashMap<String, Order>>,
+    frozen: Mutex<HashMap<String, String>>,
+    /// Woken on each new order and freeze report.
+    changed: tokio::sync::Notify,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Agents {
@@ -54,6 +107,62 @@ impl Agents {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(vm)
+    }
+
+    /// VM `vm`'s agent is to do `o` next, in place of any order it hasn't
+    /// taken.
+    pub fn order(&self, vm: &str, o: Order) {
+        lock(&self.orders).insert(vm.to_string(), o);
+        self.changed.notify_waiters();
+    }
+
+    /// VM `vm`'s next order, waiting up to `hold` for one.
+    pub async fn next_order(&self, vm: &str, hold: Duration) -> Option<Order> {
+        let until = tokio::time::Instant::now() + hold.min(MAX_HOLD);
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if let Some(o) = lock(&self.orders).remove(vm) {
+                return Some(o);
+            }
+            if tokio::time::timeout_at(until, changed).await.is_err() {
+                return None;
+            }
+        }
+    }
+
+    /// VM `vm`'s agent froze its filesystems for `checkpoint`.
+    pub fn frozen(&self, vm: &str, checkpoint: &str) {
+        lock(&self.frozen).insert(vm.to_string(), checkpoint.to_string());
+        self.changed.notify_waiters();
+    }
+
+    /// Ask VM `vm`'s agent to freeze its filesystems for `checkpoint`, and
+    /// wait up to `within` for it to report them frozen.
+    pub async fn freeze(&self, vm: &str, checkpoint: &str, within: Duration) -> Freeze {
+        lock(&self.frozen).remove(vm);
+        self.order(vm, Order::Freeze(checkpoint.to_string()));
+        let until = tokio::time::Instant::now() + within;
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if lock(&self.frozen).get(vm).is_some_and(|c| c == checkpoint) {
+                lock(&self.frozen).remove(vm);
+                return Freeze::Frozen;
+            }
+            if tokio::time::timeout_at(until, changed).await.is_err() {
+                let mut orders = lock(&self.orders);
+                return match orders.get(vm) {
+                    Some(Order::Freeze(c)) if c == checkpoint => {
+                        orders.remove(vm);
+                        Freeze::NotAsked
+                    }
+                    _ => Freeze::Asked,
+                };
+            }
+        }
     }
 }
 
@@ -98,6 +207,56 @@ pub fn next(
 mod tests {
     use super::*;
     use PostFork::*;
+
+    /// A freeze is answered to the agent's open `wait`, and its report
+    /// ends the checkpoint's wait; an order nobody takes is withdrawn.
+    #[tokio::test]
+    async fn a_freeze_is_an_order_and_a_report() {
+        let a = std::sync::Arc::new(Agents::default());
+        let hold = Duration::from_secs(20);
+        let within = Duration::from_millis(200);
+        assert_eq!(
+            a.next_order("v", Duration::from_millis(50)).await,
+            None,
+            "nothing to do"
+        );
+
+        let agent = {
+            let a = a.clone();
+            tokio::spawn(async move {
+                let o = a.next_order("v", hold).await;
+                if let Some(Order::Freeze(c)) = &o {
+                    a.frozen("v", c);
+                }
+                o
+            })
+        };
+        tokio::task::yield_now().await;
+        assert_eq!(a.freeze("v", "c1", within).await, Freeze::Frozen);
+        assert_eq!(agent.await.unwrap(), Some(Order::Freeze("c1".into())));
+
+        // Taken, never reported: thawed all the same.
+        let agent = {
+            let a = a.clone();
+            tokio::spawn(async move { a.next_order("v", hold).await })
+        };
+        tokio::task::yield_now().await;
+        assert_eq!(a.freeze("v", "c2", within).await, Freeze::Asked);
+        assert_eq!(agent.await.unwrap(), Some(Order::Freeze("c2".into())));
+        a.order("v", Order::Thaw("c2".into()));
+        assert_eq!(
+            a.next_order("v", hold).await,
+            Some(Order::Thaw("c2".into())),
+            "an order waits for the next wait"
+        );
+
+        // No agent asking: withdrawn, so no thaw is owed.
+        assert_eq!(a.freeze("v", "c3", within).await, Freeze::NotAsked);
+        assert_eq!(a.next_order("v", Duration::ZERO).await, None);
+        // An old report doesn't count for a new checkpoint.
+        a.frozen("v", "c3");
+        assert_eq!(a.freeze("v", "c4", within).await, Freeze::NotAsked);
+    }
 
     #[test]
     fn a_fork_waits_60_s_for_its_agent() {

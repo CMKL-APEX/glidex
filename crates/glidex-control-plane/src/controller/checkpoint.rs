@@ -8,7 +8,8 @@ use super::queue::Key;
 use crate::hypervisor::HypervisorType;
 use crate::images::{Disk, ImageError};
 use crate::models::{Vm, VmPhase};
-use crate::sandbox::checkpoint::{self, Checkpoint, CheckpointDisk, CheckpointPhase};
+use crate::sandbox::checkpoint::{self, Checkpoint, CheckpointDisk, CheckpointPhase, Consistency};
+use crate::sandbox::post_fork::{Freeze, Order};
 use crate::state::{NewFork, VmManager, VmManagerError, VmOptions};
 use crate::tenancy::{QuotaMode, QuotaOverrun};
 use std::time::{Duration, Instant};
@@ -159,6 +160,23 @@ impl VmManager {
         // four times that, and at least a minute.
         let wait = Duration::from_secs(60.max(u64::from(vm.config().mem_size_mib) / 256));
         let name = format!("glidex checkpoint {}", c.id);
+        // Its agent flushes and freezes the guest's filesystems first, or
+        // the checkpoint goes on without, as after a power cut (D29).
+        let freeze = if c.guest_agent {
+            self.agents
+                .freeze(&vm.id, &c.id, crate::sandbox::post_fork::FREEZE_WAIT)
+                .await
+        } else {
+            Freeze::NotAsked
+        };
+        c.consistency = Some(if freeze == Freeze::Frozen {
+            Consistency::Filesystem
+        } else {
+            Consistency::Crash
+        });
+        if c.guest_agent {
+            tracing::info!(checkpoint = %c.id, vm = %vm.name, ?freeze, "the guest's filesystems");
+        }
         let taken = tokio::task::spawn_blocking(move || {
             driver.checkpointable(&api).map_err(|e| e.to_string())?;
             if let Some(parent) = dir.parent() {
@@ -210,8 +228,12 @@ impl VmManager {
                 .collect::<Vec<_>>();
             Ok((group.group, disks, stall))
         })
-        .await
-        .map_err(|e| VmManagerError::PersistenceError(e.to_string()))?;
+        .await;
+        // The VM runs again: its agent thaws, whatever came of it.
+        if freeze != Freeze::NotAsked {
+            self.agents.order(&vm.id, Order::Thaw(c.id.clone()));
+        }
+        let taken = taken.map_err(|e| VmManagerError::PersistenceError(e.to_string()))?;
         match taken {
             Ok((group, disks, stall)) => {
                 c.phase = CheckpointPhase::Ready;

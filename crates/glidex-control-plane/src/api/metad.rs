@@ -37,6 +37,16 @@ pub struct Ask {
     pub audience: Option<String>,
     #[serde(default)]
     pub ttl: Option<u64>,
+    /// For the guest agent's `wait`: the VM it last saw, and how long to
+    /// hold the request when that is this VM and there is nothing to do
+    /// (spec/33-agent-sandboxes.md D26).
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub hold_ms: Option<u64>,
+    /// For the agent's freeze report: the checkpoint it froze for (D29).
+    #[serde(default)]
+    pub checkpoint: Option<String>,
 }
 
 pub fn router(app: AppState) -> Router {
@@ -46,6 +56,7 @@ pub fn router(app: AppState) -> Router {
         .route("/v1/glidex/token", post(glidex_token))
         .route("/v1/agent/wait", post(agent_wait))
         .route("/v1/agent/forked", post(agent_forked))
+        .route("/v1/agent/frozen", post(agent_frozen))
         .layer(middleware::from_fn_with_state(app.clone(), only_metad))
         .with_state(app)
 }
@@ -397,10 +408,13 @@ fn hook_waiting(vm: &crate::models::Vm) -> bool {
             || vm.status.post_fork == Some(crate::models::PostFork::Pending))
 }
 
-/// `/v1/agent/wait` (D26, D27): what the guest agent asking is, and, in a
-/// fork whose hook is still to run, what it needs for it: each NIC's MAC
-/// as its guest has it (its parent's) and its own. metad adds the host's
-/// random bytes and time.
+/// `/v1/agent/wait` (D26, D27, D29): what the guest agent asking is, and
+/// what it is to do (`action`). In a fork whose hook is still to run,
+/// `fork`, with what the hook needs: each NIC's MAC as its guest has it
+/// (its parent's) and its own; metad adds the host's random bytes and
+/// time. Otherwise the VM's next order (`freeze` or `thaw`, with its
+/// `checkpoint`), waiting for one up to `hold_ms` when the agent already
+/// knows this VM, or `none`.
 async fn agent_wait(State(app): State<AppState>, Json(ask): Json<Ask>) -> Response {
     let answer = async {
         let vm = agent_vm(&app, &ask).await?;
@@ -420,8 +434,42 @@ async fn agent_wait(State(app): State<AppState>, Json(ask): Json<Ask>) -> Respon
             a["fork"] = json!({
                 "nics": nics.iter().map(|(was, mac)| json!({ "was": was, "mac": mac })).collect::<Vec<_>>(),
             });
+            a["action"] = json!("fork");
+            return Ok(a);
+        }
+        let hold = match ask.since.as_deref() {
+            Some(s) if s == vm.id => std::time::Duration::from_millis(ask.hold_ms.unwrap_or(0)),
+            _ => std::time::Duration::ZERO,
+        };
+        match app.manager.agents.next_order(&vm.id, hold).await {
+            Some(o) => {
+                a["action"] = json!(o.action());
+                a["checkpoint"] = json!(o.checkpoint());
+            }
+            None => a["action"] = json!("none"),
         }
         Ok::<_, super::ApiErr>(a)
+    };
+    match answer.await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `/v1/agent/frozen` (D29): the agent froze its guest's filesystems for
+/// a checkpoint, which is waiting for it on this node.
+async fn agent_frozen(State(app): State<AppState>, Json(ask): Json<Ask>) -> Response {
+    let answer = async {
+        let vm = agent_vm(&app, &ask).await?;
+        let Some(c) = ask.checkpoint.as_deref().filter(|c| !c.is_empty()) else {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "which checkpoint the filesystems were frozen for",
+            ));
+        };
+        app.manager.agents.frozen(&vm.id, c);
+        Ok::<_, super::ApiErr>(json!({ "vm_id": vm.id, "checkpoint": c }))
     };
     match answer.await {
         Ok(v) => Json(v).into_response(),
