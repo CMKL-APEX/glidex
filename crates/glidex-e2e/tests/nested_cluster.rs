@@ -26,6 +26,11 @@
 //! `GLIDEX_E2E_API`, `GLIDEX_E2E_IMAGE` (host image, default ubuntu-26.04),
 //! `GLIDEX_E2E_GUEST_IMAGE` (default debian-13), `GLIDEX_E2E_NETWORK` (the
 //! outer network the hosts use, default `default`) override the defaults.
+//!
+//! The outer network is a NAT network of this host, not a cluster network:
+//! the test reaches the VMs over SSH from here, and turns port security off
+//! on their NICs, which a cluster network refuses and which needs
+//! `setPortSecurity` (and `setHostPortSecurity` on a host network).
 
 use glidex_e2e::*;
 use serde_json::{Value, json};
@@ -103,8 +108,10 @@ fn make_host(api: &Api, name: &str, credential: &str, key: &std::path::Path) -> 
         "root_disk_size_gib": 30,
         "credential": credential,
         "project": env("GLIDEX_E2E_PROJECT", "default"),
-        "hypervisor": "cloudhypervisor",
-        "networks": [{ "network": env("GLIDEX_E2E_NETWORK", "default") }],
+        "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR",
+        // h2 carries the test cluster's OVN edge, which sends from its own
+        // MAC and addresses: the port-security checks would drop that.
+        "networks": [{ "network": env("GLIDEX_E2E_NETWORK", "default"), "port_security": false }],
         "kernel_image_path": "",
         "rootfs_path": "",
     });
@@ -429,7 +436,7 @@ fn a_nested_two_node_cluster_binds_vm_ports_and_carries_traffic_over_geneve() {
         "/images",
         Some(&json!({ "catalog": env("GLIDEX_E2E_GUEST_IMAGE", "debian-13") })),
     );
-    inner.ok("POST", "/networks", Some(&json!({ "name": "e2e-net", "mode": "isolated", "port_type": "tap", "scope": "cluster", "subnet": "10.89.77.0/24" })));
+    inner.ok("POST", "/networks", Some(&json!({ "name": "e2e-net", "mode": "NETWORK_MODE_ISOLATED", "port_type": "PORT_TYPE_TAP", "scope": "NETWORK_SCOPE_CLUSTER", "subnet": "10.89.77.0/24" })));
     // The cluster IPAM hands out the lowest free address: the first guest .2, the second .3.
     for (h, name, peer) in [(&h1, "e2e-a", "10.89.77.3"), (&h2, "e2e-b", "10.89.77.2")] {
         h.check("sudo mkdir -p /var/lib/gxe2e && sudo chmod 0755 /var/lib/gxe2e");
@@ -452,7 +459,7 @@ fn a_nested_two_node_cluster_binds_vm_ports_and_carries_traffic_over_geneve() {
             "/vms",
             Some(&json!({
                 "name": name, "vcpu_count": 1, "mem_size_mib": 768, "image": guest_image, "firmware": "cloudhv-edk2",
-                "cloud_init_path": "/var/lib/gxe2e/seed.img", "hypervisor": "cloudhypervisor", "node": node,
+                "cloud_init_path": "/var/lib/gxe2e/seed.img", "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR", "node": node,
                 "networks": [{ "network": "e2e-net" }], "kernel_image_path": "", "rootfs_path": "",
             })),
         );
@@ -705,7 +712,7 @@ fn a_nested_two_node_cluster_binds_vm_ports_and_carries_traffic_over_geneve() {
     inner.ok(
         "POST",
         "/networks",
-        Some(&json!({ "name": "e2e-nat", "mode": "nat", "port_type": "tap", "scope": "cluster" })),
+        Some(&json!({ "name": "e2e-nat", "mode": "NETWORK_MODE_NAT", "port_type": "PORT_TYPE_TAP", "scope": "NETWORK_SCOPE_CLUSTER" })),
     );
     h1.check("sudo mkdir -p /var/lib/gxe2e && sudo chmod 0755 /var/lib/gxe2e");
     let out = h1.run_with_input(
@@ -719,8 +726,8 @@ fn a_nested_two_node_cluster_binds_vm_ports_and_carries_traffic_over_geneve() {
     );
     let vm = inner.ok("POST", "/vms", Some(&json!({
         "name": "e2e-c", "vcpu_count": 1, "mem_size_mib": 768, "image": env("GLIDEX_E2E_GUEST_IMAGE", "debian-13"), "firmware": "cloudhv-edk2",
-        "cloud_init_path": "/var/lib/gxe2e/seed-c.img", "hypervisor": "cloudhypervisor", "node": n1,
-        "networks": [{ "network": "e2e-nat" }], "kernel_image_path": "", "rootfs_path": "", "power": "running",
+        "cloud_init_path": "/var/lib/gxe2e/seed-c.img", "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR", "node": n1,
+        "networks": [{ "network": "e2e-nat" }], "kernel_image_path": "", "rootfs_path": "", "power": "POWER_STATE_RUNNING",
     })));
     let id = vm_of(&vm)["id"].as_str().unwrap().to_string();
     let line = wait_for(
@@ -776,7 +783,7 @@ fn a_nested_two_node_cluster_binds_vm_ports_and_carries_traffic_over_geneve() {
         d["edge"]["external_ip"].as_str().unwrap_or_default(),
         "{r}"
     );
-    inner.ok("POST", &format!("/projects/{project}/networks"), Some(&json!({ "name": "e2e-vpc", "mode": "nat", "port_type": "tap", "scope": "cluster", "router": "e2e-r" })));
+    inner.ok("POST", &format!("/projects/{project}/networks"), Some(&json!({ "name": "e2e-vpc", "mode": "NETWORK_MODE_NAT", "port_type": "PORT_TYPE_TAP", "scope": "NETWORK_SCOPE_CLUSTER", "router": "e2e-r" })));
     // On the gateway's wire: the ping, from the router's address.
     h2.check(&format!("sudo sh -c 'timeout 600 tcpdump -lni any -c 1 \"icmp and src host {rip}\" > /tmp/gxe2e-vpc.cap 2>/dev/null &'"));
     let out = h1.run_with_input(
@@ -790,8 +797,8 @@ fn a_nested_two_node_cluster_binds_vm_ports_and_carries_traffic_over_geneve() {
     );
     let vm = inner.ok("POST", "/vms", Some(&json!({
         "name": "e2e-d", "vcpu_count": 1, "mem_size_mib": 768, "image": env("GLIDEX_E2E_GUEST_IMAGE", "debian-13"), "firmware": "cloudhv-edk2",
-        "cloud_init_path": "/var/lib/gxe2e/seed-d.img", "hypervisor": "cloudhypervisor", "node": n1,
-        "networks": [{ "network": "e2e-vpc" }], "kernel_image_path": "", "rootfs_path": "", "power": "running",
+        "cloud_init_path": "/var/lib/gxe2e/seed-d.img", "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR", "node": n1,
+        "networks": [{ "network": "e2e-vpc" }], "kernel_image_path": "", "rootfs_path": "", "power": "POWER_STATE_RUNNING",
     })));
     let id = vm_of(&vm)["id"].as_str().unwrap().to_string();
     let console = |id: &str| {
@@ -863,7 +870,7 @@ fn a_nested_two_node_cluster_binds_vm_ports_and_carries_traffic_over_geneve() {
     let p2 = inner.ok(
         "POST",
         &format!("/projects/{project}/networks"),
-        Some(&json!({ "name": "e2e-p2", "mode": "nat", "port_type": "tap", "scope": "cluster" })),
+        Some(&json!({ "name": "e2e-p2", "mode": "NETWORK_MODE_NAT", "port_type": "PORT_TYPE_TAP", "scope": "NETWORK_SCOPE_CLUSTER" })),
     );
     let p2_lrp = format!("gx-lrp-{}", p2["network"]["id"].as_str().unwrap());
     wait_for("e2e-p2's port on the edge", Duration::from_secs(60), || {
@@ -885,7 +892,7 @@ fn a_nested_two_node_cluster_binds_vm_ports_and_carries_traffic_over_geneve() {
     );
     // An isolated network: no router port until it is attached; then a guest
     // on it, on the other node, reaches the router's other network.
-    let p3 = inner.ok("POST", &format!("/projects/{project}/networks"), Some(&json!({ "name": "e2e-p3", "mode": "isolated", "port_type": "tap", "scope": "cluster" })));
+    let p3 = inner.ok("POST", &format!("/projects/{project}/networks"), Some(&json!({ "name": "e2e-p3", "mode": "NETWORK_MODE_ISOLATED", "port_type": "PORT_TYPE_TAP", "scope": "NETWORK_SCOPE_CLUSTER" })));
     let p3_id = p3["network"]["id"].as_str().unwrap().to_string();
     let p3_lrp = format!("gx-lrp-{p3_id}");
     wait_for("e2e-p3's switch", Duration::from_secs(60), || {
@@ -919,8 +926,8 @@ fn a_nested_two_node_cluster_binds_vm_ports_and_carries_traffic_over_geneve() {
     );
     let vm = inner.ok("POST", "/vms", Some(&json!({
         "name": "e2e-e", "vcpu_count": 1, "mem_size_mib": 768, "image": env("GLIDEX_E2E_GUEST_IMAGE", "debian-13"), "firmware": "cloudhv-edk2",
-        "cloud_init_path": "/var/lib/gxe2e/seed-e.img", "hypervisor": "cloudhypervisor", "node": n2,
-        "networks": [{ "network": "e2e-p3" }], "kernel_image_path": "", "rootfs_path": "", "power": "running",
+        "cloud_init_path": "/var/lib/gxe2e/seed-e.img", "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR", "node": n2,
+        "networks": [{ "network": "e2e-p3" }], "kernel_image_path": "", "rootfs_path": "", "power": "POWER_STATE_RUNNING",
     })));
     let eid = vm_of(&vm)["id"].as_str().unwrap().to_string();
     let line = wait_for(
@@ -1299,14 +1306,14 @@ fn check_single_nic_uplink_survives_a_reboot(
         base,
         "POST",
         "/api/ovs/bridges",
-        Some(&json!({ "name": "gxbr-up", "datapath": "system" })),
+        Some(&json!({ "name": "gxbr-up", "datapath": "DATAPATH_SYSTEM" })),
         None,
         Some(csrf),
         on,
     );
     assert!(s == 200 || s == 201, "bridge on the agent: {s} {b}");
     // A DHCP-managed address is refused unless accepted (the nested VMs use DHCP).
-    let body = json!({ "name": nic, "kind": "kernel", "ifname": nic, "migrate_ip": true, "confirm": true });
+    let body = json!({ "name": nic, "kind": "UPLINK_KIND_KERNEL", "ifname": nic, "migrate_ip": true, "confirm": true });
     let (s, _, b) = ui_curl_on(
         jar,
         base,
