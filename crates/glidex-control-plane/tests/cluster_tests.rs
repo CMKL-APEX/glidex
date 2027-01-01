@@ -5622,6 +5622,8 @@ async fn a_migrations_target_receives_the_guest_or_lets_go() {
     let ch = bin.path().join("cloud-hypervisor");
     std::fs::write(&ch, FAKE_RECEIVER).unwrap();
     std::fs::set_permissions(&ch, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let pylon = bin.path().join("pylon");
+    std::fs::copy(&ch, &pylon).unwrap();
     let old_path = std::env::var_os("PATH").unwrap_or_default();
     let joined = std::env::join_paths(
         std::iter::once(bin.path().to_path_buf()).chain(std::env::split_paths(&old_path)),
@@ -5630,25 +5632,33 @@ async fn a_migrations_target_receives_the_guest_or_lets_go() {
     // SAFETY: the cluster tests run one at a time (`serial`).
     unsafe {
         std::env::set_var("PATH", &joined);
-        std::env::set_var("GLIDEX_VM_SHIM_ALLOW", &ch);
+        std::env::set_var(
+            "GLIDEX_VM_SHIM_ALLOW",
+            std::env::join_paths([&ch, &pylon]).unwrap(),
+        );
         std::env::remove_var("INVOCATION_ID");
     }
 
+    // The source runs Pylon VMs, whatever this host has.
+    let nodes = glidex_control_plane::node::NodeStore::new(server.manager.database());
+    let mut n = nodes.get(&source_id).unwrap().unwrap();
+    n.status.features.pylond = true;
+    n.status.features.hypervisors = vec!["cloudhypervisor".into(), "pylon".into()];
+    nodes.put(&n).unwrap();
+
     let mut ids = Vec::new();
-    for name in ["received", "abandoned", "left"] {
-        let (s, v) = call(
-            &server,
-            "POST",
-            "/vms",
-            Some(vm_body(name, &source_id)),
-            &[],
-        )
-        .await;
+    for name in ["received", "abandoned", "left", "pylon"] {
+        let mut body = vm_body(name, &source_id);
+        if name == "pylon" {
+            body["hypervisor"] = json!("HYPERVISOR_PYLON");
+        }
+        let (s, v) = call(&server, "POST", "/vms", Some(body), &[]).await;
         assert_eq!(s, StatusCode::CREATED, "{v}");
         ids.push(vm_of(&v)["id"].as_str().unwrap().to_string());
     }
     let (id, other, left) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
-    for id in [&id, &other, &left] {
+    let pylon_vm = ids[3].clone();
+    for id in [&id, &other, &left, &pylon_vm] {
         wait_for("the VM placed", || async {
             server
                 .manager
@@ -5694,7 +5704,7 @@ async fn a_migrations_target_receives_the_guest_or_lets_go() {
         let m = server.manager.clone();
         async move { m.get_vm(&id).await.unwrap().status.migration }
     };
-    for id in [&id, &other, &left] {
+    for id in [&id, &other, &left, &pylon_vm] {
         wait_for("the target ready", || async {
             record(id.clone())
                 .await
@@ -5705,6 +5715,14 @@ async fn a_migrations_target_receives_the_guest_or_lets_go() {
     let paths = glidex_control_plane::paths::vm_paths(&id);
     let launch = glidex_vm_shim::launch::LaunchFile::read(&paths.launch).unwrap();
     assert!(launch.receive.is_some(), "a receiving launch file");
+    assert!(launch.argv[0].ends_with("/cloud-hypervisor"), "{launch:?}");
+    // A Pylon VM's target receives with Pylon's own VMM (decision 29).
+    let pylon_paths = glidex_control_plane::paths::vm_paths(&pylon_vm);
+    let l = glidex_vm_shim::launch::LaunchFile::read(&pylon_paths.launch).unwrap();
+    assert!(
+        l.receive.is_some() && l.argv[0].ends_with("/pylon"),
+        "{l:?}"
+    );
 
     // The source's guest arrives.
     {
@@ -5741,24 +5759,26 @@ async fn a_migrations_target_receives_the_guest_or_lets_go() {
     )
     .await;
 
-    // The other: cancelled while the target receives.
-    let (s, v) = call(
-        &server,
-        "POST",
-        &format!("/vms/{other}/migrate/cancel"),
-        None,
-        &[],
-    )
-    .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    wait_for("the target's release", || async {
-        record(other.clone())
-            .await
-            .is_some_and(|m| m.target_released)
-    })
-    .await;
-    let other_paths = glidex_control_plane::paths::vm_paths(&other);
-    assert!(!other_paths.launch.exists(), "its launch file removed");
+    // The other, and the Pylon VM: cancelled while the target receives.
+    for other in [&other, &pylon_vm] {
+        let (s, v) = call(
+            &server,
+            "POST",
+            &format!("/vms/{other}/migrate/cancel"),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        wait_for("the target's release", || async {
+            record(other.clone())
+                .await
+                .is_some_and(|m| m.target_released)
+        })
+        .await;
+        let other_paths = glidex_control_plane::paths::vm_paths(other);
+        assert!(!other_paths.launch.exists(), "its launch file removed");
+    }
 
     // The last: its record goes with the target still receiving, as when
     // the target's control plane was down at the end (M6). The target

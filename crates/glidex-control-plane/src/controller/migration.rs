@@ -60,11 +60,8 @@ impl VmManager {
         let mut out = MigrationCheck::default();
         let mut no = |r: String| out.vm.push(r);
 
-        if c.hypervisor != HypervisorType::CloudHypervisor {
-            no(format!(
-                "it runs on {}; only Cloud Hypervisor VMs migrate",
-                c.hypervisor
-            ));
+        if c.hypervisor == HypervisorType::Qemu {
+            no("it runs on qemu; only Cloud Hypervisor and Pylon VMs migrate".into());
         }
         let is_pylon = c.hypervisor == HypervisorType::Pylon;
         if is_pylon && let Some(r) = pylon::migration_refusal(vm.status.boot_pylon.as_ref()) {

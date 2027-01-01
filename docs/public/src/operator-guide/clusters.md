@@ -342,6 +342,22 @@ in `/usr/local/share/glidex/vmm.json`; a node with no record, or whose
 binary was changed since, counts as running upstream Cloud Hypervisor,
 whose targets still need the same MIDR.
 
+**Pylon VMs** migrate too, on x86_64, between nodes that run Pylon
+v0.0.13 or later. The VM keeps the `--pylon` options it booted with, so
+besides the above the check refuses a target:
+- whose Pylon is older than the one the VM booted with;
+- where `glidex-pylond` isn't running;
+- whose TSC rate is more than 250 ppm from that of the node the VM booted
+  on. `gxctl node <id>` and the host's page show each node's
+  (`cpu.tsc_khz`).
+
+A Pylon VM started before its node ran a release with this check, or a
+fork since its checkpoint, is refused until it restarts once. One whose
+idle vCPUs park in KVM, as on a node with `scx_pylon` attached when it
+booted, isn't migrated yet. After a move, the target's `pylond` gets the
+VM's present minimum, maximum and weight. If it can't register the VM,
+the migration fails and the guest carries on at its source.
+
 A guest may keep writing to its hyperstor disks while it moves: the
 guest resumes on the target a moment before its disks are handed over
 there, and the target's `hyperstor-vhost` holds the writes in between
@@ -365,7 +381,7 @@ busy.
 
 `gxctl migrate <vm> --check [--node N]` says what would stop
 a migration, without moving anything:
-the VM's own reasons (not running, not on Cloud Hypervisor, PCI devices,
+the VM's own reasons (not running, on QEMU, PCI devices,
 DPU or vhost-user NICs, a node network, disks not on hyperstor, a
 `hyperstor-vhost` on its node too old to hand a disk over), then each
 node's (no room, CPU features it lacks, a DPDK `br-int`, an older

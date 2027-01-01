@@ -12,7 +12,7 @@ use glidex_vm_shim::state::{InstanceFile, Phase};
 
 use crate::controller::vm::{blocking, nic_queue_pairs, port_spec, shim_call};
 use crate::datastore::hyperstor::HyperstorDriver;
-use crate::hypervisor::cloud_hypervisor::CloudHypervisorDriver;
+use crate::hypervisor::{cloud_hypervisor::receive_args, pylon::Park};
 use crate::images::Disk;
 use crate::models::{InstanceRef, Migration, MigrationPhase, Vm};
 use crate::state::VmManager;
@@ -81,6 +81,34 @@ pub fn target_step(m: &Migration, receiver: &Receiver, delegated: bool) -> Targe
         Cancelling | Failed if !m.target_released => TargetStep::Release,
         _ => TargetStep::Wait,
     }
+}
+
+/// The source's record of the instance, made this node's: its shim and its
+/// VMM, and nothing that was the source host's.
+fn take_over(
+    inst: &mut InstanceRef,
+    f: &InstanceFile,
+    runner: crate::models::Runner,
+    cpu_affinity: Vec<u32>,
+) {
+    inst.instance_id = f.instance_id.clone();
+    inst.runner = runner;
+    inst.boot_id = f.boot_id.clone();
+    inst.shim_pid = Some(f.shim_pid);
+    inst.shim_starttime = Some(f.shim_starttime);
+    inst.hypervisor_pid = f.hypervisor_pid;
+    inst.hypervisor_starttime = f.hypervisor_starttime;
+    inst.launched_at = crate::tenancy::now();
+    inst.growpart_disk = None;
+    inst.growpart_seq = None;
+    inst.cpu_affinity = cpu_affinity;
+    // A received Pylon VM registers here with the policy it booted
+    // with, and one set since only reached the source's pylond: none is
+    // applied, so the next round sends it (decision 33).
+    inst.applied_cpu_policy = None;
+    inst.vfio_devices.clear();
+    inst.vsock_cid = None;
+    inst.device_errors.clear();
 }
 
 impl VmManager {
@@ -342,7 +370,10 @@ impl VmManager {
                 .root_disk
                 .as_ref()
                 .and_then(|id| self.images.get_disk(id).ok());
-            self.write_seed(vm, config, root.as_ref())
+            // The guest has its seed open: made as it was at its boot, not
+            // as this host would have it (decision 34).
+            let park = vm.status.boot_pylon.as_ref().map_or(Park::Vmm, |b| b.park);
+            self.write_seed(vm, config, root.as_ref(), park)
                 .await
                 .map_err(|e| format!("its cloud-init seed: {e}"))?;
         }
@@ -352,9 +383,8 @@ impl VmManager {
         // this one's bind fail ("Address in use"). Nothing receives this
         // migration yet (that is a Prepare), so the file is stale.
         let _ = std::fs::remove_file(&paths.migration_socket);
-        let (args, url) =
-            CloudHypervisorDriver::receive_args(&paths.api_socket, &paths.migration_socket)
-                .map_err(|e| e.to_string())?;
+        let (args, url) = receive_args(vm.hypervisor(), &paths.api_socket, &paths.migration_socket)
+            .map_err(|e| e.to_string())?;
         let settings = self.settings();
         let instance_id = uuid::Uuid::new_v4().to_string();
         let launch = LaunchFile {
@@ -476,20 +506,12 @@ impl VmManager {
             device_errors: Default::default(),
             received_usage: None,
         });
-        inst.instance_id = f.instance_id.clone();
-        inst.runner = self.runner().record(&vm.id);
-        inst.boot_id = f.boot_id.clone();
-        inst.shim_pid = Some(f.shim_pid);
-        inst.shim_starttime = Some(f.shim_starttime);
-        inst.hypervisor_pid = f.hypervisor_pid;
-        inst.hypervisor_starttime = f.hypervisor_starttime;
-        inst.launched_at = crate::tenancy::now();
-        inst.growpart_disk = None;
-        inst.growpart_seq = None;
-        inst.cpu_affinity = launch.cpu_affinity;
-        inst.vfio_devices.clear();
-        inst.vsock_cid = None;
-        inst.device_errors.clear();
+        take_over(
+            &mut inst,
+            f,
+            self.runner().record(&vm.id),
+            launch.cpu_affinity,
+        );
         // What the receive used, metered as the migration's (decision 19).
         inst.received_usage = self.meter().and_then(|m| {
             let u = m.instance_usage(&inst)?;
@@ -676,6 +698,34 @@ mod tests {
             "shim_pid": 1, "shim_starttime": 1, "phase": phase, "launched_at": 1,
         }))
         .unwrap()
+    }
+
+    /// Decision 33: the received Pylon VM has the policy it booted with, so
+    /// the one the source applied is sent again; what the guest booted
+    /// with (its most vCPUs, its disks) stays.
+    #[test]
+    fn a_received_instance_has_no_cpu_policy_applied() {
+        let mut inst: InstanceRef = serde_json::from_value(serde_json::json!({
+            "instance_id": "source", "runner": { "kind": "systemd", "unit": "u" },
+            "boot_id": "a", "launched_generation": 3, "disks": ["d"],
+            "shim_pid": 7, "launched_at": 5, "cpu_affinity": [0, 1],
+            "launched_max_vcpus": 4, "vsock": true,
+            "applied_cpu_policy": { "min_vcpus": 2, "max_vcpus": 3, "weight": 500 },
+        }))
+        .unwrap();
+        assert!(inst.applied_cpu_policy.is_some());
+        take_over(
+            &mut inst,
+            &file(Phase::Running),
+            crate::models::Runner::Detached,
+            vec![8],
+        );
+        assert_eq!(inst.applied_cpu_policy, None);
+        assert_eq!(inst.launched_max_vcpus, Some(4));
+        assert_eq!((inst.instance_id.as_str(), inst.shim_pid), ("i", Some(1)));
+        assert_eq!(inst.cpu_affinity, [8]);
+        assert_eq!(inst.disks, ["d"]);
+        assert!(inst.vsock);
     }
 
     fn record(phase: MigrationPhase) -> Migration {

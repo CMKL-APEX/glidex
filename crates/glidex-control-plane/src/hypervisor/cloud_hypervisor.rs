@@ -531,7 +531,7 @@ pub(crate) fn check_mmio64_here(config: &VmConfig) -> Result<(), HypervisorError
 pub const EVENTS_FILE: &str = "ch-events.json";
 
 /// `--event-monitor path=<the API socket's directory>/ch-events.json`.
-fn event_monitor_args(api_socket: &str) -> [String; 2] {
+pub(super) fn event_monitor_args(api_socket: &str) -> [String; 2] {
     let path = Path::new(api_socket).with_file_name(EVENTS_FILE);
     [
         "--event-monitor".into(),
@@ -541,29 +541,39 @@ fn event_monitor_args(api_socket: &str) -> [String; 2] {
 
 pub struct CloudHypervisorDriver;
 
-impl CloudHypervisorDriver {
-    /// A live migration's target (spec/32-live-migration.md §4): a VMM
-    /// with no VM, which the shim then asks to receive one over
-    /// `migration_socket` (`LaunchFile::receive`). The VM's configuration
-    /// comes from the source, so nothing of it is on this command line.
-    pub fn receive_args(
-        api_socket: &str,
-        migration_socket: &str,
-    ) -> Result<(LaunchArgs, String), HypervisorError> {
-        let bin = resolve_binary("cloud-hypervisor").ok_or_else(|| {
-            HypervisorError::ProcessStart(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "cloud-hypervisor is not installed",
-            ))
-        })?;
-        Ok((
-            LaunchArgs {
-                argv: receive_argv(&bin.to_string_lossy(), api_socket),
-                fallback: None,
-            },
-            format!("unix:{migration_socket}"),
+/// A live migration's target for a VM on `hypervisor`
+/// (spec/32-live-migration.md §4): a VMM with no VM, which the shim then
+/// asks to receive one over `migration_socket` (`LaunchFile::receive`).
+/// The VM's configuration comes from the source, so nothing of it is on
+/// this command line. A Pylon VM needs Pylon's own VMM: Cloud Hypervisor
+/// doesn't know its `--pylon` options (decision 29).
+pub(crate) fn receive_args(
+    hypervisor: HypervisorType,
+    api_socket: &str,
+    migration_socket: &str,
+) -> Result<(LaunchArgs, String), HypervisorError> {
+    let name = match hypervisor {
+        HypervisorType::CloudHypervisor => "cloud-hypervisor",
+        HypervisorType::Pylon => "pylon",
+        HypervisorType::Qemu => {
+            return Err(HypervisorError::Unsupported(
+                "QEMU VMs don't live-migrate".into(),
+            ));
+        }
+    };
+    let bin = resolve_binary(name).ok_or_else(|| {
+        HypervisorError::ProcessStart(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{name} is not installed"),
         ))
-    }
+    })?;
+    Ok((
+        LaunchArgs {
+            argv: receive_argv(&bin.to_string_lossy(), api_socket),
+            fallback: None,
+        },
+        format!("unix:{migration_socket}"),
+    ))
 }
 
 /// A VMM with no VM and only its API socket: a migration's target, or a
@@ -661,6 +671,16 @@ impl HypervisorDriver for CloudHypervisorDriver {
 
 #[cfg(test)]
 mod tests {
+    /// QEMU VMs don't migrate, so nothing receives one (decision 29); which
+    /// binary receives the others is the cluster tests'.
+    #[test]
+    fn nothing_receives_a_qemu_vm() {
+        assert!(matches!(
+            super::receive_args(super::HypervisorType::Qemu, "/a.sock", "/m.sock"),
+            Err(super::HypervisorError::Unsupported(_))
+        ));
+    }
+
     /// A migration's target starts with no VM: only its API socket, and
     /// its event monitor beside it, for a later send from there.
     #[test]
