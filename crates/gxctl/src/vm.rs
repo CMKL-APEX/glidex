@@ -178,6 +178,7 @@ async fn delete_vm(
     client: &ApiClient,
     id: &str,
     keep_disk: bool,
+    purge_disks: bool,
     wait: Option<u32>,
 ) -> Result<(), String> {
     rpc(client)
@@ -185,6 +186,7 @@ async fn delete_vm(
         .delete_vm(DeleteVmRequest {
             id: id.to_string(),
             keep_disk: keep_disk.then_some(true),
+            purge_disks: purge_disks.then_some(true),
             wait_secs: wait,
             ..Default::default()
         })
@@ -1106,30 +1108,32 @@ pub async fn events(client: &ApiClient, args: &[&str]) {
     }
 }
 
-/// `delete <name|id> [--keep-disk] [--no-wait] [--yes]`
+/// `delete <name|id> [--keep-disk] [--purge-disks] [--no-wait] [--yes]`
 pub async fn delete(client: &ApiClient, all: &[&str]) {
     let args = &without_yes(all)[..];
     let Some(vm_id) = resolve(
         client,
         args,
-        "Usage: delete <name|id> [--keep-disk] [--yes]",
+        "Usage: delete <name|id> [--keep-disk] [--purge-disks] [--yes]",
     )
     .await
     else {
         return;
     };
     let keep_disk = has_flag(&args[1..], "--keep-disk");
+    // Its own disks skip their datastore's trash (spec/24-storage.md S46).
+    let purge = has_flag(&args[1..], "--purge-disks");
     let question = format!(
         "Are you sure you want to delete VM {}{}? [y/N]: ",
         args[0],
-        if keep_disk {
-            ""
-        } else {
-            " (and a root disk created for it)"
+        match (keep_disk, purge) {
+            (true, _) => "",
+            (false, false) => " (and a root disk created for it)",
+            (false, true) => " (and a root disk created for it, for good: not kept in the trash)",
         }
     );
     if confirmed(all, &question) {
-        match delete_vm(client, &vm_id, keep_disk, wait_secs(&args[1..])).await {
+        match delete_vm(client, &vm_id, keep_disk, purge, wait_secs(&args[1..])).await {
             Ok(()) => println!("{} VM deleted", "Success:".green()),
             Err(e) => err(e),
         }

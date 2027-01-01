@@ -703,7 +703,7 @@ fn help_text() -> String {
     );
     line!(
         "  {} - Delete a VM (and its own root disk)",
-        "delete <name|id> [--keep-disk] [--yes]".cyan()
+        "delete <name|id> [--keep-disk] [--purge-disks] [--yes]".cyan()
     );
     line!(
         "  {} <init|join|join-token|status|promote|transfer-leader|snapshot|ovn> - Form or inspect the cluster",
