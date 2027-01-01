@@ -30,6 +30,27 @@ pub enum CheckpointPhase {
     Failed,
 }
 
+/// How far a checkpoint's disks agree with its memory
+/// (spec/33-agent-sandboxes.md D2, D29).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Consistency {
+    /// As after a power cut: the guest's agent didn't freeze its
+    /// filesystems (none, or no answer within 5 s).
+    Crash,
+    /// The guest's agent flushed and froze its filesystems first.
+    Filesystem,
+}
+
+impl Consistency {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Consistency::Crash => "crash",
+            Consistency::Filesystem => "filesystem",
+        }
+    }
+}
+
 /// One of the VM's disks as the checkpoint holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckpointDisk {
@@ -74,6 +95,10 @@ pub struct Checkpoint {
     /// hook. Written by its node.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guest_agent: bool,
+    /// Whether its VM's filesystems were frozen for it (D29). Written by
+    /// its node as it takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consistency: Option<Consistency>,
 }
 
 impl Checkpoint {
@@ -93,6 +118,7 @@ impl Checkpoint {
             deletion_requested_at: None,
             fork_disks: Vec::new(),
             guest_agent: false,
+            consistency: None,
         }
     }
 

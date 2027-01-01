@@ -316,7 +316,8 @@ The endpoint answers over two channels, at the same address:
   glidex-meta` shows it; it starts only when the VM has a vsock device.
 - **The guest agent, `glidex-agent`.** The seed also installs
   `glidex-agent`, which asks the host over the same vsock channel what to
-  do; the host never connects to it. It is what makes a fork of the VM
+  do; the host never connects to it. It freezes the guest's
+  filesystems while a checkpoint is taken, and makes a fork of the VM
   its own machine before its network comes up ([Checkpoints and
   forks](checkpoints.md)); its journal says what it did. To leave it out, create the VM with `"guest_agent": false`
   (`gxctl vm create --no-guest-agent`). In the guest, `systemctl status

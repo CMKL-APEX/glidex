@@ -104,6 +104,11 @@ pub enum Route {
     },
     /// A fork's agent ran the post-fork hook (D27): a POST.
     AgentForked,
+    /// The agent froze its guest's filesystems for a checkpoint (D29): a
+    /// POST.
+    AgentFrozen {
+        checkpoint: String,
+    },
 }
 
 /// The request's route, or why it is refused (§7).
@@ -113,8 +118,11 @@ pub fn route(
     query: Option<&str>,
     headers: &hyper::HeaderMap,
 ) -> Result<Route, (StatusCode, &'static str)> {
-    // Only the agent's report is a POST: the rest only read.
-    let post = path.trim_end_matches('/') == "/v1/agent/forked";
+    // Only the agent's reports are POSTs: the rest only read.
+    let post = matches!(
+        path.trim_end_matches('/'),
+        "/v1/agent/forked" | "/v1/agent/frozen"
+    );
     if *method != if post { Method::POST } else { Method::GET } {
         return Err((
             StatusCode::METHOD_NOT_ALLOWED,
@@ -156,6 +164,13 @@ pub fn route(
             since: q.get("since").filter(|v| !v.is_empty()).cloned(),
         }),
         "/v1/agent/forked" => Ok(Route::AgentForked),
+        "/v1/agent/frozen" => Ok(Route::AgentFrozen {
+            checkpoint: q
+                .get("checkpoint")
+                .filter(|c| !c.is_empty())
+                .ok_or((StatusCode::BAD_REQUEST, "checkpoint is required"))?
+                .clone(),
+        }),
         _ => Err((StatusCode::NOT_FOUND, "no such endpoint; see /v1/")),
     }
 }
@@ -274,7 +289,13 @@ pub async fn handle<B>(
     };
     match &route {
         Route::AgentWait { since } => return agent_wait(cfg, caller, since.as_deref()).await,
-        Route::AgentForked => return agent_forked(cfg, caller).await,
+        Route::AgentForked => {
+            return agent_report(cfg, caller, "/v1/agent/forked", json!({})).await;
+        }
+        Route::AgentFrozen { checkpoint } => {
+            let extra = json!({ "checkpoint": checkpoint });
+            return agent_report(cfg, caller, "/v1/agent/frozen", extra).await;
+        }
         _ => {}
     }
     let (path, body) = match &route {
@@ -283,7 +304,7 @@ pub async fn handle<B>(
                 StatusCode::OK,
                 "application/json",
                 Bytes::from(
-                    json!({ "endpoints": ["/v1/instance", "/v1/identity?audience=…[&ttl=…]", "/v1/glidex/token", "/v1/agent/wait[?since=…]", "/v1/agent/forked"] })
+                    json!({ "endpoints": ["/v1/instance", "/v1/identity?audience=…[&ttl=…]", "/v1/glidex/token", "/v1/agent/wait[?since=…]", "/v1/agent/forked", "/v1/agent/frozen?checkpoint=…"] })
                         .to_string(),
                 ),
             );
@@ -294,7 +315,9 @@ pub async fn handle<B>(
             ask(json!({ "audience": audience, "ttl": ttl })),
         ),
         Route::GlidexToken => ("/v1/glidex/token", ask(json!({}))),
-        Route::AgentWait { .. } | Route::AgentForked => unreachable!("answered above"),
+        Route::AgentWait { .. } | Route::AgentForked | Route::AgentFrozen { .. } => {
+            unreachable!("answered above")
+        }
     };
     match ask_control_plane(&cfg.control_plane, path, &body).await {
         Ok((status, bytes)) if status.is_success() && route_is_identity(&route) => {
@@ -316,13 +339,14 @@ pub async fn handle<B>(
     }
 }
 
-/// A guest agent's `wait` (spec/33-agent-sandboxes.md D26, D27): only
-/// over vsock, where the VM is known by its device and a fork's network is
-/// held down. The answer names the VM and its hostname. In a fork whose
-/// post-fork hook is still to run it is `fork`, at once, with what the
-/// hook needs: the control plane's NICs, and here 64 random bytes and the
-/// host's time. Otherwise a `since` that is this VM is held, then
-/// answered with nothing to do.
+/// A guest agent's `wait` (spec/33-agent-sandboxes.md D26, D27, D29):
+/// only over vsock, where the VM is known by its device and a fork's
+/// network is held down. The answer names the VM, its hostname and what
+/// to do. In a fork whose post-fork hook is still to run it is `fork`, at
+/// once, with what the hook needs: the control plane's NICs, and here 64
+/// random bytes and the host's time. Otherwise the control plane holds a
+/// `since` that is this VM until it has an order for it (a checkpoint's
+/// `freeze` or `thaw`), or for `agent_hold`, then says `none`.
 async fn agent_wait(cfg: &Config, caller: &Caller, since: Option<&str>) -> Response<Full<Bytes>> {
     if let Caller::Port(_) = caller {
         return error(
@@ -330,7 +354,10 @@ async fn agent_wait(cfg: &Config, caller: &Caller, since: Option<&str>) -> Respo
             "the guest agent asks over vsock only",
         );
     }
-    let mut a = match ask_control_plane(&cfg.control_plane, "/v1/agent/wait", &caller.ask()).await {
+    let mut ask = caller.ask();
+    ask["since"] = json!(since);
+    ask["hold_ms"] = json!(cfg.agent_hold.as_millis() as u64);
+    let mut a = match ask_control_plane(&cfg.control_plane, "/v1/agent/wait", &ask).await {
         Ok((status, bytes)) if status.is_success() => {
             match serde_json::from_slice::<Value>(&bytes) {
                 Ok(v) if v["vm_id"].is_string() => v,
@@ -360,10 +387,7 @@ async fn agent_wait(cfg: &Config, caller: &Caller, since: Option<&str>) -> Respo
         a["fork"]["random"] = Value::from(random);
         a["fork"]["time_ns"] = Value::from(now.as_nanos() as u64);
         a["action"] = Value::from("fork");
-    } else {
-        if since.is_some() && since == a["vm_id"].as_str() {
-            tokio::time::sleep(cfg.agent_hold).await;
-        }
+    } else if !a["action"].is_string() {
         a["action"] = Value::from("none");
     }
     reply(
@@ -382,16 +406,26 @@ fn host_random() -> std::io::Result<String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// A fork's agent reports its post-fork hook done (D27): over vsock only;
-/// the control plane brings the fork's NICs up.
-async fn agent_forked(cfg: &Config, caller: &Caller) -> Response<Full<Bytes>> {
+/// The agent reports, over vsock only: a fork's post-fork hook done (D27),
+/// and the control plane brings its NICs up; or its filesystems frozen
+/// for a checkpoint (D29), which then goes on.
+async fn agent_report(
+    cfg: &Config,
+    caller: &Caller,
+    path: &str,
+    extra: Value,
+) -> Response<Full<Bytes>> {
     if let Caller::Port(_) = caller {
         return error(
             StatusCode::FORBIDDEN,
             "the guest agent asks over vsock only",
         );
     }
-    match ask_control_plane(&cfg.control_plane, "/v1/agent/forked", &caller.ask()).await {
+    let mut ask = caller.ask();
+    if let (Value::Object(m), Value::Object(e)) = (&mut ask, extra) {
+        m.extend(e);
+    }
+    match ask_control_plane(&cfg.control_plane, path, &ask).await {
         Ok((status, bytes)) => reply(status, "application/json", bytes),
         Err(e) => {
             tracing::warn!("the control plane: {e}");
@@ -479,6 +513,23 @@ mod tests {
         assert_eq!(
             route(&get, "/v1/agent/forked", None, &ok).unwrap_err().0,
             StatusCode::METHOD_NOT_ALLOWED
+        );
+        assert_eq!(
+            route(
+                &Method::POST,
+                "/v1/agent/frozen",
+                Some("checkpoint=k1"),
+                &ok
+            ),
+            Ok(Route::AgentFrozen {
+                checkpoint: "k1".into()
+            })
+        );
+        assert_eq!(
+            route(&Method::POST, "/v1/agent/frozen", None, &ok)
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
         );
         assert_eq!(
             route(&get, "/v1/identity", None, &ok).unwrap_err().0,
@@ -590,7 +641,8 @@ mod tests {
 
     /// A guest agent's wait: refused over the network; answered at once
     /// for a caller that isn't the VM it last saw (a fork, D27), held for
-    /// one that is.
+    /// one that is; a checkpoint's order passed on, and the agent's
+    /// reports relayed (D29).
     #[tokio::test]
     async fn an_agent_waits_over_vsock_and_learns_its_vm() {
         let dir = tempfile::tempdir().unwrap();
@@ -610,8 +662,18 @@ mod tests {
                             let answer = match (path.as_str(), vm.as_str()) {
                                 ("/v1/agent/wait", "f2") => json!({ "vm_id": vm, "hostname": "h",
                                     "fork": { "nics": [{ "was": "02:00:00:00:00:01", "mac": "02:00:00:00:00:02" }] } }),
-                                ("/v1/agent/wait", _) => json!({ "vm_id": vm, "hostname": "h" }),
+                                ("/v1/agent/wait", "c1") => json!({ "vm_id": vm, "hostname": "h",
+                                    "action": "freeze", "checkpoint": "k1" }),
+                                ("/v1/agent/wait", _) => {
+                                    // The control plane holds the agent it knows.
+                                    if asked["since"] == vm {
+                                        let ms = asked["hold_ms"].as_u64().unwrap();
+                                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                                    }
+                                    json!({ "vm_id": vm, "hostname": "h" })
+                                }
                                 ("/v1/agent/forked", _) => json!({ "nics_up": 1 }),
+                                ("/v1/agent/frozen", _) => json!({ "frozen": asked["checkpoint"] }),
                                 (p, _) => panic!("asked {p}"),
                             };
                             Ok::<_, std::convert::Infallible>(Response::new(Full::new(
@@ -685,6 +747,27 @@ mod tests {
         let r = handle(&cfg, &limiter, &fork, forked()).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(body(r).await, json!({ "nics_up": 1 }));
+
+        // A checkpoint's freeze, and the report naming it.
+        let c1 = Caller::Vm("c1".into());
+        let v = body(handle(&cfg, &limiter, &c1, wait("?since=c1")).await).await;
+        assert_eq!(
+            (&v["action"], &v["checkpoint"]),
+            (&json!("freeze"), &json!("k1"))
+        );
+        let frozen = |q: &str| {
+            Request::post(format!("/v1/agent/frozen{q}"))
+                .header("metadata-flavor", "Glidex")
+                .body(())
+                .unwrap()
+        };
+        let r = handle(&cfg, &limiter, &c1, frozen("?checkpoint=k1")).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(body(r).await, json!({ "frozen": "k1" }));
+        let r = handle(&cfg, &limiter, &c1, frozen("")).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let r = handle(&cfg, &limiter, &port, frozen("?checkpoint=k1")).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]

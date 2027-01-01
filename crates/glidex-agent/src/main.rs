@@ -11,7 +11,13 @@
 //! checkpoint as another VM: the agent runs the post-fork hook (D27,
 //! `hook`) once for it, then reports it done (`POST /v1/agent/forked`),
 //! and the host brings the fork's NICs up.
+//!
+//! `freeze` and `thaw` come around a checkpoint (D29, `freeze`): the agent
+//! freezes the guest's filesystems and reports it (`POST
+//! /v1/agent/frozen`), and thaws them once the VM runs again, or by itself
+//! 30 s on.
 
+mod freeze;
 mod hook;
 
 use std::fs::File;
@@ -34,6 +40,8 @@ const MAX_ANSWER: u64 = 64 * 1024;
 const AFTER_HOOK: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 5_000 });
 /// Where the guest's files are.
 const ROOT: &str = "/";
+/// The guest's mounts.
+const MOUNTINFO: &str = "/proc/self/mountinfo";
 
 struct Opts {
     check: bool,
@@ -91,6 +99,7 @@ fn main() {
         root: ROOT.into(),
         system: true,
     };
+    let freezer = freeze::Freezer::new(std::sync::Arc::new(freeze::Kernel), MOUNTINFO.into());
     let mut agent = Agent::default();
     let mut backoff = Duration::from_secs(1);
     loop {
@@ -105,7 +114,35 @@ fn main() {
                     eprintln!("glidex-agent: /run/glidex/generation: {e}");
                 }
                 if let Some(f) = &answer.fork {
+                    // It woke up as its parent was, maybe frozen (D29).
+                    if let Some((c, n)) = freezer.thaw() {
+                        eprintln!(
+                            "glidex-agent: fork: thawed {n} filesystems frozen for checkpoint {c}"
+                        );
+                    }
                     agent.fork(f, &guest, || forked(o.cid, o.port));
+                }
+                match (answer.action.as_str(), &answer.checkpoint) {
+                    ("freeze", Some(c)) => match freezer.freeze(c) {
+                        Ok(n) => {
+                            eprintln!(
+                                "glidex-agent: freeze: {n} filesystems frozen for checkpoint {c}"
+                            );
+                            if let Err(e) = frozen(o.cid, o.port, c) {
+                                eprintln!("glidex-agent: freeze: reporting: {e}");
+                            }
+                        }
+                        Err(e) => eprintln!(
+                            "glidex-agent: freeze: {e}; none frozen, so checkpoint {c} is crash-consistent"
+                        ),
+                    },
+                    ("thaw", Some(c)) => match freezer.thaw() {
+                        Some((was, n)) => eprintln!(
+                            "glidex-agent: thaw: {n} filesystems thawed (frozen for checkpoint {was}, the host's thaw for {c})"
+                        ),
+                        None => eprintln!("glidex-agent: thaw: nothing frozen for checkpoint {c}"),
+                    },
+                    _ => {}
                 }
             }
             Err(e) => {
@@ -134,6 +171,8 @@ struct Answer {
     action: String,
     /// With `action: fork`, what the hook needs.
     fork: Option<hook::Fork>,
+    /// With `freeze` and `thaw`, the checkpoint it is for.
+    checkpoint: Option<String>,
 }
 
 impl Agent {
@@ -149,7 +188,7 @@ impl Agent {
         };
         self.vm_id = Some(a.vm_id.clone());
         match a.action.as_str() {
-            "none" | "fork" => note,
+            "none" | "fork" | "freeze" | "thaw" => note,
             other => Some(format!(
                 "{}the host asked for {other:?}, which this agent doesn't know",
                 note.map(|n| n + "; ").unwrap_or_default()
@@ -212,6 +251,12 @@ fn wait(cid: u32, port: u32, since: Option<&str>) -> std::io::Result<Answer> {
     )?)
 }
 
+/// Report the filesystems frozen: `POST /v1/agent/frozen?checkpoint=<c>`.
+fn frozen(cid: u32, port: u32, checkpoint: &str) -> std::io::Result<()> {
+    let path = format!("/v1/agent/frozen?checkpoint={checkpoint}");
+    body(&request(cid, port, "POST", &path)?).map(|_| ())
+}
+
 /// Report the post-fork hook done: `POST /v1/agent/forked`.
 fn forked(cid: u32, port: u32) -> std::io::Result<()> {
     body(&request(cid, port, "POST", "/v1/agent/forked")?).map(|_| ())
@@ -257,10 +302,24 @@ fn answer(raw: &[u8]) -> std::io::Result<Answer> {
         "fork" => Some(hook::Fork::parse(&v).map_err(std::io::Error::other)?),
         _ => None,
     };
+    // A checkpoint's id goes into a request line: only what an id holds.
+    let checkpoint = match action.as_str() {
+        "freeze" | "thaw" => Some(
+            field("checkpoint")
+                .filter(|c| {
+                    !c.is_empty()
+                        && c.len() <= 64
+                        && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+                .ok_or_else(|| std::io::Error::other(format!("{action} without a checkpoint")))?,
+        ),
+        _ => None,
+    };
     Ok(Answer {
         vm_id: field("vm_id").ok_or_else(|| std::io::Error::other("an answer without vm_id"))?,
         action,
         fork,
+        checkpoint,
     })
 }
 
@@ -340,8 +399,11 @@ mod tests {
                 vm_id: "v1".into(),
                 action: "none".into(),
                 fork: None,
+                checkpoint: None,
             }
         );
+        let freeze = b"HTTP/1.1 200 OK\r\n\r\n{\"vm_id\":\"v1\",\"action\":\"freeze\",\"checkpoint\":\"c-1\"}";
+        assert_eq!(answer(freeze).unwrap().checkpoint.as_deref(), Some("c-1"));
         let refused = b"HTTP/1.1 403 Forbidden\r\n\r\n{\"error\":\"only over vsock\"}";
         let e = answer(refused).unwrap_err().to_string();
         assert!(e.contains("403") && e.contains("only over vsock"), "{e}");
@@ -349,6 +411,8 @@ mod tests {
             &b"HTTP/1.1 200 OK\r\n\r\n{}"[..],
             b"HTTP/1.1 200 OK\r\n\r\nnot json",
             b"HTTP/1.1 200 OK",
+            b"HTTP/1.1 200 OK\r\n\r\n{\"vm_id\":\"v1\",\"action\":\"thaw\"}",
+            b"HTTP/1.1 200 OK\r\n\r\n{\"vm_id\":\"v1\",\"action\":\"freeze\",\"checkpoint\":\"a b\"}",
         ] {
             assert!(answer(bad).is_err(), "{bad:?}");
         }
@@ -361,6 +425,7 @@ mod tests {
             vm_id: vm.into(),
             action: action.into(),
             fork: None,
+            checkpoint: None,
         };
         assert_eq!(a.take(&ans("p", "none")).unwrap(), "this VM is p");
         assert_eq!(a.take(&ans("p", "none")), None);

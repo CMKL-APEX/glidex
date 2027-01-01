@@ -6300,9 +6300,9 @@ async fn metad_socket_answers_metad_alone_and_only_for_vm_ports() {
         let (s, _) = ask(uid, body).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
     }
-    // The guest agent's (spec/33-agent-sandboxes.md D26, D27): over vsock
+    // The guest agent's (spec/33-agent-sandboxes.md D26, D27, D29): over vsock
     // only, for a VM running here.
-    for path in ["/v1/agent/wait", "/v1/agent/forked"] {
+    for path in ["/v1/agent/wait", "/v1/agent/forked", "/v1/agent/frozen"] {
         let call = |uid: u32, body: Value| {
             let mut req = Request::post(path)
                 .header(header::CONTENT_TYPE, "application/json")
