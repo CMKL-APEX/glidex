@@ -458,7 +458,7 @@ W10 keeps the token and audit formats ready for this; the grants
 | **WI1c** vsock *(done, W14, W18)* | The tasks below | The functional tests over vsock (§10). |
 | **WI2** outside | Docs and checks for AWS, Vault, Google and Kubernetes as relying parties; per-VM metering of tokens | The interop checks of §10. |
 | **WI2-k8s** Kubernetes *(done, W19–W22)* | The generator, the docs and the check: the tasks below | K1–K4 (below) pass on the test cluster. |
-| **WI2-vault** Vault and OpenBao *(next, W23–W26)* | The generator, the docs and the check: the tasks below | B1–B4 (below) pass on the test cluster. |
+| **WI2-vault** Vault and OpenBao *(done, W23–W26)* | The generator, the docs and the check: the tasks below | B1–B4 (below) pass on the test cluster. |
 | **WI3** delegation | Agent grants, the actor exchange, `auth.actor` in Cedar, audit | Design review, then its own tests. |
 | **WI4** T6 | Delegated cluster keys (§6) | Lands with T6: tokens minted on a cluster apart from its directory verify against the directory's JWKS; a withdrawn cluster key stops verifying. |
 
@@ -774,7 +774,7 @@ are in glidex-apex.
 | gxctl | `directory vault-auth --audience --tenant --project [--ca-file] [--role] [--policy] [--mount] [--cli bao\|vault]`: a comment with `auth enable`, then `write auth/<mount>/config -` and `write auth/<mount>/role/<role> -`, each body in a quoted heredoc |
 | UI | The directory's Overview tab: a **Vault and OpenBao** card (audience, `tenant/project`), the same commands for the `jwt` mount, **Copy** |
 | Tests | `the_vault_role_admits_one_projects_vms` (the bodies, names, policies, the CA, refusals); `vault_auth_prints_two_writes_with_their_bodies` (gxctl); `a_directory_publishes_its_issuer_and_keys` (REST and RPC as a plain user, `400` without a project, `401` signed out); UI e2e `directory-vault` |
-| Not yet | Whether Vault and OpenBao accept these bodies: the check (task 3) |
+| Accepted by OpenBao | By the check B1–B4 (task 3) |
 
 **WI2-vault task 2**, the docs:
 
@@ -782,5 +782,17 @@ are in glidex-apex.
 |---|---|
 | Operator guide | `docs/public/src/operator-guide/vault.md`, *VMs in Vault and OpenBao*: the mapping, what it is for, what Vault needs (the issuer over HTTPS, its CA, the audience), the generated commands, one VM by `bound_subject`, a policy per project and a templated one on the alias metadata, limits, keeping it safe |
 | User guide | `vms.md` *Reading secrets from Vault*: a guest logs in with its token on standard input and reads a KV secret; `concepts.md` points to the page |
-| Checked | Not yet: by the check B1–B4 (task 3) |
+| Checked | By the check B1–B4 (task 3): the generated commands' bodies, the login with `jwt=-`, the templated policy on the alias metadata, `bao kv get` from the guest |
+
+**WI2-vault task 3**, the check (W26):
+
+| Spec | Code, tests and result |
+|---|---|
+| The check | `crates/glidex-e2e/tests/vault_auth.rs` (ignored): a VM running an OpenBao dev server (its root token in a root-only file and an environment file, its banner discarded), given the mount's config and the project's role from W25's route, with a policy templated on the alias metadata; a guest of the test's project and one of a project made for the test, on the same network by a share; each logs in with `bao write auth/jwt/login jwt=-`, the token on standard input, and keeps the Vault token in a file. A glidex without the route takes the bodies from files (`GLIDEX_E2E_VAULT_CONFIG`, `GLIDEX_E2E_VAULT_ROLE`). |
+| Run | 2026-12-31, on the three-server test cluster, the VMs on a server's node NAT network: glidex v0.0.10-rc1 installed, which predates W25's route, so the bodies came from this branch's `vault_authentication` (the policy `glidex-project`); OpenBao 2.7.4 from its release. **Pass**, 1070 s. The dev server had no `secret/` mount; the test made one. |
+| B1 | **Pass**: the login's Vault token has `glidex-project`; its entity's alias on the mount is the VM's `sub`, with metadata `tenant`, `project` and `vm_name` (and the login's `role`). |
+| B2 | **Pass**: the guest reads `secret/<tenant>/<project>/db`; under another project's path, `permission denied`. |
+| B3 | **Pass**: another audience, `invalid audience (aud) claim`; a 10-minute token 240 s past its `exp`, `token is expired`; a fresh token still logs in. |
+| B4 | **Pass**: the other project's VM, `claim "/glidex/project" does not match any associated bound claim values`. |
+| Not yet | W25's route on a real cluster (its API test covers it; the cluster runs it at its next rollout). |
 
