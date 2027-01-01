@@ -292,6 +292,9 @@ impl HypervisorDriver for PylonDriver {
         cloud_hypervisor::check_mmio64_here(config)?;
         let mut argv = vec![bin.to_string_lossy().into_owned()];
         argv.extend(args(config, api_socket, park_mode_here()));
+        // A migration's source reads its send's passes from it, as for a
+        // Cloud Hypervisor VM.
+        argv.extend(cloud_hypervisor::event_monitor_args(api_socket));
         Ok(LaunchArgs {
             argv,
             fallback: None,

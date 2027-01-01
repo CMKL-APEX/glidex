@@ -60,7 +60,7 @@ or on many hosts joined into one cluster.
   its choice, and nodes can be drained, removed and rejoined. Every node
   serves the web UI.
 - **Live migration and long operations.** Move running Cloud Hypervisor
-  VMs between nodes, or evacuate a node. Migrations, evacuations, disk
+  and Pylon VMs between nodes, or evacuate a node. Migrations, evacuations, disk
   moves and image pulls run as operations you can follow and cancel.
 - **Metrics.** Each server has a Prometheus endpoint.
 - **Cluster networks.** With OVN, networks span every node, NAT traffic

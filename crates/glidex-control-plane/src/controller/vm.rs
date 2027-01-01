@@ -1348,6 +1348,7 @@ impl VmManager {
         vm: &Vm,
         config: &VmConfig,
         root: Option<&crate::images::Disk>,
+        park: crate::hypervisor::pylon::Park,
     ) -> Result<(Option<String>, Option<u64>), VmManagerError> {
         let paths = vm.paths();
         let mut growpart_disk = None;
@@ -1377,9 +1378,7 @@ impl VmManager {
         }
         // The agent only where its first heartbeat may park vCPUs safely:
         // with park=vmm the guest stalls on parked vCPUs (P18, P19).
-        if vm.hypervisor() == HypervisorType::Pylon
-            && crate::hypervisor::pylon::park_mode_here() == crate::hypervisor::pylon::Park::Kvm
-        {
+        if vm.hypervisor() == HypervisorType::Pylon && park == crate::hypervisor::pylon::Park::Kvm {
             let path = crate::hypervisor::pylon::PYLON_GUEST_AGENT;
             seed.pylon_guest_agent = blocking(move || std::fs::read(path))
                 .await?
@@ -1453,7 +1452,12 @@ impl VmManager {
         let mut growpart_seq = None;
         if config.generates_seed() {
             (growpart_disk, growpart_seq) = self
-                .write_seed(vm, &config, root.as_ref().map(|(_, d)| d))
+                .write_seed(
+                    vm,
+                    &config,
+                    root.as_ref().map(|(_, d)| d),
+                    crate::hypervisor::pylon::park_mode_here(),
+                )
                 .await
                 .map_err(before_intent)?;
             config.cloud_init_path = Some(paths.cloud_init.clone());
