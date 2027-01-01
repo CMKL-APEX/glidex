@@ -1270,7 +1270,8 @@ Forwarding. The control plane asks netd each time it reads the full
 tree; without netd, or with an older one, the warning is left out. Its
 host check is not run yet.
 
-**HT12** is in progress (H36–H38, #1035).
+**HT12** is built and unit-tested (H36–H38, #1035); its host check is
+not run yet.
 
 | Spec | Code |
 |---|---|
@@ -1278,7 +1279,9 @@ host check is not run yet.
 | Tests | Scheduler unit tests: each size and its limits, `hugepages: false`, a VM without devices, the devices' NUMA node, `aligned` shares. An API test on a standalone host: 1 GiB pages counted ahead, turned off at create and by an update. |
 | H37: 1 GiB pages reserved at boot | Built: `glidex-install --vm-hugepages` (`vm_hugepages.rs` in `glidex-ovs`). Refused before any change: a NUMA node the host lacks, as many pages as a node has memory, a kernel before 5.16, no 1 GiB pages, no `update-grub`. Not saved in `install.conf`: the drop-in keeps the counts. The uninstaller removes it. |
 | Installer tests | The argument and its refusals, the drop-in's text read back, the host's limits, the option not saved, the uninstaller's steps. |
-| Not yet | H38 (`hugepages_short`); the host check (not run yet), which also covers writing the drop-in and `update-grub`. |
+| H38: `hugepages_short` | Built: a warning in the full tree, per NUMA node with fewer 1 GiB pages than the drop-in asks for. A NUMA node without CPUs isn't compared: the node doesn't read its pages. |
+| Warning test | A fixture: enough pages, fewer, none of that size, more than asked, and a NUMA node the summary lacks. |
+| Not yet | The host check (not run yet), which also covers writing the drop-in and `update-grub`. |
 
 **HT11** is built and tested (H33–H35, §5.3b, issue #596; #597, #598,
 #601): netd's `switch_p2p` op (bit 6 of ACS Control only, on switch

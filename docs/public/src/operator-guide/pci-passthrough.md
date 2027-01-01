@@ -563,8 +563,9 @@ host short of free memory. So a VM with devices that doesn't set
 `hugepages` gets them when its NUMA node has them free: 1 GiB pages,
 else 2 MiB pages, else ordinary memory. Reserve 1 GiB pages on the NUMA
 nodes that hold the devices, about what their VMs need, with the
-installer's `--vm-hugepages 1G=NODE:COUNT`, and reboot. Give the VMs
-a whole number of GiB. `hugepages: false` on a VM, or in a pool's
+installer's `--vm-hugepages 1G=NODE:COUNT`, and reboot; a NUMA node with
+fewer than that gives the warning `hugepages_short`. Give the VMs a
+whole number of GiB. `hugepages: false` on a VM, or in a pool's
 `per_device`, keeps ordinary memory. See
 [Hugepages](host-resources.md#hugepages).
 

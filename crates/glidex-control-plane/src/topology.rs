@@ -895,8 +895,8 @@ pub struct P2pPair {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopologyWarning {
     /// `iommu_off`, `numa_unknown`, `group_shared`, `link_degraded`,
-    /// `hugepages_unbalanced`, `power_save_on`, `acs_off`,
-    /// `switch_p2p_blocked`.
+    /// `hugepages_unbalanced`, `hugepages_short`, `power_save_on`,
+    /// `acs_off`, `switch_p2p_blocked`.
     pub kind: String,
     pub detail: String,
 }
@@ -1180,7 +1180,36 @@ pub fn read_tree(
         dpdk_uplinks,
         held_groups: held(&vfio_groups),
     };
-    build_tree(summary, &raw, &ctx)
+    let mut tree = build_tree(summary, &raw, &ctx);
+    let asked = std::fs::read_to_string(glidex_ovs::vm_hugepages::GRUB_DROPIN)
+        .ok()
+        .and_then(|t| glidex_ovs::vm_hugepages::parse_dropin(&t));
+    if let Some(asked) = asked {
+        let short = hugepages_short(&tree.summary, &asked);
+        tree.warnings.extend(short);
+    }
+    tree
+}
+
+/// Warn `hugepages_short` (§5.2, H38) for each NUMA node with fewer 1 GiB
+/// pages than glidex-install's reservation asks for: the host hasn't
+/// rebooted since, or the kernel couldn't reserve them all.
+fn hugepages_short(
+    summary: &TopologySummary,
+    asked: &glidex_ovs::vm_hugepages::Counts,
+) -> Vec<TopologyWarning> {
+    asked
+        .iter()
+        .filter_map(|(n, want)| {
+            // A NUMA node without CPUs isn't in the summary: its pages
+            // aren't known.
+            let have = summary.node(*n)?.hugepages.get("1048576").unwrap_or(&0);
+            (have < want).then(|| TopologyWarning {
+                kind: "hugepages_short".into(),
+                detail: format!("NUMA node {n}: 1G {have} of {want}"),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -2126,6 +2155,38 @@ pub(crate) mod tests {
             "{:?}",
             t.warnings
         );
+    }
+
+    #[test]
+    fn a_numa_node_short_of_its_reserved_pages_is_warned() {
+        let node = |id, pages: &[(&str, u64)]| NumaNode {
+            id,
+            hugepages: pages.iter().map(|(k, n)| (k.to_string(), *n)).collect(),
+            ..Default::default()
+        };
+        let summary = TopologySummary {
+            numa_nodes: vec![
+                node(0, &[("1048576", 32)]),
+                node(1, &[("1048576", 20), ("2048", 512)]),
+                node(2, &[("2048", 512)]),
+                node(3, &[]),
+            ],
+            ..Default::default()
+        };
+        let details: Vec<String> =
+            hugepages_short(&summary, &[(0, 32), (1, 32), (2, 8), (9, 4)].into())
+                .into_iter()
+                .map(|w| {
+                    assert_eq!(w.kind, "hugepages_short");
+                    w.detail
+                })
+                .collect();
+        assert_eq!(
+            details,
+            ["NUMA node 1: 1G 20 of 32", "NUMA node 2: 1G 0 of 8"]
+        );
+        // More than asked, added at run time, is no gap.
+        assert!(hugepages_short(&summary, &[(0, 16)].into()).is_empty());
     }
 
     #[test]
