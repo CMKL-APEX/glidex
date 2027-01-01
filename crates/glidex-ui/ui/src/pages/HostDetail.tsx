@@ -199,6 +199,19 @@ export default function HostDetail() {
                 <dd>{s.versions.ovn}</dd>
               </>
             )}
+            {s.versions?.pylon && (
+              <>
+                <dt className="text-gray-500">Pylon</dt>
+                <dd data-testid="host-pylon">
+                  {s.versions.pylon}
+                  <span className="text-gray-500">
+                    {" "}
+                    (pylond {s.features?.pylond ? "running" : "not running"}, scx_pylon{" "}
+                    {s.features?.scx_pylon === undefined ? "not reported" : s.features.scx_pylon ? "attached" : "not attached"})
+                  </span>
+                </dd>
+              </>
+            )}
             <dt className="text-gray-500">Architecture</dt>
             <dd>{s.features?.arch || "—"}</dd>
             <dt className="text-gray-500">CPU</dt>
@@ -216,6 +229,12 @@ export default function HostDetail() {
                 <span className="text-gray-400">not reported</span>
               )}
             </dd>
+            {s.cpu?.tsc_khz && (
+              <>
+                <dt className="text-gray-500">TSC rate</dt>
+                <dd>{s.cpu.tsc_khz.toLocaleString("en-US")} kHz</dd>
+              </>
+            )}
             <dt className="text-gray-500">Kernel</dt>
             <dd>{s.cpu?.kernel ?? "—"}</dd>
             <dt className="text-gray-500">Hypervisors</dt>

@@ -661,6 +661,11 @@ pub struct VmStatus {
     /// replaced as `boot_cpuid` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot_arm: Option<glidex_hv_client::arm_id::ArmCpu>,
+    /// A Pylon VM's facts from its last boot (decision 30). Kept and
+    /// replaced as `boot_cpuid` is; `None` for other hypervisors, and for
+    /// a fork's restore, whose VMM keeps its parent's options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_pylon: Option<crate::hypervisor::pylon::BootPylon>,
     /// A live migration under way (spec/32-live-migration.md §4): until
     /// its commit the VM is the source's, and this says how far it got.
     #[serde(default, skip_serializing_if = "Option::is_none")]

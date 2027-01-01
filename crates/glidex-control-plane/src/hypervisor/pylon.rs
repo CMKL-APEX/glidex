@@ -66,8 +66,9 @@ pub const PYLON_GUEST_AGENT: &str = "/usr/local/share/glidex/pylon-guest-agent";
 const SCHED_EXT_SYSFS: &str = "/sys/kernel/sched_ext";
 
 /// Where the VMM parks an idle vCPU (`--pylon park=`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Park {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Park {
     /// Inside KVM: faster, but `pylond` accepts it only with `scx_pylon`.
     Kvm,
     /// In the VMM's vCPU thread: works without `scx_pylon`.
@@ -80,6 +81,46 @@ impl Park {
             Park::Kvm => "kvm",
             Park::Vmm => "vmm",
         }
+    }
+}
+
+/// What a Pylon VM booted with (spec/32-live-migration.md decision 30).
+/// The VM keeps these until it stops, whichever node it is on, so a
+/// migration's target is compared with them and not with its present node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootPylon {
+    /// The node's Pylon release then (`0.0.13`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    pub park: Park,
+    /// The node's TSC rate then, in kHz.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tsc_khz: Option<u32>,
+}
+
+impl BootPylon {
+    /// From the launch's command line; `None` when it has no `--pylon`
+    /// with a park mode (another hypervisor, or a restore).
+    pub(crate) fn of(
+        argv: &[String],
+        release: Option<String>,
+        tsc_khz: Option<u32>,
+    ) -> Option<BootPylon> {
+        let opts = &argv[argv.iter().position(|a| a == "--pylon")? + 1..];
+        let park = match opts
+            .first()?
+            .split(',')
+            .find_map(|o| o.strip_prefix("park="))?
+        {
+            "kvm" => Park::Kvm,
+            "vmm" => Park::Vmm,
+            _ => return None,
+        };
+        Some(BootPylon {
+            release,
+            park,
+            tsc_khz,
+        })
     }
 }
 
@@ -524,6 +565,34 @@ mod tests {
         // Valid non-zero UUID
         let id = pylon_vm_id("/run/glidex-cp/vms/a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d/api.sock");
         assert_ne!(id, 0);
+    }
+
+    /// LM9 task 1: the record is of the command line that was launched,
+    /// not of what the host would choose now.
+    #[test]
+    fn the_boot_record_is_from_the_launched_command_line() {
+        let c: VmConfig = serde_json::from_value(serde_json::json!({
+            "vcpu_count": 2, "mem_size_mib": 1024, "rootfs_path": "/d",
+            "kernel_image_path": "/k", "kernel_args": "console=hvc0 root=/dev/vda",
+        }))
+        .unwrap();
+        let of = |argv: &[String]| BootPylon::of(argv, Some("0.0.13".into()), Some(2_245_781));
+        for park in [Park::Kvm, Park::Vmm] {
+            let b = of(&args(&c, "/s", park)).unwrap();
+            assert_eq!(b.park, park);
+            let v = serde_json::to_value(&b).unwrap();
+            assert_eq!(
+                v,
+                serde_json::json!({
+                    "release": "0.0.13", "park": park.as_str(), "tsc_khz": 2_245_781,
+                })
+            );
+            assert_eq!(serde_json::from_value::<BootPylon>(v).unwrap(), b);
+        }
+        // Cloud Hypervisor, and a VMM that restores or receives.
+        assert_eq!(of(&cloud_hypervisor::args(&c, "/s")), None);
+        assert_eq!(of(&cloud_hypervisor::receive_argv("pylon", "/s")), None);
+        assert_eq!(of(&["--pylon".into()]), None);
     }
 
     #[test]

@@ -1014,6 +1014,9 @@ message Versions {
   // the binary still matches it (spec/32-live-migration.md decision 28).
   // Unset when there is no record or the binary changed since.
   optional Vmm vmm = 4;
+  // Pylon's release (`0.0.13`), from `pylond`; unset where it isn't
+  // installed.
+  optional string pylon = 5;
 }
 
 // A VMM and the release it came from.
@@ -1059,6 +1062,9 @@ message NodeFeatures {
   optional string arch = 10;
   repeated SpareFile spare_image_files = 11 [json_name = "spare_image_files"];
   optional bool pylond = 12;
+  // Whether `scx_pylon` is attached: a Pylon VM that parks in KVM runs only
+  // where it is. Unset by a node of an older version.
+  optional bool scx_pylon = 13 [json_name = "scx_pylon"];
 }
 
 message NodeStatus {
@@ -1116,6 +1122,10 @@ message NodeCpu {
   // aarch64: the ID registers a VM's vCPU gets here, in place of CPUID
   // (spec/32-live-migration.md decision 24).
   optional ArmCpu arm = 9;
+  // x86_64: the TSC rate KVM gives a new vCPU, in kHz. A Pylon VM moves
+  // only between nodes whose rates match (spec/32-live-migration.md
+  // decision 32).
+  optional uint32 tsc_khz = 10 [json_name = "tsc_khz"];
 }
 
 // What an aarch64 node's KVM gives a VM's vCPU, made with Cloud

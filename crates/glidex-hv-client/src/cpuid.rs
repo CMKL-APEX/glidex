@@ -62,6 +62,10 @@ pub struct KvmCpuidFile {
     /// aarch64 only: the ID registers a VM's vCPU gets (decision 24).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arm: Option<crate::arm_id::ArmCpu>,
+    /// x86_64 only: the TSC rate KVM gives a new vCPU, in kHz, which a
+    /// Pylon VM's migration compares (decisions 31, 32).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tsc_khz: Option<u32>,
 }
 
 impl KvmCpuidFile {
@@ -310,6 +314,10 @@ pub fn read_host(kvm: &Path) -> std::io::Result<KvmCpuidFile> {
         entries: kvm_supported_cpuid(kvm)?,
         arm_el2: None,
         arm: None,
+        // Only Pylon VMs' migration needs it: without it the rest stands.
+        tsc_khz: kvm_tsc_khz(kvm)
+            .inspect_err(|e| eprintln!("KVM's TSC rate: {e}"))
+            .ok(),
     })
 }
 
@@ -323,6 +331,7 @@ pub fn read_host(kvm: &Path) -> std::io::Result<KvmCpuidFile> {
         entries: Vec::new(),
         arm_el2: Some(arm.el2),
         arm: Some(arm),
+        tsc_khz: None,
     })
 }
 
@@ -371,6 +380,36 @@ pub fn read_host(_kvm: &Path) -> std::io::Result<KvmCpuidFile> {
         std::io::ErrorKind::Unsupported,
         "glidex reads KVM's CPUID on x86_64 and ID registers on aarch64 only",
     ))
+}
+
+/// The TSC rate of a new vCPU of a throwaway VM: the host's, which is what
+/// Pylon compares a restored vCPU's with. Opening `/dev/kvm` for writing
+/// isn't needed: the ioctls check no mode.
+#[cfg(target_arch = "x86_64")]
+fn kvm_tsc_khz(kvm: &Path) -> std::io::Result<u32> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // `_IO(KVMIO, nr)`.
+    const KVM_CREATE_VM: libc::c_ulong = 0xAE01;
+    const KVM_CREATE_VCPU: libc::c_ulong = 0xAE41;
+    const KVM_GET_TSC_KHZ: libc::c_ulong = 0xAEA3;
+    let call = |fd: &dyn AsRawFd, nr: libc::c_ulong| {
+        // SAFETY: each of these ioctls takes an integer, here 0 (the
+        // default machine type, vCPU 0, no argument), and no pointer.
+        let r = unsafe { libc::ioctl(fd.as_raw_fd(), nr, 0) };
+        if r < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(r)
+    };
+    let dev = std::fs::File::open(kvm)?;
+    // SAFETY: KVM returned each as a new descriptor that nothing else owns.
+    let vm = unsafe { OwnedFd::from_raw_fd(call(&dev, KVM_CREATE_VM)?) };
+    // SAFETY: as above.
+    let vcpu = unsafe { OwnedFd::from_raw_fd(call(&vm, KVM_CREATE_VCPU)?) };
+    match call(&vcpu, KVM_GET_TSC_KHZ)? {
+        0 => Err(std::io::Error::other("KVM reports no rate")),
+        khz => Ok(khz as u32),
+    }
 }
 
 /// `KVM_GET_SUPPORTED_CPUID`: `_IOWR(KVMIO, 0x05, struct kvm_cpuid2)`.
@@ -615,9 +654,18 @@ mod tests {
             entries: vec![entry(0x7, 0, [1, 2, 3, 4])],
             arm_el2: None,
             arm: None,
+            tsc_khz: Some(2_245_781),
         };
         f.write(&path).unwrap();
         assert_eq!(KvmCpuidFile::read(&path).unwrap(), f);
+        // A file from before the TSC rate still reads.
+        let old = KvmCpuidFile {
+            tsc_khz: None,
+            ..f.clone()
+        };
+        old.write(&path).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("tsc_khz"));
+        assert_eq!(KvmCpuidFile::read(&path).unwrap(), old);
         // An x86 file says nothing of EL2, and one written before
         // `arm_el2` existed still reads.
         let raw = std::fs::read_to_string(&path).unwrap();
