@@ -681,10 +681,19 @@ access at install time (glidex #612). The installer stays the authority on
 A hand install without these flags behaves as before. `setcap` on the VMMs
 and the unit files stay with the installer.
 
+### Milestones
+
+| Id | Scope | Status |
+|---|---|---|
+| IN1 | `deps --json`: what an install needs, as data (D1, D7; #614) | Done |
+| IN2 | `--no-packages`: check every dependency and OVN, install none (D2, D5, D6; #614) | Done |
+| IN3 | No build tools with `--prebuilt`, and pinned downloads from `--assets DIR` (D3, D4; #614) | Done |
+| IN4 | An install on a host prepared by the provisioning tool | Planned |
+
 ### Status
 
 | | |
 |---|---|
-| Spec \| Code | D1–D7 |
+| Spec \| Code | D1–D7 (IN1–IN3) |
 | Tests | Unit: the build/runtime split, `--prebuilt` without build deps, the OVS deps per profile, `--no-packages` and `--packages` saved and parsed, the missing-dependency report, `deps --json`'s shape, asset names and digests from `--assets`, the OVN check's message; `glidex-ovs` installs no packages with `no_packages` |
-| Not yet | A run on a host prepared by the provisioning tool (not run yet); the installer doesn't check `min_version` itself (no entry has one) |
+| Not yet | A run on a host prepared by the provisioning tool (IN4, not run yet); the installer doesn't check `min_version` itself (no entry has one) |
