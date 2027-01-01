@@ -379,6 +379,12 @@ node, frees it. Run hyperstor v0.0.9 or later on every node, whose
 `hyperstor-vhost` has #739, before you live-migrate VMs whose disks are
 busy.
 
+**It can still happen with v0.0.9**
+([hyperstor#826](https://github.com/CMKL-APEX/hyperstor/issues/826)),
+and moving the VM again may not free its disk; stopping and starting the
+VM does. Until that is fixed, don't live-migrate a VM whose disk is busy
+unless you can restart it.
+
 `gxctl migrate <vm> --check [--node N]` says what would stop
 a migration, without moving anything:
 the VM's own reasons (not running, on QEMU, PCI devices,
