@@ -80,9 +80,7 @@ impl Drop for Outer {
             let _ = self
                 .api
                 .call("POST", &format!("/vms/{id}/stop?wait=60"), Some(&json!({})));
-            let _ = self
-                .api
-                .call("DELETE", &format!("/vms/{id}?wait=120"), None);
+            let _ = self.api.delete_vm_purging(id, 120);
         }
         let _ = self.api.call(
             "DELETE",

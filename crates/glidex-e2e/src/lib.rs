@@ -70,6 +70,27 @@ pub enum Api<'a> {
 pub const API_SOCKET: &str = "/run/glidex-cp/api.sock";
 
 impl Api<'_> {
+    /// Delete a test's VM and purge its own disks from the datastore's trash
+    /// (spec/24-storage.md S46), so that a project made for the run can be
+    /// deleted at once. A glidex that can't purge yet (`409`, below feature
+    /// level 8) or whose caller may not gets a plain delete instead. Its
+    /// `(status, body)`.
+    pub fn delete_vm_purging(&self, id: &str, wait_secs: u32) -> (u16, Value) {
+        let r = self.call(
+            "DELETE",
+            &format!("/vms/{id}?wait={wait_secs}&purge_disks=true"),
+            None,
+        );
+        if matches!(r.0, 403 | 409) {
+            eprintln!(
+                "VM {id}: not purged ({} {}); deleted into the trash",
+                r.0, r.1
+            );
+            return self.call("DELETE", &format!("/vms/{id}?wait={wait_secs}"), None);
+        }
+        r
+    }
+
     /// `(status, body)`; the body is `Null` when it isn't JSON.
     pub fn call(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
         let socket = match self {
