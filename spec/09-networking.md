@@ -1223,8 +1223,11 @@ driver reports host mode and nothing overrides host-set PFC.
 
 **Changing PFC flaps the link.** When a port's set of PFC priorities
 changes, mlx5 takes the link down and up (`mlx5e_dcbnl_ieee_setpfc`
-calls `mlx5_toggle_port_link`). On a ConnectX-6 with NVIDIA driver 2607
-the link stayed up, but netd doesn't rely on that. So it:
+calls `mlx5_toggle_port_link`). On a ConnectX-6 bond (NVIDIA driver 2607)
+each change stopped that link's traffic for 1 to 2 s. The bond didn't see
+the link go down in time, so it didn't move the traffic to the other
+member. That is long enough for a storage cluster to mark a node down.
+**Open:** taking a member out of use before changing it. netd:
 - writes PFC only on a port whose values differ;
 - changes one bond member at a time, and waits up to 30 s for it to
   carry traffic again before the next: its link is up and, with LACP, it
@@ -1264,7 +1267,9 @@ or the uplink is deleted, as §8.6.6 does with `arp_saved`.
   off on ConnectX, and turning PFC off again leaves it off. So once no
   priority has PFC, netd sets it back with `ethtool -A`. The NIC then
   also puts back its receive buffers, which PFC had split. Checked on a
-  ConnectX-6 bond member carrying traffic. When link pause can't be
+  ConnectX-6 bond carrying traffic. On a port that had link pause off
+  before, the buffers stay split until it is turned on and off again;
+  netd doesn't do that. When link pause can't be
   read, netd reports that and leaves the port alone.
 
 **PFC replaces link pause.** With PFC on, only its priorities are

@@ -309,11 +309,13 @@ Here priority 3 is lossless, and packets with DSCP 26 get priority 3.
 hyperstor's sessions must use that DSCP. In the web UI it is **Set
 priority flow control** in the **RoCE…** form.
 
-- **The link can go down for a moment** when the lossless priorities
-  change. In a bond, `glidex-netd` changes one NIC at a time and waits
-  for it to come back, so the host stays connected; it never takes down
-  the only NIC that works. Without a bond, the host may lose its network
-  for a few seconds.
+- **Traffic stops for 1 to 2 seconds** on a NIC when its lossless
+  priorities change, also when you turn them off. In a bond,
+  `glidex-netd` changes one NIC at a time and waits for it to come back,
+  and never changes the only NIC that works. But the bond may not move
+  the traffic to the other NIC in that time, and a storage cluster can
+  mark the host down. Change it when that is acceptable, one host at a
+  time. Without a bond, the host loses its network for that time.
 - **PFC turns off the NIC's link pause** (`ethtool -a`). Only the
   priorities you name are then lossless; other traffic on the NIC loses
   whatever protection link pause gave it.
