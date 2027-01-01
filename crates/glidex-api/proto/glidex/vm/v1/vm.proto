@@ -776,6 +776,10 @@ message DeleteVmRequest {
   // Keep a root disk made for the VM.
   optional bool keep_disk = 2 [json_name = "keep_disk"];
   optional uint32 wait_secs = 3 [json_name = "wait_secs"];
+  // Purge the VM's own disks it deletes (its root disk, a fork's clones)
+  // from their datastore's trash too, for good. Needs `purgeDisk` on each
+  // (spec/24-storage.md S46).
+  optional bool purge_disks = 4 [json_name = "purge_disks"];
 }
 message DeleteVmResponse {
   // Still there while the controller cleans up; absent once gone.

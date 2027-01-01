@@ -1505,6 +1505,15 @@ impl VmManager {
 
     /// Whether datastores may be written: on a standalone host, or once
     /// every server of the cluster supports them (spec/14-clustering.md §6.6).
+    /// Whether every server purges a deleted disk's storage when asked
+    /// (spec/24-storage.md S46).
+    pub fn disk_purge_supported(&self) -> bool {
+        match self.cluster() {
+            None => true,
+            Some(c) => c.feature_level() >= crate::images::DISK_PURGE_FEATURE_LEVEL,
+        }
+    }
+
     /// Whether every server keeps checkpoints (spec/33-agent-sandboxes.md
     /// SB1; spec/14-clustering.md §6.6).
     pub fn checkpoints_supported(&self) -> bool {
@@ -4583,6 +4592,19 @@ impl VmManager {
         keep_disk: bool,
         actor: &str,
     ) -> Result<bool, VmManagerError> {
+        self.delete_vm_purging(vm_id, keep_disk, false, actor).await
+    }
+
+    /// [`Self::delete_vm_as`], and with `purge_disks` the VM's own disks it
+    /// deletes are purged from their driver's trash (spec/24-storage.md
+    /// S46), recorded as a finalizer.
+    pub async fn delete_vm_purging(
+        &self,
+        vm_id: &str,
+        keep_disk: bool,
+        purge_disks: bool,
+        actor: &str,
+    ) -> Result<bool, VmManagerError> {
         let vm = {
             let mut vms = self.vms.write().await;
             let cur = vms
@@ -4616,6 +4638,10 @@ impl VmManager {
                 .filter(|f| !(keep_disk && **f == crate::controller::vm::FINALIZER_OWNED_DISK))
                 .map(|f| f.to_string())
                 .collect();
+            if purge_disks {
+                vm.finalizers
+                    .push(crate::controller::vm::FINALIZER_PURGE_OWNED_DISKS.to_string());
+            }
             vm.resource_version += 1;
             let ev = Event::new(
                 actor,
@@ -5639,6 +5665,13 @@ impl VmManager {
     /// request the disk controller finishes (its record, then its file).
     /// Returns once it is gone, unless an operation on it is running.
     pub async fn delete_disk(&self, key: &str) -> Result<(), VmManagerError> {
+        self.delete_disk_purging(key, false).await
+    }
+
+    /// [`Self::delete_disk`], and with `purge` its storage is purged from
+    /// the driver's trash too (spec/24-storage.md S46); asked of a disk
+    /// already being deleted, it is added.
+    pub async fn delete_disk_purging(&self, key: &str, purge: bool) -> Result<(), VmManagerError> {
         let disk = {
             // Write lock: no VM may claim the disk while it goes away.
             let vms = self.vms.write().await;
@@ -5668,6 +5701,7 @@ impl VmManager {
             }
             let mut d = disk;
             d.deletion_requested_at.get_or_insert(tenancy::now());
+            d.purge |= purge;
             self.images.put_disk(&d)?;
             d
         };

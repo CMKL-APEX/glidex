@@ -447,11 +447,23 @@ pub async fn extend_root(
     Ok(disk_reply(r, StatusCode::OK, StatusCode::ACCEPTED))
 }
 
+#[derive(serde::Deserialize, Default)]
+pub struct DeleteDiskQuery {
+    /// Purge its storage from the datastore's trash too (S46).
+    #[serde(default)]
+    purge: bool,
+}
+
 /// `204` once the disk is gone (normally at once), `202` while an
 /// operation on it finishes first.
-pub async fn delete_disk(c: Caller, Path(id): Path<String>) -> Result<Response, ApiErr> {
+pub async fn delete_disk(
+    c: Caller,
+    Path(id): Path<String>,
+    Query(q): Query<DeleteDiskQuery>,
+) -> Result<Response, ApiErr> {
     let req = pb::DeleteDiskRequest {
         id,
+        purge: q.purge.then_some(true),
         ..Default::default()
     };
     Ok(match svc::delete_disk(&c, req).await? {

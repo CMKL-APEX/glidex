@@ -89,7 +89,7 @@ namespace Glidex {
   action "vm.operate", "vm.console" in ["role.operator"];
   action "vm.write", "disk.write", "credential.read", "credential.write",
          "network.use" in ["role.editor"];
-  action "project.members", "network.manage", "network.share" in ["role.owner"];
+  action "project.members", "network.manage", "network.share", "disk.purge" in ["role.owner"];
   action "host.read" in ["role.auditor", "role.net-admin"];
   action "host.metrics" in ["role.auditor", "role.monitoring"];
   // Cluster membership and recovery (spec/14-clustering.md §12.2). Tokens, joins
@@ -306,6 +306,9 @@ namespace Glidex {
   action createDisk in ["disk.write", "tenant-scoped"]
     appliesTo { principal: [User, Token], resource: [Project], context: Ctx };
   action deleteDisk, resizeDisk, extendRoot, moveDisk in ["disk.write", "tenant-scoped"]
+    appliesTo { principal: [User, Token], resource: [Disk], context: Ctx };
+  // Skipping the datastore's trash can't be undone: the owner's (spec/24-storage.md S47).
+  action purgeDisk in ["disk.purge", "tenant-scoped"]
     appliesTo { principal: [User, Token], resource: [Disk], context: Ctx };
   action listCredentials in ["credential.read", "tenant-scoped"]
     appliesTo { principal: [User, Token], resource: [Project], context: Ctx };

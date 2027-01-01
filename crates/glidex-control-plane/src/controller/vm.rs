@@ -41,6 +41,9 @@ pub const FINALIZER_PORTS: &str = "vm.ports";
 pub const FINALIZER_DISKS: &str = "vm.disks";
 pub const FINALIZER_OWNED_DISK: &str = "vm.owned-disk";
 pub const FINALIZER_RUNTIME: &str = "vm.runtime";
+/// Not in [`FINALIZERS`]: added when the deletion asks for the VM's own
+/// disks to be purged from their driver's trash (spec/24-storage.md S46).
+pub const FINALIZER_PURGE_OWNED_DISKS: &str = "vm.purge-owned-disks";
 pub const FINALIZERS: &[&str] = &[
     FINALIZER_INSTANCE,
     FINALIZER_PORTS,
@@ -2737,6 +2740,10 @@ impl VmManager {
                 let own = has(FINALIZER_OWNED_DISK)
                     && (fork_clone || (c.owns_root_disk && Some(id) == c.root_disk.as_ref()));
                 let works_on = self.is_local_disk(&d);
+                // Purged from the trash too, here or by its worker (S46).
+                if own && has(FINALIZER_PURGE_OWNED_DISKS) {
+                    d.purge = true;
+                }
                 match disk_on_vm_delete(&mut d, &vm.id, own, works_on) {
                     DiskOnDelete::Delete => owned.push(d),
                     DiskOnDelete::Put => detach.push(d),

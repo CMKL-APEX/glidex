@@ -1018,3 +1018,65 @@ async fn forks_are_named_under_their_root_and_own_their_clones() {
     }
     assert!(manager.forks_of("c2").await.is_empty());
 }
+
+/// Purging a disk's storage from the trash is the project owner's, not an
+/// editor's, who may still delete it into the trash (spec/24-storage.md
+/// S46, S47).
+#[tokio::test(flavor = "multi_thread")]
+async fn purging_a_disk_is_for_the_projects_owner() {
+    let h = harness();
+    let admin = h.admin("ada");
+    let s = h.session(&admin);
+    let p = h
+        .app
+        .manager
+        .projects()
+        .create("p", String::new(), None)
+        .unwrap()
+        .id;
+    let make = |name: &'static str| {
+        let (h, s, p) = (&h, &s, &p);
+        async move {
+            let (st, v) = h.rest("POST", "/disks", Some(blank(name, p)), s).await;
+            assert!(st.is_success(), "{st} {v}");
+            v["disk"]["id"].as_str().unwrap().to_string()
+        }
+    };
+    let (d1, d2) = (make("d1").await, make("d2").await);
+    let (bob, carol) = (h.user("bob"), h.user("carol"));
+    for (role, u) in [("role.editor", &bob), ("role.owner", &carol)] {
+        h.app
+            .auth
+            .add_link(role, Ent::User(u.clone()), Ent::Project(p.clone()), "test")
+            .unwrap();
+    }
+
+    let (st, v) = h
+        .rest(
+            "DELETE",
+            &format!("/disks/{d1}?purge=true"),
+            None,
+            &h.token(&bob),
+        )
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    assert!(
+        h.app.manager.get_disk(&d1).await.is_ok(),
+        "nothing recorded"
+    );
+    let (st, v) = h
+        .rest("DELETE", &format!("/disks/{d1}"), None, &h.token(&bob))
+        .await;
+    assert!(st.is_success(), "an editor deletes it: {st} {v}");
+
+    let (st, v) = h
+        .rest(
+            "DELETE",
+            &format!("/disks/{d2}?purge=true"),
+            None,
+            &h.token(&carol),
+        )
+        .await;
+    assert!(st.is_success(), "the owner purges it: {st} {v}");
+    assert!(h.app.manager.get_disk(&d2).await.is_err());
+}

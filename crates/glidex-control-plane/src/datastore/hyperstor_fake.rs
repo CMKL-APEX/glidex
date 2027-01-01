@@ -61,6 +61,12 @@ pub struct State {
     /// Volume id → the ids of its clones in the trash, which keep it from
     /// being deleted until they are purged (spec/36-image-service.md I15).
     pub trashed_clones: BTreeMap<String, Vec<String>>,
+    /// Set: `DeleteVolume` moves a volume here (id → pool), `ListTrash`
+    /// lists it and `PurgeFromTrash` removes it. Unset: deleted volumes
+    /// just go.
+    pub trash: Option<BTreeMap<String, u32>>,
+    /// `PurgeFromTrash` answers `unavailable`.
+    pub refuse_purge: bool,
 }
 
 pub struct FakeHyperstor {
@@ -229,8 +235,11 @@ fn answer(state: &Mutex<State>, method: &str, body: &[u8]) -> (u16, &'static str
                     "the snapshot at epoch 1 has clones (or a rollback) that depend on it",
                 );
             }
-            if s.volumes.remove(&req.id).is_none() {
+            let Some(pool) = s.volumes.remove(&req.id) else {
                 return error("not_found", &format!("no volume {}", req.id));
+            };
+            if let Some(t) = s.trash.as_mut() {
+                t.insert(req.id.clone(), pool);
             }
             s.names.remove(&req.id);
             s.snapshots.remove(&req.id);
@@ -278,13 +287,32 @@ fn answer(state: &Mutex<State>, method: &str, body: &[u8]) -> (u16, &'static str
                 ..Default::default()
             })
         }
-        "ListTrash" => ok(&pb::ListTrashResponse::default()),
+        "ListTrash" => ok(&pb::ListTrashResponse {
+            items: s
+                .trash
+                .iter()
+                .flatten()
+                .map(|(id, pool)| pb::TrashItem {
+                    kind: "volume".into(),
+                    id: id.clone(),
+                    pool: *pool,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }),
         "PurgeFromTrash" => {
             let req = match pb::PurgeFromTrashRequest::decode_from_slice(body) {
                 Ok(r) => r,
                 Err(e) => return bad(e),
             };
-            let mut found = false;
+            if s.refuse_purge {
+                return error("unavailable", "the trash can't be reached");
+            }
+            let mut found = s
+                .trash
+                .as_mut()
+                .is_some_and(|t| t.remove(&req.id).is_some());
             for clones in s.trashed_clones.values_mut() {
                 let before = clones.len();
                 clones.retain(|c| *c != req.id);

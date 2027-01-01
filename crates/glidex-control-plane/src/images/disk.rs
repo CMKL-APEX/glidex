@@ -444,12 +444,17 @@ impl ImageManager {
         })
     }
 
-    /// Remove a disk's file or volume, under its lock. One that is gone
-    /// already counts as removed.
+    /// Remove a disk's file or volume, under its lock, and purge it from the
+    /// driver's trash when its deletion asks (spec/24-storage.md S46). One
+    /// that is gone already counts as removed.
     pub fn remove_disk_storage(&self, disk: &Disk) -> Result<(), ImageError> {
         let driver = self.driver(disk)?;
         let _lock = driver.lock(disk)?;
-        driver.delete_volume(disk)
+        if disk.purge {
+            driver.purge_volume(disk)
+        } else {
+            driver.delete_volume(disk)
+        }
     }
 
     /// `disk`'s storage as a person finds it on its datastore: the hyperstor

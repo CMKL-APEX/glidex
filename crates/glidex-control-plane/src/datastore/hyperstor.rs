@@ -969,8 +969,9 @@ impl HyperstorDriver {
         self.purge(id)
     }
 
-    /// Makes `id` free to create (S25): a volume a creation left under it
-    /// is deleted and purged, and the purge waited for. A volume being
+    /// Makes `id` free to create (S25), or a deleted disk's volume gone for
+    /// good (S46): a volume under it is deleted and purged, and the purge
+    /// waited for, up to 2 min. A volume being
     /// purged (`deleting`) still holds the id, out of the trash.
     fn free_id(&self, id: &str) -> Result<(), ImageError> {
         let (mut deleted, mut purged) = (false, false);
@@ -1678,6 +1679,10 @@ impl StorageDriver for HyperstorDriver {
             Err(ImageError::Io(m)) if is_gone(&m) => Ok(()),
             other => other,
         }
+    }
+
+    fn purge_volume(&self, disk: &Disk) -> Result<(), ImageError> {
+        self.free_id(&volume_id(disk))
     }
 
     fn purge_from_trash(&self, id: &str) -> Result<(), ImageError> {
