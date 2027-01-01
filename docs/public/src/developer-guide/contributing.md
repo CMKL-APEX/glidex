@@ -227,6 +227,24 @@ is refused:
 cargo test -p glidex-e2e --test metadata -- --ignored --nocapture
 ```
 
+### DPU test
+
+On a host whose node has a prepared DPU enrolled in the cluster's OVN,
+with the cluster's edge configured:
+
+```bash
+GLIDEX_TEST_DPU=1 GLIDEX_TEST_DPU_SSH=<user>@<the DPU's address> \
+  cargo test -p glidex-e2e --test dpu -- --ignored --nocapture
+```
+
+It makes two networks and two VMs, one with a host tap and one with a
+NIC on the DPU, and checks the second's DHCP address, its pings to the
+first and to an address outside, and that deleting it leaves no port on
+the DPU. It also checks that none of the DPU's private keys is on the
+host: it reads the DPU's certificates over SSH, and the host's key files
+with `sudo`, and prints no key. It uses the host's own Glidex, needs a
+cluster admin, and removes what it made.
+
 ## CI
 
 Two workflows run on every pull request to `main` and every push to
