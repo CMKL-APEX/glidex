@@ -51,10 +51,11 @@ test.describe("another node", () => {
     status: {
       phase: "NODE_PHASE_ACTIVE",
       ready: "CONDITION_STATUS_TRUE",
-      versions: { glidex: "0.1.0" },
+      versions: { glidex: "0.1.0", pylon: "0.0.13" },
       capacity: { cpus: 8, memory_mib: "16384" },
       allocatable: { cpus: 7, memory_mib: "14336" },
-      features: { kvm: true, hypervisors: ["cloudhypervisor"], arch: "x86_64" },
+      features: { kvm: true, hypervisors: ["cloudhypervisor", "pylon"], arch: "x86_64", pylond: true, scx_pylon: false },
+      cpu: { vendor: "AuthenticAMD", family: 23, model: 49, stepping: 0, kernel: "7.0.0", tsc_khz: 2245781 },
     },
   });
 
@@ -107,6 +108,9 @@ test.describe("another node", () => {
     });
 
     await page.goto(`/hosts/${A1}`);
+    // What a Pylon VM's migration compares (spec/32 decision 31).
+    await expect(page.getByTestId("host-pylon")).toHaveText("0.0.13 (pylond running, scx_pylon not attached)");
+    await expect(page.getByText("2,245,781 kHz")).toBeVisible();
     const section = page.getByRole("region", { name: "Host networking" });
     await expect(section.getByText("3.9.9-a1")).toBeVisible();
     await expect(section.getByText("gxbr-a1")).toBeVisible();

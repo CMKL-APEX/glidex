@@ -222,6 +222,11 @@ pub struct NodeFeatures {
     /// Whether glidex-pylond daemon is running on this node (spec/30-pylon.md §8.1).
     #[serde(default)]
     pub pylond: bool,
+    /// Whether `scx_pylon` is attached, which a Pylon VM that parks in KVM
+    /// needs (spec/32-live-migration.md decision 31). `None` from a node
+    /// of an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scx_pylon: Option<bool>,
 }
 
 impl NodeFeatures {
@@ -264,6 +269,10 @@ pub struct Versions {
     /// decision 28).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vmm: Option<glidex_hv_client::vmm::Vmm>,
+    /// Pylon's release, as `pylond --version` says it (`0.0.13`): the
+    /// `pylon` binary names only Cloud Hypervisor's (decision 31).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pylon: Option<String>,
 }
 
 /// Where a node's DPU stands (spec/31-dpu.md §9, §12.3).
@@ -502,6 +511,9 @@ pub struct NodeCpu {
     pub kvm_cpuid: Vec<glidex_hv_client::cpuid::CpuidValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arm: Option<glidex_hv_client::arm_id::ArmCpu>,
+    /// The TSC rate KVM gives a new vCPU, in kHz (x86_64, decision 31).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tsc_khz: Option<u32>,
 }
 
 impl NodeCpu {
@@ -516,6 +528,7 @@ impl NodeCpu {
                 kvm_cpuid: glidex_hv_client::cpuid::checked_values(&f.entries),
                 host: f.cpu,
                 arm: f.arm,
+                tsc_khz: f.tsc_khz,
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
@@ -810,6 +823,7 @@ impl NodeStore {
         node.status.versions.glidex = env!("CARGO_PKG_VERSION").into();
         node.status.versions.ovn = probe.ovn_version;
         node.status.versions.vmm = probe.vmm;
+        node.status.versions.pylon = probe.pylon;
         // "localhost" is the probe's stand-in when the name can't be read.
         node.status.host_name = (probe.name != "localhost").then(|| probe.name.clone());
         node.status.ui_url = probe.ui_url;
@@ -857,6 +871,8 @@ pub struct SelfProbe {
     pub cpu: Option<NodeCpu>,
     /// From the installer's record (decision 28).
     pub vmm: Option<glidex_hv_client::vmm::Vmm>,
+    /// `pylond`'s version, when it is installed (decision 31).
+    pub pylon: Option<String>,
 }
 
 /// The VMM the record at `record` names, when the binary it names still
@@ -904,7 +920,7 @@ pub fn installed_vmm(record: &std::path::Path) -> Option<glidex_hv_client::vmm::
 
 /// The first line of `<program> --version` (`ovn-controller 24.03.2`), its
 /// second word; `None` when the program isn't installed.
-fn program_version(program: &str) -> Option<String> {
+pub(crate) fn program_version(program: &str) -> Option<String> {
     let out = std::process::Command::new(program)
         .arg("--version")
         .stdin(std::process::Stdio::null())
@@ -1000,6 +1016,9 @@ impl SelfProbe {
             kvm: std::path::Path::new("/dev/kvm").exists(),
             hypervisors,
             pylond,
+            scx_pylon: Some(
+                crate::hypervisor::pylon::park_mode_here() == crate::hypervisor::pylon::Park::Kvm,
+            ),
             iommu: std::fs::read_dir("/sys/kernel/iommu_groups")
                 .map(|mut d| d.next().is_some())
                 .unwrap_or(false),
@@ -1029,6 +1048,7 @@ impl SelfProbe {
             uplinks: None,
             cpu: NodeCpu::read(),
             vmm: installed_vmm(std::path::Path::new(glidex_hv_client::vmm::VMM_RECORD_FILE)),
+            pylon: program_version("pylond"),
         }
     }
 }
@@ -1142,6 +1162,7 @@ mod cpu_tests {
             }],
             arm_el2: None,
             arm: None,
+            tsc_khz: None,
         }
     }
 
@@ -1293,6 +1314,33 @@ mod cpu_tests {
         assert_eq!(installed_vmm(&record), None);
     }
 
+    /// LM9 task 1 (decision 31): what a Pylon VM needs of a node, as the API
+    /// answers it, and nothing from a node that doesn't say.
+    #[test]
+    fn a_node_reports_what_a_pylon_vm_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kvm-cpuid.json");
+        KvmCpuidFile {
+            tsc_khz: Some(2_245_781),
+            ..file(0)
+        }
+        .write(&path)
+        .unwrap();
+        let mut node = node_with(NodeCpu::read_from(&path));
+        node.status.versions.pylon = Some("0.0.13".into());
+        node.status.features.scx_pylon = Some(false);
+        let n = crate::service::node::node_pb(&node).unwrap();
+        assert_eq!(n.status.cpu.tsc_khz, Some(2_245_781));
+        assert_eq!(n.status.versions.pylon.as_deref(), Some("0.0.13"));
+        assert_eq!(n.status.features.scx_pylon, Some(false));
+
+        file(0).write(&path).unwrap();
+        let n = crate::service::node::node_pb(&node_with(NodeCpu::read_from(&path))).unwrap();
+        assert_eq!(n.status.cpu.tsc_khz, None);
+        assert_eq!(n.status.versions.pylon, None);
+        assert_eq!(n.status.features.scx_pylon, None);
+    }
+
     /// Decision 27: on a node whose VMM leaves MIDR to the host, a VM
     /// booted where KVM took MIDR from another kind of core fits when the
     /// node has every kind it booted on.
@@ -1324,6 +1372,7 @@ mod cpu_tests {
             host: Default::default(),
             kvm_cpuid: Vec::new(),
             arm: Some(arm("0x00000000410fd851", vec![x925, a725])),
+            tsc_khz: None,
         }));
         // Upstream Cloud Hypervisor, or no record: MIDR must be equal.
         let e = cpu_fits(None, Some(&vm), &target).unwrap_err();
@@ -1368,6 +1417,7 @@ mod cpu_tests {
                 host: Default::default(),
                 kvm_cpuid: Vec::new(),
                 arm: Some(a),
+                tsc_khz: None,
             }))
         };
         let vm = arm("0x00000000410fd871");
@@ -1379,6 +1429,7 @@ mod cpu_tests {
             host: Default::default(),
             kvm_cpuid: Vec::new(),
             arm: None,
+            tsc_khz: None,
         }));
         assert!(
             cpu_fits(None, Some(&vm), &x86)

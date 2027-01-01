@@ -1679,7 +1679,7 @@ export interface NodeRecord {
     tunnel_ip?: string;
     /** A server's web UI address (spec/28-host-page.md W3). */
     ui_url?: string;
-    versions?: { glidex?: string; ovs?: string; ovn?: string };
+    versions?: { glidex?: string; ovs?: string; ovn?: string; pylon?: string };
     capacity?: NodeResources;
     allocatable?: NodeResources;
     features?: {
@@ -1696,11 +1696,14 @@ export interface NodeRecord {
       /** `x86_64` or `aarch64` (spec/14-clustering.md §9.2.1). */
       arch?: string;
       spare_image_files?: SpareFile[];
+      pylond?: boolean;
+      /** `scx_pylon` is attached (spec/32 decision 31). */
+      scx_pylon?: boolean;
     };
     pci_devices?: string[];
     /** When Ready last changed (RFC 3339). */
     /** The host's CPU and kernel, and what its KVM offers (spec/32 §9). */
-    cpu?: { vendor: string; family: number; model: number; stepping: number; model_name?: string; microcode?: string; kernel: string };
+    cpu?: { vendor: string; family: number; model: number; stepping: number; model_name?: string; microcode?: string; kernel: string; tsc_khz?: number };
     heartbeat?: string;
     departed_ids?: string[];
   };

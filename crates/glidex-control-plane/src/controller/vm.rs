@@ -1702,6 +1702,15 @@ impl VmManager {
         // CPUID, or on aarch64 its vCPU's ID registers (decision 24).
         let cpu = crate::node::NodeCpu::read();
         st.boot_arm = cpu.as_ref().and_then(|c| c.arm.clone());
+        let tsc_khz = cpu.as_ref().and_then(|c| c.tsc_khz);
+        st.boot_pylon = if vm.hypervisor() == HypervisorType::Pylon {
+            let release = blocking(|| crate::node::program_version("pylond"))
+                .await
+                .map_err(before_intent)?;
+            crate::hypervisor::pylon::BootPylon::of(&launch.argv, release, tsc_khz)
+        } else {
+            None
+        };
         st.boot_cpuid = cpu.map(|c| c.kvm_cpuid).filter(|c| !c.is_empty());
         let ev = Event::new(
             "controller",
