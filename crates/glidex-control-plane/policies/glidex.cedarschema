@@ -210,6 +210,9 @@ namespace Glidex {
   // identity tokens (spec/29-workload-identity.md W21): public facts only.
   action readKubernetesAuthentication in ["shared"]
     appliesTo { principal: [User, Token], resource: [Directory], context: Ctx };
+  // And what a Vault JWT auth mount needs (W25): public facts only.
+  action readVaultAuthentication in ["shared"]
+    appliesTo { principal: [User, Token], resource: [Directory], context: Ctx };
   // Self-service tenants and the web UI's word for a tenant
   // (spec/19-tenancy.md §11.1).
   action readDirectorySettings in ["directory.read", "directory-scoped"]

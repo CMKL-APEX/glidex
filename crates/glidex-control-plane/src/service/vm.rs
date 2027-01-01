@@ -267,6 +267,7 @@ pub fn vm_pb_plain(vm: &Vm) -> pb::Vm {
             })
             .into(),
         restore_pending: vm.status.restore_pending,
+        post_fork: vm.status.post_fork.map(|p| p.as_str().to_string()),
         previous_kernel: vm
             .status
             .disk_kernel

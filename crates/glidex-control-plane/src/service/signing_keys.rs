@@ -79,13 +79,9 @@ pub fn rotate_signing_key(
     })
 }
 
-/// `GetKubernetesAuthentication` (spec/29-workload-identity.md W21): what
-/// a Kubernetes API server needs to trust the caller's directory's VM
-/// identity tokens.
-pub fn get_kubernetes_authentication(
-    call: &Call,
-    req: pb::GetKubernetesAuthenticationRequest,
-) -> ServiceResult<pb::GetKubernetesAuthenticationResponse> {
+/// The caller's directory's issuer URL and trust domain, after checking
+/// the caller may read them (W21, W25).
+fn issuer_facts(call: &Call) -> ServiceResult<(String, String)> {
     call.require(call.directory_ent(), EntitySet::new())?;
     let d = call
         .auth()
@@ -106,6 +102,17 @@ pub fn get_kubernetes_authentication(
         crate::api::issuer::issuer_url(call.auth(), call.manager(), &d).ok_or_else(no_issuer)?;
     let td =
         crate::api::issuer::trust_domain(call.auth(), call.manager(), &d).ok_or_else(no_issuer)?;
+    Ok((issuer, td))
+}
+
+/// `GetKubernetesAuthentication` (spec/29-workload-identity.md W21): what
+/// a Kubernetes API server needs to trust the caller's directory's VM
+/// identity tokens.
+pub fn get_kubernetes_authentication(
+    call: &Call,
+    req: pb::GetKubernetesAuthenticationRequest,
+) -> ServiceResult<pb::GetKubernetesAuthenticationResponse> {
+    let (issuer, td) = issuer_facts(call)?;
     let project = match (req.tenant.as_str(), req.project.as_str()) {
         ("", "") => None,
         ("", _) | (_, "") => {
@@ -131,6 +138,37 @@ pub fn get_kubernetes_authentication(
         trust_domain: td,
         authentication_configuration: k.authentication_configuration,
         role_binding: k.role_binding,
+        ..Default::default()
+    })
+}
+
+/// `GetVaultAuthentication` (spec/29-workload-identity.md W23-W25): a
+/// Vault or OpenBao JWT auth mount's configuration for the caller's
+/// directory, and a role for one project's VMs.
+pub fn get_vault_authentication(
+    call: &Call,
+    req: pb::GetVaultAuthenticationRequest,
+) -> ServiceResult<pb::GetVaultAuthenticationResponse> {
+    let (issuer, td) = issuer_facts(call)?;
+    let ca = Some(req.certificate_authority.as_str()).filter(|c| !c.trim().is_empty());
+    let v = crate::directory::workload::vault_authentication(
+        &issuer,
+        &crate::directory::workload::VaultRole {
+            audience: req.audience.trim(),
+            tenant: req.tenant.trim(),
+            project: req.project.trim(),
+            name: req.role.trim(),
+            policies: req.policies.trim(),
+        },
+        ca,
+    )
+    .map_err(|e| ServiceError::new(StatusCode::BAD_REQUEST, "invalid", e))?;
+    Ok(pb::GetVaultAuthenticationResponse {
+        issuer,
+        trust_domain: td,
+        config: v.config,
+        role_name: v.role_name,
+        role: v.role,
         ..Default::default()
     })
 }

@@ -480,6 +480,12 @@ message Vm {
   // False: the generated seed leaves out `glidex-agent`, the guest agent
   // (spec/33-agent-sandboxes.md D26). Unset: it is on the seed.
   optional bool guest_agent = 53 [json_name = "guest_agent"];
+  // A fork's post-fork hook (spec/33-agent-sandboxes.md D27, D28): `none`
+  // (its checkpoint's VM had no guest agent; its NICs stay held until
+  // `nic-up`), `pending`, `done` (its NICs came up), or `timed_out` (no
+  // report in 60 s; its NICs stay held). Unset until a fork's guest runs,
+  // and for a VM that isn't a fork.
+  optional string post_fork = 54 [json_name = "post_fork"];
 }
 
 // What a fork was made from.

@@ -2754,7 +2754,7 @@ mod tests {
         colored::control::set_override(false);
         let mut c = Checkpoint {
             id: "c1".into(),
-            vm_name: "labkit".into(),
+            vm_name: "sandbox".into(),
             node_name: "node-a".into(),
             phase: CheckpointPhase::CHECKPOINT_PHASE_READY.into(),
             stall_ms: 480,
@@ -2762,13 +2762,13 @@ mod tests {
         };
         assert_eq!(
             checkpoint_line(&c),
-            "c1  ready     labkit on node-a, paused 480 ms"
+            "c1  ready     sandbox on node-a, paused 480 ms"
         );
         c.phase = CheckpointPhase::CHECKPOINT_PHASE_FAILED.into();
         c.message = "no hyperstor".into();
         assert_eq!(
             checkpoint_line(&c),
-            "c1  failed    labkit on node-a: no hyperstor"
+            "c1  failed    sandbox on node-a: no hyperstor"
         );
         c.deleting = true;
         assert!(checkpoint_line(&c).contains("deleting"));
@@ -2778,8 +2778,8 @@ mod tests {
     fn a_forks_lineage_names_its_root_when_it_is_a_forks_fork() {
         use super::*;
         let name = |id: &str| match id {
-            "v1" => "labkit".to_string(),
-            "v2" => "labkit-fork-1".to_string(),
+            "v1" => "sandbox".to_string(),
+            "v2" => "sandbox-fork-1".to_string(),
             other => other.to_string(),
         };
         let mut f = ForkOf {
@@ -2788,11 +2788,11 @@ mod tests {
             root: "v1".into(),
             ..Default::default()
         };
-        assert_eq!(fork_of_line(&f, name), "Fork of:    labkit, checkpoint c1");
+        assert_eq!(fork_of_line(&f, name), "Fork of:    sandbox, checkpoint c1");
         f.vm = "v2".into();
         assert_eq!(
             fork_of_line(&f, name),
-            "Fork of:    labkit-fork-1, checkpoint c1 (family of labkit)"
+            "Fork of:    sandbox-fork-1, checkpoint c1 (family of sandbox)"
         );
     }
 

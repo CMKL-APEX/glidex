@@ -1172,6 +1172,29 @@ async fn settings(t: &crate::client::RpcTransport, args: &[&str]) {
 }
 
 const KUBERNETES_USAGE: &str = "directory kubernetes-auth --audience AUD [--ca-file PEM] [--tenant SLUG --project SLUG] [--with-binding]";
+const VAULT_USAGE: &str = "directory vault-auth --audience AUD --tenant SLUG --project SLUG [--ca-file PEM] [--role NAME] [--policy P[,P...]] [--mount PATH] [--cli bao|vault]";
+
+/// A JWT auth mount's path as Vault takes it after `auth/`.
+fn vault_mount(m: &str) -> bool {
+    !m.is_empty()
+        && !m.starts_with('/')
+        && !m.ends_with('/')
+        && m.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/'))
+}
+
+/// The shell commands that configure a JWT auth mount and write the role
+/// (spec/29-workload-identity.md W25), each body on standard input.
+fn vault_commands(cli: &str, mount: &str, r: &GetVaultAuthenticationResponse) -> String {
+    format!(
+        "# {cli} auth enable -path={mount} jwt   (once, if the mount doesn't exist yet)\n\
+         {cli} write auth/{mount}/config - <<'GLIDEX'\n{config}\nGLIDEX\n\
+         {cli} write auth/{mount}/role/{name} - <<'GLIDEX'\n{role}\nGLIDEX\n",
+        config = r.config.trim_end(),
+        name = r.role_name,
+        role = r.role.trim_end(),
+    )
+}
 
 /// `directory keys [rotate]` (spec/19-tenancy.md D52, D53): the directory's
 /// issuer URL and token signing keys, on `SigningKeyService`;
@@ -1249,6 +1272,47 @@ pub async fn directory(client: &ApiClient, args: &[&str]) {
                         print!("{}", r.role_binding);
                     }
                 }
+                Err(e) => err(rpc_err(e)),
+            }
+        }
+        (Some("vault-auth" | "openbao-auth"), _) => {
+            let (Some(audience), Some(tenant), Some(project)) = (
+                flag_value(args, "--audience"),
+                flag_value(args, "--tenant"),
+                flag_value(args, "--project"),
+            ) else {
+                return usage(VAULT_USAGE);
+            };
+            let mount = flag_value(args, "--mount").unwrap_or("jwt");
+            if !vault_mount(mount) {
+                return err(format!("--mount {mount}: a path such as jwt or glidex/jwt"));
+            }
+            let cli = match flag_value(args, "--cli").unwrap_or("bao") {
+                c @ ("bao" | "vault") => c,
+                c => return err(format!("--cli {c}: bao or vault")),
+            };
+            let ca = match flag_value(args, "--ca-file") {
+                Some(f) => match std::fs::read_to_string(f) {
+                    Ok(c) => c,
+                    Err(e) => return err(format!("--ca-file {f}: {e}")),
+                },
+                None => String::new(),
+            };
+            let req = GetVaultAuthenticationRequest {
+                audience: audience.into(),
+                certificate_authority: ca,
+                tenant: tenant.into(),
+                project: project.into(),
+                role: flag_value(args, "--role").unwrap_or("").into(),
+                policies: flag_value(args, "--policy").unwrap_or("").into(),
+                ..Default::default()
+            };
+            match svc
+                .get_vault_authentication(req)
+                .await
+                .map(|r| r.into_owned())
+            {
+                Ok(r) => print!("{}", vault_commands(cli, mount, &r)),
                 Err(e) => err(rpc_err(e)),
             }
         }
@@ -1578,5 +1642,38 @@ async fn clusters(t: &crate::client::RpcTransport, cmd: &str, args: &[&str]) {
                 Err(e) => err(rpc_err(e)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// W25: two writes, each reading its JSON body from a quoted heredoc.
+    #[test]
+    fn vault_auth_prints_two_writes_with_their_bodies() {
+        let r = GetVaultAuthenticationResponse {
+            config: "{\n  \"bound_issuer\": \"https://example.com/d/local\"\n}".into(),
+            role_name: "acme-web".into(),
+            role: "{\n  \"role_type\": \"jwt\"\n}".into(),
+            ..Default::default()
+        };
+        let s = vault_commands("bao", "glidex/jwt", &r);
+        assert!(
+            s.starts_with("# bao auth enable -path=glidex/jwt jwt"),
+            "{s}"
+        );
+        assert!(
+            s.contains("\nbao write auth/glidex/jwt/config - <<'GLIDEX'\n{\n  \"bound_issuer\""),
+            "{s}"
+        );
+        assert!(
+            s.ends_with("bao write auth/glidex/jwt/role/acme-web - <<'GLIDEX'\n{\n  \"role_type\": \"jwt\"\n}\nGLIDEX\n"),
+            "{s}"
+        );
+        assert!(vault_mount("jwt") && vault_mount("glidex/jwt"));
+        assert!(
+            !vault_mount("") && !vault_mount("/jwt") && !vault_mount("jwt/") && !vault_mount("a b")
+        );
     }
 }

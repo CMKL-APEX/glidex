@@ -234,6 +234,101 @@ pub fn kubernetes_authentication(
     })
 }
 
+/// A Vault or OpenBao JWT auth role for one project's VMs (W24, W25).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VaultRole<'a> {
+    /// The audience guests ask for.
+    pub audience: &'a str,
+    /// The project's tenant and slug; both required.
+    pub tenant: &'a str,
+    pub project: &'a str,
+    /// The role's name; `<tenant>-<project>` when empty.
+    pub name: &'a str,
+    /// Comma-separated policies; the role's name when empty.
+    pub policies: &'a str,
+}
+
+/// What a Vault JWT auth mount needs, as JSON request bodies (W25).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultAuthentication {
+    /// For `write auth/<mount>/config`.
+    pub config: String,
+    pub role_name: String,
+    /// For `write auth/<mount>/role/<role_name>`.
+    pub role: String,
+}
+
+/// A Vault role or policy name we print unquoted into a path and a command:
+/// letters, digits, `-`, `_` and `.`.
+fn vault_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// The mount's configuration for `issuer`, reading its keys by discovery
+/// (W23; `ca` the issuer's CA certificate, PEM, when Vault needs one), and
+/// `r`, a role admitting only that project's VMs, each its own entity
+/// alias (W24).
+pub fn vault_authentication(
+    issuer: &str,
+    r: &VaultRole<'_>,
+    ca: Option<&str>,
+) -> Result<VaultAuthentication, String> {
+    if !valid_audience(r.audience) {
+        return Err("audience: give the audience guests ask for, such as vault.example.com".into());
+    }
+    if !kubernetes_slug(r.tenant) || !kubernetes_slug(r.project) {
+        return Err("tenant and project: give the slugs of the project whose VMs log in".into());
+    }
+    let role_name = match r.name {
+        "" => format!("{}-{}", r.tenant, r.project),
+        n if vault_name(n) => n.to_string(),
+        _ => return Err("role: letters, digits, '-', '_' and '.' only".into()),
+    };
+    let policies: Vec<&str> = match r.policies {
+        "" => vec![role_name.as_str()],
+        ps => ps.split(',').map(str::trim).collect(),
+    };
+    if !policies.iter().all(|p| vault_name(p)) {
+        return Err("policies: comma-separated names of letters, digits, '-', '_' and '.'".into());
+    }
+    let mut config = json!({
+        "oidc_discovery_url": issuer,
+        "bound_issuer": issuer,
+    });
+    if let Some(ca) = ca.map(str::trim).filter(|c| !c.is_empty()) {
+        if !ca.starts_with("-----BEGIN CERTIFICATE-----") {
+            return Err("certificate_authority: give the issuer's CA certificate, PEM".into());
+        }
+        config["oidc_discovery_ca_pem"] = Value::String(format!("{ca}\n"));
+    }
+    let role = json!({
+        "role_type": "jwt",
+        "user_claim": "sub",
+        "bound_audiences": [r.audience],
+        "bound_claims_type": "string",
+        "bound_claims": {
+            "/glidex/tenant": r.tenant,
+            "/glidex/project": r.project,
+        },
+        "claim_mappings": {
+            "/glidex/tenant": "tenant",
+            "/glidex/project": "project",
+            "/glidex/vm/name": "vm_name",
+        },
+        "token_policies": policies,
+        "token_ttl": DEFAULT_TTL_SECS,
+    });
+    let pretty = |v: &Value| serde_json::to_string_pretty(v).expect("JSON serializes");
+    Ok(VaultAuthentication {
+        config: pretty(&config),
+        role_name,
+        role: pretty(&role),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,5 +488,76 @@ mod tests {
         // An audience with quotes stays one YAML string.
         let k = kubernetes_authentication(iss, td, "a\"b", None, None).unwrap();
         assert!(k.authentication_configuration.contains("- \"a\\\"b\"\n"));
+    }
+
+    /// W23-W25: the mount reads the issuer's keys by discovery; the role
+    /// admits one project's VMs, each its own alias, and maps their names.
+    #[test]
+    fn the_vault_role_admits_one_projects_vms() {
+        let iss = "https://glidex.example.org/d/local";
+        let r = VaultRole {
+            audience: "vault.example.org",
+            tenant: "acme",
+            project: "web",
+            ..Default::default()
+        };
+        let v = vault_authentication(iss, &r, None).unwrap();
+        let c: Value = serde_json::from_str(&v.config).unwrap();
+        assert_eq!(c, json!({ "oidc_discovery_url": iss, "bound_issuer": iss }));
+        assert_eq!(v.role_name, "acme-web");
+        let role: Value = serde_json::from_str(&v.role).unwrap();
+        assert_eq!(role["role_type"], "jwt");
+        assert_eq!(role["user_claim"], "sub");
+        assert_eq!(role["bound_audiences"], json!(["vault.example.org"]));
+        assert_eq!(
+            role["bound_claims"],
+            json!({ "/glidex/tenant": "acme", "/glidex/project": "web" })
+        );
+        assert_eq!(role["claim_mappings"]["/glidex/vm/name"], "vm_name");
+        assert_eq!(role["token_policies"], json!(["acme-web"]));
+        assert_eq!(role["token_ttl"], 900);
+
+        // A name, policies and the CA, which ends in a newline as PEM does.
+        let ca = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+        let r2 = VaultRole {
+            name: "web.prod",
+            policies: "web-read, shared",
+            ..r
+        };
+        let v = vault_authentication(iss, &r2, Some(ca)).unwrap();
+        let c: Value = serde_json::from_str(&v.config).unwrap();
+        assert_eq!(c["oidc_discovery_ca_pem"], format!("{ca}\n"));
+        assert_eq!(v.role_name, "web.prod");
+        let role: Value = serde_json::from_str(&v.role).unwrap();
+        assert_eq!(role["token_policies"], json!(["web-read", "shared"]));
+
+        // Refused: no audience, no project, a bad name or policy, a CA
+        // that isn't PEM.
+        let bad = |r: VaultRole<'_>, ca: Option<&str>| vault_authentication(iss, &r, ca).is_err();
+        assert!(bad(VaultRole { audience: "", ..r }, None));
+        assert!(bad(VaultRole { project: "", ..r }, None));
+        assert!(bad(
+            VaultRole {
+                tenant: "Acme",
+                ..r
+            },
+            None
+        ));
+        assert!(bad(VaultRole { name: "a/b", ..r }, None));
+        assert!(bad(
+            VaultRole {
+                policies: "a,,b",
+                ..r
+            },
+            None
+        ));
+        assert!(bad(
+            VaultRole {
+                policies: "a b",
+                ..r
+            },
+            None
+        ));
+        assert!(bad(r, Some("not pem")));
     }
 }

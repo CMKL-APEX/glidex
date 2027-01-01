@@ -38,6 +38,17 @@ service SigningKeyService {
       rest: "GET /directory/kubernetes-authentication"
     };
   }
+  // What a Vault or OpenBao JWT auth mount needs to trust the directory's
+  // VM identity tokens, and a role for one project's VMs
+  // (spec/29-workload-identity.md W23-W25). Holds no secret: any signed-in
+  // user of the directory may read it.
+  rpc GetVaultAuthentication(GetVaultAuthenticationRequest) returns (GetVaultAuthenticationResponse) {
+    option (glidex.api.v1.op) = {
+      action: "readVaultAuthentication"
+      kind: KIND_READ
+      rest: "GET /directory/vault-authentication"
+    };
+  }
 }
 
 message SigningKey {
@@ -88,4 +99,29 @@ message GetKubernetesAuthenticationResponse {
   // A `RoleBinding` giving the project's group the `view` role in a
   // namespace, as YAML.
   string role_binding = 4 [json_name = "role_binding"];
+}
+
+message GetVaultAuthenticationRequest {
+  // The audience the guests ask for, and the role accepts.
+  string audience = 1;
+  // The issuer's CA certificate, PEM, when Vault doesn't already trust the
+  // issuer's certificate; becomes the mount's `oidc_discovery_ca_pem`.
+  string certificate_authority = 2 [json_name = "certificate_authority"];
+  // The project whose VMs the role admits (slugs, both required).
+  string tenant = 3;
+  string project = 4;
+  // The role's name; `<tenant>-<project>` when empty.
+  string role = 5;
+  // The role's policies, comma-separated; the role's name when empty.
+  string policies = 6;
+}
+
+message GetVaultAuthenticationResponse {
+  string issuer = 1;
+  string trust_domain = 2 [json_name = "trust_domain"];
+  // The mount's configuration, a JSON body for `write auth/<mount>/config`.
+  string config = 3;
+  // The role's name and its JSON body, for `write auth/<mount>/role/<name>`.
+  string role_name = 4 [json_name = "role_name"];
+  string role = 5;
 }

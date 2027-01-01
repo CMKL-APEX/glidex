@@ -1469,6 +1469,12 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
         "readKubernetesAuthentication",
         get(issuer::kubernetes_authentication),
     )
+    .add(
+        "GET",
+        "/directory/vault-authentication",
+        "readVaultAuthentication",
+        get(issuer::vault_authentication),
+    )
     // ---- the directory's settings (spec/19-tenancy.md §11.1)
     .add(
         "GET",

@@ -2291,7 +2291,8 @@ impl VmManager {
         };
         // A fork's guest runs: restored; it boots from its disks from now
         // on (spec/33 D12), and its restore directory goes.
-        if st.restore_pending && guest == GuestState::Running {
+        let restored = st.restore_pending && guest == GuestState::Running;
+        if restored {
             st.restore_pending = false;
             let dir = crate::sandbox::checkpoint::fork_dir_of(
                 self.db_path().parent().unwrap_or(std::path::Path::new("/")),
@@ -2299,6 +2300,7 @@ impl VmManager {
             );
             let _ = blocking(move || std::fs::remove_dir_all(dir)).await;
         }
+        let post_fork_recheck = self.post_fork(vm, &mut st, restored, &mut events);
         let now = crate::tenancy::now();
         if let Some(inst) = st.instance.as_mut() {
             if now.saturating_sub(inst.launched_at) >= STABLE_SECS {
@@ -2369,10 +2371,66 @@ impl VmManager {
         clear_cond(&mut st.conditions, "CrashLoopBackOff");
         self.write_status(&vm.id, vm.generation, st, events).await?;
         Ok(if converged {
-            None
+            post_fork_recheck
         } else {
             Some(Duration::from_secs(2))
         })
+    }
+
+    /// A fork's post-fork hook (spec/33-agent-sandboxes.md D27, D28): set
+    /// when its guest has just run (`restored`) from its checkpoint, then
+    /// `done` on its agent's report or `timed_out` 60 s on, with an event
+    /// each time. When to look again while it waits.
+    fn post_fork(
+        &self,
+        vm: &Vm,
+        st: &mut VmStatus,
+        restored: bool,
+        events: &mut Vec<Event>,
+    ) -> Option<Duration> {
+        use crate::models::PostFork;
+        let f = vm.spec.fork_of.as_ref()?;
+        let cur = match st.post_fork {
+            None if restored => None,
+            Some(PostFork::Pending) => Some((PostFork::Pending, st.post_fork_since)),
+            _ => return None,
+        };
+        let agent = cur.is_some()
+            || crate::sandbox::checkpoint::find(&self.database(), &f.checkpoint)
+                .ok()
+                .flatten()
+                .is_some_and(|c| c.guest_agent);
+        let reported = self.agents.take_report(&vm.id);
+        let (next, since, recheck) =
+            crate::sandbox::post_fork::next(cur, agent, reported, crate::tenancy::now());
+        if st.post_fork != Some(next) {
+            let (kind, reason, message) = match next {
+                PostFork::NoAgent => (
+                    EventKind::Normal,
+                    "PostForkNone",
+                    "its checkpoint's VM had no guest agent: its NICs stay held until nic-up",
+                ),
+                PostFork::Pending => (
+                    EventKind::Normal,
+                    "PostForkPending",
+                    "waiting up to 60 s for its guest agent's post-fork hook",
+                ),
+                PostFork::Done => (
+                    EventKind::Normal,
+                    "PostForkDone",
+                    "its guest agent ran the post-fork hook: its NICs are up",
+                ),
+                PostFork::TimedOut => (
+                    EventKind::Warning,
+                    "PostForkTimedOut",
+                    "no post-fork hook from its guest agent in 60 s: its NICs stay held until nic-up",
+                ),
+            };
+            events.push(Event::new("controller", kind, reason, message.to_string()));
+        }
+        st.post_fork = Some(next);
+        st.post_fork_since = since;
+        recheck
     }
 
     /// A running shared VM follows the CPUs dedicated VMs leave free on its

@@ -114,6 +114,7 @@ function Overview() {
           </dl>
         </Card>
         <KubernetesCard />
+        <VaultCard />
         <Card title="What lives where">
           <ul className="text-sm text-gray-700 space-y-2 list-disc pl-5">
             <li>
@@ -209,6 +210,88 @@ function KubernetesCard() {
             If the API server doesn&apos;t trust the issuer&apos;s certificate, add it as{" "}
             <span className="font-mono">certificateAuthority</span> (or use{" "}
             <span className="font-mono">gxctl directory kubernetes-auth --ca-file</span>).
+          </p>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/** The commands that let a Vault or OpenBao JWT auth mount accept this
+ *  directory's VM identity tokens, with a role for one project's VMs
+ *  (spec/29-workload-identity.md W25): public facts, as the Kubernetes card. */
+function VaultCard() {
+  const [audience, setAudience] = useState("");
+  const [project, setProject] = useState("");
+  const [out, setOut] = useState<api.VaultAuthentication | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const show = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setCopied(false);
+    const [t, p] = project.includes("/") ? project.split("/", 2) : ["", project];
+    try {
+      setOut(await api.getVaultAuthentication({ audience: audience.trim(), tenant: t.trim(), project: p.trim() }));
+    } catch (err) {
+      setOut(null);
+      setError(errorMessage(err));
+    }
+  };
+  // The same two writes `gxctl directory vault-auth` prints.
+  const text = out
+    ? `# bao auth enable jwt   (once, if the mount doesn't exist yet)\n` +
+      `bao write auth/jwt/config - <<'GLIDEX'\n${(out.config ?? "").trimEnd()}\nGLIDEX\n` +
+      `bao write auth/jwt/role/${out.role_name ?? ""} - <<'GLIDEX'\n${(out.role ?? "").trimEnd()}\nGLIDEX\n`
+    : "";
+  return (
+    <Card title="Vault and OpenBao">
+      <p className="text-sm text-gray-600">
+        Let a Vault or OpenBao server log in one project&apos;s VMs by their identity tokens: a JWT auth mount that reads
+        this directory&apos;s keys, and a role that admits only that project&apos;s VMs, each as its own entity.
+      </p>
+      <form onSubmit={show} className="mt-3 space-y-3" data-testid="vault-form">
+        <Field label="Audience (what the guests ask for)" htmlFor="vault-audience">
+          <input
+            id="vault-audience"
+            className={inputClass}
+            value={audience}
+            onChange={(e) => setAudience(e.target.value)}
+            placeholder="vault.example.com"
+            required
+          />
+        </Field>
+        <Field label="Project (tenant/project)" htmlFor="vault-project">
+          <input
+            id="vault-project"
+            className={inputClass}
+            value={project}
+            onChange={(e) => setProject(e.target.value)}
+            placeholder="acme/web"
+            required
+          />
+        </Field>
+        <button type="submit" className={secondaryButton}>
+          Show commands
+        </button>
+      </form>
+      {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+      {out && (
+        <div className="mt-3">
+          <pre className="p-2 bg-gray-50 rounded-sm text-xs overflow-x-auto" data-testid="vault-config">
+            {text}
+          </pre>
+          <button
+            type="button"
+            className={`mt-2 ${secondaryButton}`}
+            onClick={() => navigator.clipboard?.writeText(text).then(() => setCopied(true)).catch(() => {})}
+          >
+            {copied ? "Copied" : "Copy"}
+          </button>
+          <p className="mt-2 text-xs text-gray-500">
+            Use <span className="font-mono">vault</span> for <span className="font-mono">bao</span> with HashiCorp
+            Vault. If the server doesn&apos;t trust the issuer&apos;s certificate, or for another mount, role name or
+            policies, use <span className="font-mono">gxctl directory vault-auth</span>.
           </p>
         </div>
       )}

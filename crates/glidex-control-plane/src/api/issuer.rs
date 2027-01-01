@@ -417,6 +417,39 @@ pub struct KubernetesQuery {
     project: String,
 }
 
+/// `GET /directory/vault-authentication?audience=&certificate_authority=&tenant=&project=&role=&policies=`.
+pub async fn vault_authentication(
+    c: super::Caller,
+    axum::extract::Query(q): axum::extract::Query<VaultQuery>,
+) -> Result<
+    Json<glidex_api::proto::glidex::directory::v1::GetVaultAuthenticationResponse>,
+    super::ApiErr,
+> {
+    let req = glidex_api::proto::glidex::directory::v1::GetVaultAuthenticationRequest {
+        audience: q.audience,
+        certificate_authority: q.certificate_authority,
+        tenant: q.tenant,
+        project: q.project,
+        role: q.role,
+        policies: q.policies,
+        ..Default::default()
+    };
+    Ok(Json(
+        crate::service::signing_keys::get_vault_authentication(&c, req)?,
+    ))
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+pub struct VaultQuery {
+    audience: String,
+    certificate_authority: String,
+    tenant: String,
+    project: String,
+    role: String,
+    policies: String,
+}
+
 // ---- REST twins of glidex.directory.v1.DirectorySettingsService ----------
 
 /// `GET /directory/settings`.

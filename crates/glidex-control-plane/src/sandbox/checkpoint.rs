@@ -69,6 +69,11 @@ pub struct Checkpoint {
     /// checkpoint goes, whose snapshots they hold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fork_disks: Vec<String>,
+    /// Its VM's guest agent was asking when it was taken
+    /// (spec/33-agent-sandboxes.md D27, D28): its forks run the post-fork
+    /// hook. Written by its node.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guest_agent: bool,
 }
 
 impl Checkpoint {
@@ -87,6 +92,7 @@ impl Checkpoint {
             taken_at: None,
             deletion_requested_at: None,
             fork_disks: Vec::new(),
+            guest_agent: false,
         }
     }
 

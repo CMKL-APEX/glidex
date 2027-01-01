@@ -4800,6 +4800,56 @@ async fn a_directory_publishes_its_issuer_and_keys() {
         )
         .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // The Vault JWT auth mount's config and a project's role (W25): public
+    // facts too, so any signed-in user reads them.
+    let (s, v) = h
+        .rest(
+            "GET",
+            "/directory/vault-authentication?audience=vault.example.org&tenant=acme&project=web",
+            None,
+            &h.token(&bob),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["issuer"].as_str(), Some(iss), "{v}");
+    let c: Value = serde_json::from_str(v["config"].as_str().unwrap()).unwrap();
+    assert_eq!(c["oidc_discovery_url"].as_str(), Some(iss), "{c}");
+    assert_eq!(c["bound_issuer"].as_str(), Some(iss), "{c}");
+    assert_eq!(v["role_name"].as_str(), Some("acme-web"), "{v}");
+    let r: Value = serde_json::from_str(v["role"].as_str().unwrap()).unwrap();
+    assert_eq!(r["bound_audiences"], json!(["vault.example.org"]), "{r}");
+    assert_eq!(r["bound_claims"]["/glidex/project"], "web", "{r}");
+    let (s, v) = h
+        .connect(
+            "glidex.directory.v1.SigningKeyService/GetVaultAuthentication",
+            json!({ "audience": "a", "tenant": "acme", "project": "web", "role": "web", "policies": "p1,p2" }),
+            &h.token(&bob),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["role_name"].as_str(), Some("web"), "{v}");
+    let r: Value = serde_json::from_str(v["role"].as_str().unwrap()).unwrap();
+    assert_eq!(r["token_policies"], json!(["p1", "p2"]), "{r}");
+    // No project: refused; signed out: refused.
+    let (s, v) = h
+        .rest(
+            "GET",
+            "/directory/vault-authentication?audience=a",
+            None,
+            &h.token(&bob),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, _) = h
+        .rest(
+            "GET",
+            "/directory/vault-authentication?audience=a&tenant=acme&project=web",
+            None,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
 
 /// RFC 7636: a verifier and its S256 challenge.
@@ -6249,5 +6299,36 @@ async fn metad_socket_answers_metad_alone_and_only_for_vm_ports() {
     for body in [json!({"peer": "169.254.192.1", "cid": 3}), json!({})] {
         let (s, _) = ask(uid, body).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+    // The guest agent's (spec/33-agent-sandboxes.md D26, D27): over vsock
+    // only, for a VM running here.
+    for path in ["/v1/agent/wait", "/v1/agent/forked"] {
+        let call = |uid: u32, body: Value| {
+            let mut req = Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            req.extensions_mut().insert(api::PeerUid(uid));
+            let router = router.clone();
+            async move {
+                let resp = router.oneshot(req).await.unwrap();
+                let status = resp.status();
+                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let (s, _) = call(uid + 1, json!({"cid": 3})).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{path}: not metad");
+        let (s, v) = call(uid, json!({"peer": "169.254.192.1"})).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{path}: over the network: {v}");
+        let (s, v) = call(uid, json!({"cid": 3})).await;
+        assert_eq!(
+            (s, v["error"].as_str()),
+            (StatusCode::NOT_FOUND, Some("unknown_vm")),
+            "{path}: {v}"
+        );
     }
 }
