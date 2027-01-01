@@ -124,6 +124,81 @@ impl BootPylon {
     }
 }
 
+/// The first Pylon release that sends and receives a VM with `--pylon`
+/// (its spec 13; spec/32-live-migration.md decision 29).
+const MIGRATES_FROM: (u32, u32, u32, bool) = (0, 0, 13, true);
+
+/// How far a target's TSC rate may be from the one a Pylon VM booted with:
+/// Pylon's own limit (its `TSC_RATE_TOLERANCE_PPM`), within which KVM
+/// doesn't scale the guest's counter.
+const TSC_TOLERANCE_PPM: u64 = 250;
+
+/// A release as `pylond --version` says it (`0.0.13`, `0.0.14-dev`), in an
+/// order that puts a release's own builds before it; builds of the same
+/// release count as equal.
+fn release_order(v: &str) -> Option<(u32, u32, u32, bool)> {
+    let (core, last) = match v.split_once('-') {
+        Some((core, _)) => (core, false),
+        None => (v, true),
+    };
+    let mut it = core.split('.').map(|p| p.parse::<u32>().ok());
+    let t = (it.next()??, it.next()??, it.next()??, last);
+    it.next().is_none().then_some(t)
+}
+
+/// Why a Pylon VM that booted with `boot` can't migrate at all, whatever
+/// the target (spec/32-live-migration.md decisions 30, 35).
+pub(crate) fn migration_refusal(boot: Option<&BootPylon>) -> Option<String> {
+    let Some((b, release)) = boot.and_then(|b| {
+        b.tsc_khz?;
+        Some((b, b.release.as_deref()?))
+    }) else {
+        return Some("its node recorded no Pylon facts when it booted; restart it once".into());
+    };
+    if release_order(release).is_none_or(|r| r < MIGRATES_FROM) {
+        return Some(format!(
+            "it booted with Pylon {release}, which can't migrate a VM (0.0.13 or newer can); upgrade Pylon and restart it"
+        ));
+    }
+    (b.park == Park::Kvm).then(|| {
+        "its idle vCPUs park in KVM (park=kvm), which glidex doesn't migrate yet".to_string()
+    })
+}
+
+/// Why `node` can't receive a Pylon VM that booted with `boot` (decision
+/// 32): what Pylon and `pylond` there would refuse only once the memory is
+/// copied. What the node doesn't report refuses it. That `pylond` runs is
+/// the scheduler's check (spec/30-pylon.md P23).
+pub(crate) fn target_refusals(boot: &BootPylon, node: &crate::node::NodeStatus) -> Vec<String> {
+    let mut no = Vec::new();
+    let vm_release = boot.release.as_deref().unwrap_or("unknown");
+    match node.versions.pylon.as_deref() {
+        None => no.push("it reports no Pylon release".into()),
+        Some(r) => {
+            let (vm, target) = (release_order(vm_release), release_order(r));
+            if target.is_none_or(|t| t < MIGRATES_FROM || vm.is_none_or(|v| t < v)) {
+                no.push(format!(
+                    "its Pylon is {r}, and the VM runs {vm_release}: a target needs the same release or a newer one, from 0.0.13"
+                ));
+            }
+        }
+    }
+    match (boot.tsc_khz, node.cpu.as_ref().and_then(|c| c.tsc_khz)) {
+        (Some(vm), Some(host)) => {
+            if u64::from(vm.abs_diff(host)) * 1_000_000 > TSC_TOLERANCE_PPM * u64::from(host) {
+                no.push(format!(
+                    "its TSC runs at {host} kHz, and the VM booted at {vm} kHz: Pylon needs them within {TSC_TOLERANCE_PPM} ppm"
+                ));
+            }
+        }
+        _ => no.push("it hasn't reported its TSC rate (glidex-kvm-cpuid.service)".into()),
+    }
+    if boot.park == Park::Kvm && node.features.scx_pylon != Some(true) {
+        no.push("scx_pylon isn't attached there, and the VM parks in KVM (park=kvm)".into());
+    }
+    no
+}
+
 /// `park=kvm` only where `scx_pylon` is attached: `pylond` refuses a VM
 /// that parks in KVM without it, and the VM then runs unmanaged
 /// (spec/30-pylon.md P15).
@@ -593,6 +668,124 @@ mod tests {
         assert_eq!(of(&cloud_hypervisor::args(&c, "/s")), None);
         assert_eq!(of(&cloud_hypervisor::receive_argv("pylon", "/s")), None);
         assert_eq!(of(&["--pylon".into()]), None);
+    }
+
+    fn booted(release: &str, park: Park) -> BootPylon {
+        BootPylon {
+            release: Some(release.into()),
+            park,
+            tsc_khz: Some(2_245_781),
+        }
+    }
+
+    #[test]
+    fn releases_are_ordered_with_their_builds_before_them() {
+        let o = |v| release_order(v).unwrap();
+        assert!(o("0.0.12") < o("0.0.13-dev"));
+        assert!(o("0.0.13-dev") < o("0.0.13"));
+        assert!(o("0.0.13") < o("0.0.14-rc1"));
+        assert!(o("0.0.13") < o("0.1.0"));
+        for bad in ["", "v0.0.13", "0.0", "0.0.13.1", "main"] {
+            assert_eq!(release_order(bad), None, "{bad}");
+        }
+    }
+
+    /// Decisions 29, 30 and 35: what the VM itself needs.
+    #[test]
+    fn a_pylon_vm_migrates_only_with_its_boot_recorded_and_parked_in_the_vmm() {
+        assert_eq!(migration_refusal(Some(&booted("0.0.13", Park::Vmm))), None);
+        let no = |b: Option<&BootPylon>| migration_refusal(b).unwrap();
+        for b in [
+            None,
+            Some(BootPylon {
+                release: None,
+                ..booted("", Park::Vmm)
+            }),
+            Some(BootPylon {
+                tsc_khz: None,
+                ..booted("0.0.13", Park::Vmm)
+            }),
+        ] {
+            assert!(no(b.as_ref()).contains("restart it once"), "{b:?}");
+        }
+        for old in ["0.0.12", "0.0.13-dev", "main"] {
+            assert!(no(Some(&booted(old, Park::Vmm))).contains(old));
+        }
+        assert!(no(Some(&booted("0.0.13", Park::Kvm))).contains("park=kvm"));
+    }
+
+    /// Decision 32, each rule by itself; the rates are two hosts' of one
+    /// CPU model, and another's.
+    #[test]
+    fn a_target_offers_what_the_pylon_vm_booted_with() {
+        let blank = crate::node::Node::new(
+            "n1",
+            crate::node::NodeSpec {
+                name: "node-b".into(),
+                role: crate::node::NodeRole::Agent,
+                unschedulable: false,
+                labels: Default::default(),
+                br_int_datapath: Default::default(),
+                bridge_mappings: Default::default(),
+                drop_spare_files_before: None,
+                cordoned_devices: Default::default(),
+            },
+        );
+        let node = |release: Option<&str>, tsc_khz, scx_pylon| {
+            let mut n = blank.status.clone();
+            n.versions.pylon = release.map(Into::into);
+            n.cpu = Some(crate::node::NodeCpu {
+                host: Default::default(),
+                kvm_cpuid: Vec::new(),
+                arm: None,
+                tsc_khz,
+            });
+            n.features.scx_pylon = scx_pylon;
+            n
+        };
+        let vmm = booted("0.0.13", Park::Vmm);
+        let none: Vec<String> = Vec::new();
+        let fit = node(Some("0.0.13"), Some(2_245_780), Some(false));
+        assert_eq!(target_refusals(&vmm, &fit), none);
+        let newer = node(Some("0.0.14"), Some(2_245_780), None);
+        assert_eq!(target_refusals(&vmm, &newer), none);
+
+        let one = |b: &BootPylon, n: &crate::node::NodeStatus| {
+            let r = target_refusals(b, n);
+            assert_eq!(r.len(), 1, "{r:?}");
+            r[0].clone()
+        };
+        let older = booted("0.0.14", Park::Vmm);
+        assert!(one(&older, &fit).contains("its Pylon is 0.0.13, and the VM runs 0.0.14"));
+        let n = node(None, Some(2_245_780), None);
+        assert!(one(&vmm, &n).contains("no Pylon release"));
+        let n = node(Some("0.0.13"), Some(2_799_999), None);
+        let why = one(&vmm, &n);
+        assert!(why.contains("2799999") && why.contains("2245781"), "{why}");
+        let n = node(Some("0.0.13"), None, None);
+        assert!(one(&vmm, &n).contains("hasn't reported its TSC rate"));
+
+        // 250 ppm of the host's 2,000,000 kHz is 500 kHz, either way.
+        for (khz, fits) in [
+            (2_000_500, true),
+            (2_000_501, false),
+            (1_999_500, true),
+            (1_999_499, false),
+        ] {
+            let b = BootPylon {
+                tsc_khz: Some(khz),
+                ..vmm.clone()
+            };
+            let n = node(Some("0.0.13"), Some(2_000_000), None);
+            assert_eq!(target_refusals(&b, &n).is_empty(), fits, "{khz}");
+        }
+
+        let kvm = booted("0.0.13", Park::Kvm);
+        assert!(one(&kvm, &fit).contains("scx_pylon"));
+        assert!(one(&kvm, &newer).contains("scx_pylon"));
+        let scx = node(Some("0.0.13"), Some(2_245_781), Some(true));
+        assert_eq!(target_refusals(&kvm, &scx), none);
+        assert_eq!(target_refusals(&vmm, &scx), none);
     }
 
     #[test]

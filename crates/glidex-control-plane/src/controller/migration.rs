@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::controller::queue::Key;
 use crate::datastore::record::NodeRow;
-use crate::hypervisor::HypervisorType;
+use crate::hypervisor::{HypervisorType, pylon};
 use crate::models::{Migration, MigrationPhase, PowerState, Vm, VmPhase};
 use crate::operations::{Op, Scope, Work};
 use crate::state::{VmManager, VmManagerError};
@@ -65,6 +65,10 @@ impl VmManager {
                 "it runs on {}; only Cloud Hypervisor VMs migrate",
                 c.hypervisor
             ));
+        }
+        let is_pylon = c.hypervisor == HypervisorType::Pylon;
+        if is_pylon && let Some(r) = pylon::migration_refusal(vm.status.boot_pylon.as_ref()) {
+            no(r);
         }
         if let Some(m) = vm.status.migrating() {
             no(format!("it is already migrating, to node {}", m.target));
@@ -196,6 +200,9 @@ impl VmManager {
                             &n,
                         ) {
                             reasons.push(r);
+                        }
+                        if let Some(b) = vm.status.boot_pylon.as_ref().filter(|_| is_pylon) {
+                            reasons.extend(pylon::target_refusals(b, &n.status));
                         }
                         if !c.networks.is_empty()
                             && n.status.features.br_int_datapath.as_deref() == Some("netdev")
