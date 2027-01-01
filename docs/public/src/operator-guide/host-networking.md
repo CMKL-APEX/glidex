@@ -287,8 +287,53 @@ interface in the host's own network configuration.
   uses the one in `mlnx-iproute2`, a package of NVIDIA's network drivers
   (MLNX_OFED or DOCA), for RoCE only. Without either, the uplink shows a
   warning and RoCE stays off.
-- glidex doesn't set priority flow control (PFC) on the NIC. Set it on
-  the NICs and the switch as the network needs.
+- glidex leaves the NIC's priority flow control (PFC) alone unless you
+  [set it](#priority-flow-control).
+
+### Priority flow control
+
+RoCE is fastest on a network that doesn't drop its packets. For that, the
+NICs and the switch must use priority flow control (PFC) on the same
+priority, and the NIC must know which packets have that priority. Agree
+the values with whoever runs the switch, then add them to the uplink's
+command:
+
+```bash
+gxctl uplink-add gxbr-up --kernel br0 --migrate-ip --force \
+  --roce-address 192.0.2.50 --roce-subnet 192.0.2.0/24 \
+  --roce-pfc 3 --roce-dscp 26:3
+gxctl uplinks gxbr-up                # each NIC's PFC, and the switch's
+```
+
+Here priority 3 is lossless, and packets with DSCP 26 get priority 3.
+hyperstor's sessions must use that DSCP. In the web UI it is **Set
+priority flow control** in the **RoCE…** form.
+
+- **Traffic stops for 1 to 2 seconds** on a NIC when its lossless
+  priorities change, also when you turn them off. In a bond,
+  `glidex-netd` changes one NIC at a time: it sets the NIC down so that
+  the bond moves its traffic to the others, changes it, and waits for it
+  to come back. It never sets down the only NIC that works. The bond must
+  watch its links (`miimon`, netplan's `mii-monitor-interval`), or the
+  traffic isn't moved. Without a bond, the host loses its network for
+  that time. Change one host at a time.
+- **PFC turns off the NIC's link pause** (`ethtool -a`). Only the
+  priorities you name are then lossless; other traffic on the NIC loses
+  whatever protection link pause gave it.
+- **PFC on the NIC alone does nothing.** With `lldpd` on the host, glidex
+  shows the switch's PFC priorities and warns when yours are missing.
+  Without it, the switch's side shows as `unknown`.
+- **Trust.** On an untagged network the priority comes from the packet's
+  DSCP. Use `--roce-trust-pcp` instead of `--roce-dscp` only when the
+  uplink's own interface is a VLAN.
+- **NVIDIA ConnectX NICs** work. Other NICs need a driver that lets the
+  host choose what the NIC trusts, and are untested.
+- **Don't set the same thing elsewhere** (`mlnx_qos`, a vendor script).
+  When something else changes PFC, glidex sets it again at most every 10
+  minutes.
+- Repeating the command without these options, turning RoCE off or
+  removing the uplink gives each NIC its earlier settings back, link
+  pause included.
 
 ### Moving from addresses set by hand
 

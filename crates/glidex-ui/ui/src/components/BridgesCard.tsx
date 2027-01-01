@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
-import type { BridgeRecord, Datapath, EntityRef, RoceSpec, UplinkKind, UplinkResult } from "../types";
+import type { BridgeRecord, Datapath, DcbTrust, EntityRef, RoceSpec, UplinkKind, UplinkResult } from "../types";
 import { datapathLabel, formatTimestamp, uplinkKindLabel } from "../types";
 import { useAllowed } from "../nodes";
 import ConfirmDialog from "./ConfirmDialog";
@@ -19,8 +19,94 @@ async function commitWhenReachable(r: UplinkResult, node?: string): Promise<stri
   return "The host's address moved to the bridge and was committed.";
 }
 
-/** A RoCE address, its subnet, and whether to take over one set by hand. */
-function RoceFields({ value, onChange }: { value: RoceSpec; onChange: (v: RoceSpec) => void }) {
+/** `RoceSpec` as the form has it: the PFC and DSCP lists are text. */
+interface RoceForm {
+  address: string;
+  subnet: string;
+  adopt: boolean;
+  /** Set the NIC's PFC and trust. */
+  nic: boolean;
+  trust: DcbTrust;
+  pfc: string;
+  dscp: string;
+}
+
+const noRoce: RoceForm = { address: "", subnet: "", adopt: false, nic: false, trust: "DCB_TRUST_DSCP", pfc: "3", dscp: "26:3" };
+
+function roceForm(s?: RoceSpec): RoceForm {
+  if (!s) return noRoce;
+  const form = { ...noRoce, address: s.address, subnet: s.subnet, adopt: !!s.adopt };
+  if (!s.dcb) return form;
+  return {
+    ...form,
+    nic: true,
+    trust: s.dcb.trust,
+    pfc: (s.dcb.pfc ?? []).join(","),
+    // The API leaves zeros out.
+    dscp: (s.dcb.dscp ?? []).map((m) => `${m.dscp ?? 0}:${m.priority ?? 0}`).join(","),
+  };
+}
+
+/** What the form asks for, or `null` while it isn't complete. */
+function roceSpec(f: RoceForm): RoceSpec | null {
+  if (!f.address || !f.subnet) return null;
+  const spec: RoceSpec = { address: f.address, subnet: f.subnet, adopt: f.adopt };
+  if (!f.nic) return spec;
+  const list = (text: string) => text.split(",").map((t) => t.trim()).filter(Boolean);
+  const pfc = list(f.pfc);
+  const dscp = f.trust === "DCB_TRUST_DSCP" ? list(f.dscp) : [];
+  if (!pfc.every((p) => /^[0-7]$/.test(p)) || !dscp.every((m) => /^\d{1,2}:[0-7]$/.test(m))) return null;
+  if (f.trust === "DCB_TRUST_DSCP" && !dscp.length) return null;
+  const mappings = dscp.map((m) => m.split(":").map(Number)).map(([d, priority]) => ({ dscp: d, priority }));
+  return { ...spec, dcb: { trust: f.trust, pfc: pfc.map(Number), dscp: mappings } };
+}
+
+/** The NIC's PFC and trust (09-networking.md §8.7.4). */
+function DcbFields({ value, onChange }: { value: RoceForm; onChange: (v: RoceForm) => void }) {
+  return (
+    <div className="space-y-2">
+      <label className="flex items-start gap-2">
+        <input type="checkbox" className="mt-1" checked={value.nic} onChange={(e) => onChange({ ...value, nic: e.target.checked })} />
+        <span>
+          Set priority flow control (PFC) on the NIC.
+          <span className="block text-xs text-gray-500">
+            The switch must use the same settings. A change of the lossless priorities takes the NIC's link down for a moment, a bond's NICs one at a time.
+          </span>
+        </span>
+      </label>
+      {value.nic && (
+        <div className="grid grid-cols-3 gap-3 pl-6">
+          <div>
+            <label htmlFor="roce-pfc" className="block text-xs text-gray-500">
+              Lossless priorities
+            </label>
+            <input id="roce-pfc" className={inputClass} value={value.pfc} placeholder="3" onChange={(e) => onChange({ ...value, pfc: e.target.value })} />
+          </div>
+          <div>
+            <label htmlFor="roce-trust" className="block text-xs text-gray-500">
+              Priority comes from
+            </label>
+            <select id="roce-trust" className={selectClass} value={value.trust} onChange={(e) => onChange({ ...value, trust: e.target.value as DcbTrust })}>
+              <option value="DCB_TRUST_DSCP">DSCP</option>
+              <option value="DCB_TRUST_PCP">VLAN tag (PCP)</option>
+            </select>
+          </div>
+          {value.trust === "DCB_TRUST_DSCP" && (
+            <div>
+              <label htmlFor="roce-dscp" className="block text-xs text-gray-500">
+                DSCP:priority
+              </label>
+              <input id="roce-dscp" className={inputClass} value={value.dscp} placeholder="26:3,48:6" onChange={(e) => onChange({ ...value, dscp: e.target.value })} />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A RoCE address, its subnet, whether to take over one set by hand, and the NIC's PFC. */
+function RoceFields({ value, onChange }: { value: RoceForm; onChange: (v: RoceForm) => void }) {
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
@@ -41,22 +127,22 @@ function RoceFields({ value, onChange }: { value: RoceSpec; onChange: (v: RoceSp
         Use an address that nothing else has. It carries RDMA only: TCP and ping to it are unreliable. The cluster's other nodes with an address in this subnet become its peers.
       </p>
       <label className="flex items-start gap-2">
-        <input type="checkbox" className="mt-1" checked={!!value.adopt} onChange={(e) => onChange({ ...value, adopt: e.target.checked })} />
+        <input type="checkbox" className="mt-1" checked={value.adopt} onChange={(e) => onChange({ ...value, adopt: e.target.checked })} />
         <span>
           Take over this address and neighbour entries set by hand.
           <span className="block text-xs text-gray-500">Remove them from the host's own network configuration first, or they come back at the next boot.</span>
         </span>
       </label>
+      <DcbFields value={value} onChange={onChange} />
     </div>
   );
 }
 
-const noRoce: RoceSpec = { address: "", subnet: "", adopt: false };
-
 /** Set, change or turn off RoCE on an uplink that is there. */
 function RoceDialog({ u, node, onClose, onDone }: { u: UplinkResult; node?: string; onClose: () => void; onDone: () => void }) {
   const spec = u.record.spec;
-  const [roce, setRoce] = useState<RoceSpec>({ ...noRoce, ...spec.roce });
+  const [roce, setRoce] = useState(roceForm(spec.roce));
+  const wanted = roceSpec(roce);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const save = async (to?: RoceSpec) => {
@@ -88,7 +174,7 @@ function RoceDialog({ u, node, onClose, onDone }: { u: UplinkResult; node?: stri
           <button className={secondaryButton} onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button className={primaryButton} onClick={() => save(roce)} disabled={busy || !roce.address || !roce.subnet}>
+          <button className={primaryButton} onClick={() => wanted && save(wanted)} disabled={busy || !wanted}>
             {busy ? "Saving…" : "Save"}
           </button>
         </div>
@@ -96,6 +182,8 @@ function RoceDialog({ u, node, onClose, onDone }: { u: UplinkResult; node?: stri
     </Modal>
   );
 }
+
+const priorities = (p?: number[]) => (p?.length ? p.join(",") : "none");
 
 function UplinkRow({
   u,
@@ -148,6 +236,12 @@ function UplinkRow({
           {(u.roce.peers ?? []).length} peers set up
         </p>
       )}
+      {(u.roce?.dcb ?? []).map((p) => (
+        <p key={p.port} className="text-xs text-gray-600" data-testid="roce-port">
+          <span className="font-mono">{p.port}</span> PFC {priorities(p.pfc)} · trusts {p.trust === "DCB_TRUST_DSCP" ? "DSCP" : "PCP"} · switch PFC{" "}
+          {p.switch_pfc ? priorities(p.switch_pfc.priorities) : "unknown"}
+        </p>
+      ))}
       {held && (
         <p className="text-xs text-red-700 mt-1">
           At start {formatTimestamp(held.at)} it was rolled back so the host stayed reachable: {held.reason}. Fix the cause, then re-apply.
@@ -204,7 +298,7 @@ function AddUplinkDialog({ bridge, node, onClose, onDone }: { bridge: string; no
   const [migrate, setMigrate] = useState(false);
   const [acceptDhcp, setAcceptDhcp] = useState(false);
   const [withRoce, setWithRoce] = useState(false);
-  const [roce, setRoce] = useState<RoceSpec>(noRoce);
+  const [roce, setRoce] = useState(noRoce);
   const [step, setStep] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -216,7 +310,7 @@ function AddUplinkDialog({ bridge, node, onClose, onDone }: { bridge: string; no
     try {
       const name = kind === "UPLINK_KIND_DPDK" ? port : nic;
       const k: UplinkKind = kind === "UPLINK_KIND_DPDK" ? { kind, pci: nic } : { kind, ifname: nic };
-      const r = await api.addUplink(bridge, { name, migrate_ip: migrate, confirm: migrate, accept_dhcp: acceptDhcp, roce: useRoce ? roce : undefined, ...k }, node);
+      const r = await api.addUplink(bridge, { name, migrate_ip: migrate, confirm: migrate, accept_dhcp: acceptDhcp, roce: useRoce ? (roceSpec(roce) ?? undefined) : undefined, ...k }, node);
       setStep("Checking the host still answers through the bridge, then committing…");
       setDone(await commitWhenReachable(r, node));
       onDone();
@@ -298,7 +392,7 @@ function AddUplinkDialog({ bridge, node, onClose, onDone }: { bridge: string; no
             <button className={secondaryButton} onClick={onClose} disabled={!!step}>
               Cancel
             </button>
-            <button className={primaryButton} onClick={add} disabled={!!step || !nic || (kind === "UPLINK_KIND_DPDK" && !port) || (useRoce && (!roce.address || !roce.subnet))}>
+            <button className={primaryButton} onClick={add} disabled={!!step || !nic || (kind === "UPLINK_KIND_DPDK" && !port) || (useRoce && !roceSpec(roce))}>
               Add uplink
             </button>
           </div>

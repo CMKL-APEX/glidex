@@ -232,6 +232,7 @@ mod tests {
             address: "192.0.2.1".parse().unwrap(),
             subnet: "192.0.2.0/24".parse().unwrap(),
             adopt: false,
+            dcb: None,
         };
         let mut u = UplinkResult {
             record: UplinkRecord {
@@ -261,6 +262,7 @@ mod tests {
                 mac: Some("02:00:00:00:00:01".into()),
                 mtu: Some(9000),
                 gid_v2: Some(3),
+                dcb: Vec::new(),
                 peers: vec![],
             }),
         };

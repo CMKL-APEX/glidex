@@ -409,6 +409,8 @@ sudo ovs-vsctl show
 | The installer says `OVS still runs DPDK from an earlier dpdk profile` | The kernel profile turns DPDK off by restarting `ovs-vswitchd`. Re-run with `--allow-ovs-restart`, or with `--ovs-profile dpdk` to keep DPDK. See [Back to the kernel profile](host-networking.md#back-to-the-kernel-profile). |
 | An uplink warns that its RoCE address has no RoCE v2 GID | The uplink's interface isn't on an RDMA device, or its driver isn't loaded: `rdma link` lists the devices. |
 | An uplink warns about a RoCE conflict | The address, or an entry for a peer, was set by hand. Remove it, or [hand it over](host-networking.md#moving-from-addresses-set-by-hand). |
+| An uplink warns that the switch doesn't have PFC on | PFC works only when both ends have it: enable it on the switch's ports for the same priority. |
+| An uplink's PFC isn't changed because a NIC is the only working member of its bond | Changing PFC takes a link down. Bring the bond's other NIC back; glidex then goes on by itself. |
 | `ping` to a RoCE address fails | It can, while RoCE works: the address [carries RDMA only](host-networking.md#roce-between-hosts). |
 | The installer says `OVS-DPDK stays on: DPDK ports need DPDK: …` | A DPDK uplink or vhost-user VM NIC is still on OVS. Remove the uplink and stop or move those VMs, then re-run. |
 | `br-int` stays userspace (netdev) after going back to the kernel profile | It switches only while no VM port is on `br-int`: stop or move the node's VMs on cluster networks. |

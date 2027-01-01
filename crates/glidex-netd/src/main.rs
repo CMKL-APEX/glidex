@@ -134,6 +134,27 @@ fn watch_roce(netd: Arc<Netd>) {
     });
 }
 
+/// Keep the NICs' PFC and trust as uplinks ask (spec/09-networking.md
+/// §8.7.4): a pass when an uplink changes, and every 60 s. On its own thread,
+/// since it waits for links to come back.
+fn watch_dcb(netd: Arc<Netd>) {
+    std::thread::spawn(move || {
+        // A failure is logged when it first shows, not every pass.
+        let mut failing = Vec::new();
+        loop {
+            let pass = netd.dcb_pass();
+            for c in &pass.done {
+                tracing::info!(command = %c, "PFC and trust");
+            }
+            for e in pass.errors.iter().filter(|e| !failing.contains(*e)) {
+                tracing::warn!(error = %e, "PFC and trust");
+            }
+            failing = pass.errors;
+            netd.wait_dcb(std::time::Duration::from_secs(60));
+        }
+    });
+}
+
 /// The DPU backend for `dpu.json`'s entry. Unreadable agent certificates
 /// leave the DPU unavailable (`auto` networks use the host) rather than
 /// stopping netd: they are fixed without a netd restart.
@@ -442,6 +463,7 @@ fn main() {
         watch_source_routes(netd.clone());
     }
     watch_roce(netd.clone());
+    watch_dcb(netd.clone());
     if netd.dpu_link_iface().is_some() {
         watch_dpu_link(netd.clone());
     }

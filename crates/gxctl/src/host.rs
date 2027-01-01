@@ -877,6 +877,36 @@ fn roce_line(u: &Uplink) -> Option<String> {
     ))
 }
 
+/// Each physical port's PFC and trust, under that.
+fn dcb_lines(u: &Uplink) -> Vec<String> {
+    let set = |p: &[u32]| match p {
+        [] => "none".to_string(),
+        p => p.iter().map(u32::to_string).collect::<Vec<_>>().join(","),
+    };
+    u.roce
+        .as_option()
+        .map(|r| r.dcb.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|p| {
+            format!(
+                "      {}: PFC {}, trusts {}, switch PFC {}{}",
+                p.port,
+                set(&p.pfc),
+                enum_word(&p.trust, "DCB_TRUST_"),
+                p.switch_pfc
+                    .as_option()
+                    .map_or("unknown".into(), |s| set(&s.priorities)),
+                if p.state.as_known() == Some(RoceState::ROCE_STATE_OK) {
+                    ""
+                } else {
+                    " (not as set)"
+                }
+            )
+        })
+        .collect()
+}
+
 fn print_warnings(u: &Uplink) {
     for w in u
         .live
@@ -910,6 +940,9 @@ pub async fn uplinks(client: &ApiClient, args: &[&str]) {
                 if let Some(l) = roce_line(u) {
                     println!("{l}");
                 }
+                for l in dcb_lines(u) {
+                    println!("{l}");
+                }
                 print_warnings(u);
             }
         }
@@ -917,7 +950,55 @@ pub async fn uplinks(client: &ApiClient, args: &[&str]) {
     }
 }
 
-const UPLINK_ADD_USAGE: &str = "Usage: uplink-add <bridge> (--kernel <if> | --afxdp <if> [--xdp-mode best_effort|native|native_with_zerocopy|generic] [--rxq N] | --dpdk <bdf> --name <port> [--rxq N]) [--migrate-ip] [--force] [--accept-dhcp] [--roce-address A --roce-subnet S [--roce-adopt]]";
+const UPLINK_ADD_USAGE: &str = "Usage: uplink-add <bridge> (--kernel <if> | --afxdp <if> [--xdp-mode best_effort|native|native_with_zerocopy|generic] [--rxq N] | --dpdk <bdf> --name <port> [--rxq N]) [--migrate-ip] [--force] [--accept-dhcp] [--roce-address A --roce-subnet S [--roce-adopt] [--roce-pfc P,… (--roce-dscp D:P,… | --roce-trust-pcp)]]";
+
+/// `--roce-pfc 3 --roce-dscp 26:3,48:6`, or with `--roce-trust-pcp` instead
+/// of the mappings.
+fn dcb_flags(args: &[&str]) -> Result<Option<DcbSpec>, String> {
+    let (pfc, dscp) = (
+        flag_value(args, "--roce-pfc"),
+        flag_value(args, "--roce-dscp"),
+    );
+    let pcp = has_flag(args, "--roce-trust-pcp");
+    if pfc.is_none() && dscp.is_none() && !pcp {
+        return Ok(None);
+    }
+    let number = |s: &str| {
+        s.parse::<u32>()
+            .map_err(|_| format!("'{s}' in the RoCE options is not a number"))
+    };
+    let Some(pfc) = pfc else {
+        return Err("--roce-dscp and --roce-trust-pcp need --roce-pfc".into());
+    };
+    if dscp.is_some() == pcp {
+        return Err("--roce-pfc needs either --roce-dscp or --roce-trust-pcp".into());
+    }
+    let mappings = dscp.map_or(Ok(Vec::new()), |list| {
+        list.split(',')
+            .map(|m| {
+                let (d, p) = m
+                    .split_once(':')
+                    .ok_or_else(|| format!("--roce-dscp takes DSCP:priority, not '{m}'"))?;
+                Ok(DscpPriority {
+                    dscp: number(d)?,
+                    priority: number(p)?,
+                    ..Default::default()
+                })
+            })
+            .collect::<Result<_, String>>()
+    })?;
+    Ok(Some(DcbSpec {
+        trust: if pcp {
+            DcbTrust::DCB_TRUST_PCP
+        } else {
+            DcbTrust::DCB_TRUST_DSCP
+        }
+        .into(),
+        pfc: pfc.split(',').map(number).collect::<Result<_, _>>()?,
+        dscp: mappings,
+        ..Default::default()
+    }))
+}
 
 /// The body of `uplink-add <bridge> …`; `Err` with what to print.
 fn uplink_request(args: &[&str]) -> Result<EnsureUplinkRequest, String> {
@@ -972,6 +1053,7 @@ fn uplink_request(args: &[&str]) -> Result<EnsureUplinkRequest, String> {
                 address: address.to_string(),
                 subnet: subnet.to_string(),
                 adopt: has_flag(args, "--roce-adopt"),
+                dcb: dcb_flags(args)?.into(),
                 ..Default::default()
             }
             .into();
@@ -1216,6 +1298,32 @@ mod tests {
             assert!(uplink_request(half).unwrap_err().contains("both"));
         }
 
+        let dcb = |more: &[&str]| {
+            uplink_request(&[&args[..], more].concat())
+                .map(|r| r.roce.as_option().unwrap().dcb.as_option().cloned())
+        };
+        assert_eq!(dcb(&[]).unwrap(), None);
+        let d = dcb(&["--roce-pfc", "3,4", "--roce-dscp", "26:3,48:6"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.trust.as_known(), Some(DcbTrust::DCB_TRUST_DSCP));
+        assert_eq!(d.pfc, [3, 4]);
+        let maps: Vec<_> = d.dscp.iter().map(|m| (m.dscp, m.priority)).collect();
+        assert_eq!(maps, [(26, 3), (48, 6)]);
+        let d = dcb(&["--roce-pfc", "3", "--roce-trust-pcp"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.trust.as_known(), Some(DcbTrust::DCB_TRUST_PCP));
+        for bad in [
+            &["--roce-pfc", "3"][..],
+            &["--roce-dscp", "26:3"],
+            &["--roce-pfc", "3", "--roce-dscp", "26:3", "--roce-trust-pcp"],
+            &["--roce-pfc", "x", "--roce-dscp", "26:3"],
+            &["--roce-pfc", "3", "--roce-dscp", "26"],
+        ] {
+            assert!(dcb(bad).is_err(), "{bad:?}");
+        }
+
         for bad in [
             &["br0", "--dpdk", "0000:3b:00.0"][..],
             &["br0"][..],
@@ -1259,6 +1367,33 @@ mod tests {
         r.state = RoceState::ROCE_STATE_CONFLICT.into();
         assert!(line(&r).contains("conflict"));
         assert_eq!(roce_line(&Uplink::default()), None);
+
+        r.dcb = vec![
+            DcbPort {
+                port: "p0".into(),
+                state: RoceState::ROCE_STATE_OK.into(),
+                trust: DcbTrust::DCB_TRUST_DSCP.into(),
+                pfc: vec![3],
+                switch_pfc: Priorities::default().into(),
+                ..Default::default()
+            },
+            DcbPort {
+                port: "p1".into(),
+                trust: DcbTrust::DCB_TRUST_PCP.into(),
+                ..Default::default()
+            },
+        ];
+        let u = Uplink {
+            roce: r.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            dcb_lines(&u),
+            [
+                "      p0: PFC 3, trusts dscp, switch PFC none",
+                "      p1: PFC none, trusts pcp, switch PFC unknown (not as set)",
+            ]
+        );
     }
 
     #[test]

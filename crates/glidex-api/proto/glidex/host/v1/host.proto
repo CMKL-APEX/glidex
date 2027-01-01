@@ -355,6 +355,56 @@ message RoceSpec {
   string subnet = 2;
   // Take over the address and permanent neighbour entries set by hand.
   bool adopt = 3;
+  // The NIC's PFC and trust; unset leaves them alone.
+  DcbSpec dcb = 4;
+}
+
+// Which field of a packet gives its priority.
+enum DcbTrust {
+  DCB_TRUST_UNSPECIFIED = 0;
+  // Its DSCP. An untagged network needs this.
+  DCB_TRUST_DSCP = 1;
+  // Its VLAN tag's PCP.
+  DCB_TRUST_PCP = 2;
+}
+
+message DscpPriority {
+  // 0-63.
+  uint32 dscp = 1;
+  // 0-7.
+  uint32 priority = 2;
+}
+
+// Priority flow control and trust on each physical port under an uplink
+// (spec/09-networking.md §8.7.4). They must match the switch's. Changing
+// `pfc` takes a port's link down for a moment; a bond's members go one at a
+// time.
+message DcbSpec {
+  DcbTrust trust = 1;
+  // The lossless priorities, 0-7; PFC goes off on the others.
+  repeated uint32 pfc = 2;
+  // With `DCB_TRUST_DSCP`, at least one.
+  repeated DscpPriority dscp = 3;
+}
+
+// A set of priorities, 0-7.
+message Priorities {
+  repeated uint32 priorities = 1;
+}
+
+// One physical port's PFC and trust as they are.
+message DcbPort {
+  string port = 1;
+  // `ROCE_STATE_OK` when they are as asked.
+  RoceState state = 2;
+  optional string detail = 3;
+  // Set by the host, not by the NIC's firmware; unset when unreadable.
+  optional bool host_mode = 4 [json_name = "host_mode"];
+  DcbTrust trust = 5;
+  repeated uint32 pfc = 6;
+  // The priorities the switch has PFC on for, as it announces over LLDP;
+  // unset when unknown (`lldpd` isn't running on the host).
+  Priorities switch_pfc = 7 [json_name = "switch_pfc"];
 }
 
 enum RoceState {
@@ -387,6 +437,8 @@ message RoceStatus {
   // The index of the address's RoCE v2 GID; without one RDMA can't use it.
   optional uint32 gid_v2 = 7 [json_name = "gid_v2"];
   repeated RocePeer peers = 8;
+  // With `spec.roce.dcb`.
+  repeated DcbPort dcb = 9;
 }
 
 message Route {

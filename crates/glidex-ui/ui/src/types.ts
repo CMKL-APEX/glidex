@@ -2377,6 +2377,17 @@ export interface RoceSpec {
   subnet: string;
   /** Take over the address and neighbour entries set by hand. */
   adopt?: boolean;
+  /** The NIC's PFC and trust; without it glidex leaves them alone. */
+  dcb?: DcbSpec;
+}
+
+export type DcbTrust = "DCB_TRUST_DSCP" | "DCB_TRUST_PCP";
+
+export interface DcbSpec {
+  trust: DcbTrust;
+  /** The lossless priorities. */
+  pfc?: number[];
+  dscp?: { dscp?: number; priority?: number }[];
 }
 
 export type RoceState = "ROCE_STATE_OK" | "ROCE_STATE_MISSING" | "ROCE_STATE_CONFLICT";
@@ -2416,6 +2427,8 @@ export interface UplinkResult {
     mtu?: number;
     gid_v2?: number;
     peers?: { node: string; address: string; mac: string; state?: RoceState; detail?: string }[];
+    /** Each physical port's PFC and trust, with `spec.roce.dcb`; no `switch_pfc`: unknown. */
+    dcb?: { port: string; state?: RoceState; detail?: string; host_mode?: boolean; trust?: DcbTrust; pfc?: number[]; switch_pfc?: { priorities?: number[] } }[];
   };
 }
 

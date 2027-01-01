@@ -29,6 +29,14 @@ pub enum Program {
     /// An `ip` that can mark addresses (`IFA_PROTO`): `PATH`'s, or else the
     /// one NVIDIA's drivers install (spec/09-networking.md §8.7.2).
     IpAddrProto,
+    /// A NIC's PFC and DSCP mappings (spec/09-networking.md §8.7.4).
+    Dcb,
+    /// NVIDIA's tool, only to give a port's DCBX back to its firmware.
+    MlnxQos,
+    /// A NIC's link pause, which PFC turns off.
+    Ethtool,
+    /// What the switch announces, when `lldpd` runs.
+    Lldpctl,
     Nft,
     /// Conntrack accounting of router SNAT zones (spec/14-clustering.md §13.3).
     Conntrack,
@@ -70,6 +78,10 @@ impl Program {
             Program::OvnNbctl => "ovn-nbctl",
             Program::OvnSbctl => "ovn-sbctl",
             Program::Ip | Program::IpAddrProto => "ip",
+            Program::Dcb => "dcb",
+            Program::MlnxQos => "mlnx_qos",
+            Program::Ethtool => "ethtool",
+            Program::Lldpctl => "lldpctl",
             Program::Nft => "nft",
             Program::Conntrack => "conntrack",
             Program::Iptables => "iptables",
