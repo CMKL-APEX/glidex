@@ -62,7 +62,7 @@ This document makes two changes:
     `ostd` hooks live in `CMKL-APEX/pylon`).
   - Live memory resize (virtio-mem / ACPI memory hotplug).
   - Cross-host live migration of Pylon VMs: 32-live-migration.md LM9
-    (decisions 29–34).
+    (decisions 29–35).
 
 ## 2. Decisions
 
