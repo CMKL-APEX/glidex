@@ -990,8 +990,10 @@ volumes: with only 8849 refused the volumes are simply deleted.
 1. The API asks `purgeDisk` of each disk to purge (S47); refused, nothing
    is recorded (`403`).
 2. The disk's record gets `purge: true` with `deletion_requested_at`. A
-   VM's record gets `purge_disks` with its own deletion, and its own disks
-   carry it on when the VM's deletion removes or releases them (S43).
+   VM's deletion records it as one more finalizer,
+   `vm.purge-owned-disks`, and its own disks carry it on when the VM's
+   deletion removes or releases them (S43); the store lets the VM's node
+   set a disk's `purge` only then (`cluster/sync.rs`).
    A disk already being deleted gets `purge` added.
 3. The deletion round (§8.4 step 2) removes the volume and then calls the
    driver's `purge_from_trash` under the same volume lock. hyperstor's
