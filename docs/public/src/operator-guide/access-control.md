@@ -99,7 +99,7 @@ Given on one project. Each includes the one above it.
 | `viewer` | See the project, its VMs, disks, images and usage. |
 | `operator` | Also start, stop and pause VMs, open their consoles, and checkpoint and fork them. |
 | `editor` | Also create, change and delete VMs and disks, upload, share and delete the project's images, manage credentials, and attach networks. |
-| `owner` | Also manage the project's bindings and service-account tokens, give a VM one of its service accounts, manage its networks and network sharing, turn a NIC's port security off, and read its audit log. |
+| `owner` | Also purge deleted disks from the datastore's trash, manage the project's bindings and service-account tokens, give a VM one of its service accounts, manage its networks and network sharing, turn a NIC's port security off, and read its audit log. |
 
 ### Host roles
 
@@ -533,6 +533,7 @@ Actions of these features, and who has them out of the box:
 | `manageDatastore` | `Glidex::Datastore` | `system-admin`. |
 | `createHyperstorHostToken` | `Glidex::Datastore` | `system-admin`, with a recent login: a hyperstor `host` token lets a host join the hyperstor cluster ([Host tokens](datastores.md#host-tokens)). |
 | `abandonDisk` | `Glidex::Datastore` | `system-admin`, with a recent login: drops a deleted disk's record and leaves its storage behind ([Disks that can't be deleted](datastores.md#disks-that-cant-be-deleted)). |
+| `purgeDisk` | `Glidex::Disk` | `owner` of the disk's project (so `tenant-admin` and `system-admin` too), besides `deleteDisk`: the deletion skips the datastore's trash, for good ([Skipping the trash](../user-guide/images-and-disks.md#deleting-a-disk)). For a VM deleted with `purge_disks`, asked of each of its own disks. |
 | `useDatastore` | `Glidex::Datastore::"<datastore-id>"` | Everyone (base policy `base.use-datastore`); checked when a disk is created on the datastore or moved to it. Forbid it to keep a datastore for some (see [Who may use a datastore](datastores.md#who-may-use-a-datastore)). |
 | `moveDisk` | `Glidex::Disk` | `editor` of the disk's project, with `useDatastore` on the destination. |
 | `placeVm` | `Glidex::Vm` | `system-admin`. |

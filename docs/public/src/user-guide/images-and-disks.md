@@ -481,6 +481,22 @@ Deleting it again (**Try again** on the **Disks** page) usually tries at
 once. Until then it keeps its name,
 counts against the project's disk quota and can't be attached to a VM.
 
+**Skipping the trash.** On a hyperstor datastore a deleted disk's volume
+goes to hyperstor's trash, where its operators can bring it back until
+hyperstor's grace period ends. Hyperstor still counts it as your project's
+storage then, so the project can't be deleted until the trash lets it
+go. When you know the data is worthless, delete it for good:
+
+```bash
+gxctl disk rm --purge data1
+gxctl delete my-vm --purge-disks     # the VM's own disks, for good
+```
+
+(`?purge=true`, `?purge_disks=true` in the REST API.) The disk goes only
+once its volume is out of the trash too. This needs the project's
+`owner` role; an `editor` may delete, into the trash, but not purge. On
+other datastores, which have no trash, it deletes as usual.
+
 A root disk that was created along with a VM is deleted with the VM,
 unless you delete the VM with `--keep-disk` (in the web UI, **Keep disk**
 in the delete dialog); a kept disk is then like any other and can be

@@ -1093,7 +1093,7 @@ fn cancel_move_line(name: &str, o: &glidex_api::proto::glidex::operation::v1::Op
 
 /// `disk …`
 pub async fn disk(client: &ApiClient, args: &[&str]) {
-    let u = "Usage: disk list | show <disk> | create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D] [--node N] | resize <disk> <GiB> [--no-extend] | move <disk> --datastore D [--node N] [--flatten] [--no-wait] | move --cancel <disk> | extend-root <disk> [--on-boot] | rm <disk> [--yes] | rm --leave-storage <disk id> [--yes]";
+    let u = "Usage: disk list | show <disk> | create <name> [--size-gib N] [--image I] [--full] [--raw] [--no-extend] [--datastore D] [--node N] | resize <disk> <GiB> [--no-extend] | move <disk> --datastore D [--node N] [--flatten] [--no-wait] | move --cancel <disk> | extend-root <disk> [--on-boot] | rm <disk> [--purge] [--yes] | rm --leave-storage <disk id> [--yes]";
     let gib = |s: &str| {
         s.parse::<u64>()
             .map_err(|_| format!("{} is not a whole number of GiB", s))
@@ -1304,7 +1304,7 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
         },
         "rm" | "delete" => match without_yes(&args[1..])
             .iter()
-            .find(|a| **a != "--leave-storage")
+            .find(|a| **a != "--leave-storage" && **a != "--purge")
         {
             Some(id) if has_flag(args, "--leave-storage") => {
                 let q = format!(
@@ -1330,13 +1330,24 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
                 }
             }
             Some(name) => {
-                if !confirmed(args, &format!("Delete disk {} and its data? [y/N]: ", name)) {
+                // Skips the datastore's trash, for good (spec/24-storage.md S46).
+                let purge = has_flag(args, "--purge");
+                let q = if purge {
+                    format!(
+                        "Delete disk {} and its data for good, skipping the datastore's trash? [y/N]: ",
+                        name
+                    )
+                } else {
+                    format!("Delete disk {} and its data? [y/N]: ", name)
+                };
+                if !confirmed(args, &q) {
                     println!("Cancelled");
                     return;
                 }
                 match svc
                     .delete_disk(DeleteDiskRequest {
                         id: name.to_string(),
+                        purge: purge.then_some(true),
                         ..Default::default()
                     })
                     .await

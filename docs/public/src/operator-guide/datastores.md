@@ -854,7 +854,11 @@ count the same free space.
 ### Deleting
 
 A deleted disk's volume goes to hyperstor's trash, where hyperstor's
-operators can bring it back until its grace period ends. A volume left
+operators can bring it back until its grace period ends. Hyperstor counts
+it as its project's storage meanwhile, so the project can't be deleted
+until then. A project's `owner` can skip the trash when deleting
+(`gxctl disk rm --purge`, `gxctl delete <vm> --purge-disks`): the disk
+goes once its volume is purged too. A volume left
 by a disk or image that failed to be made holds no one's data: Glidex
 deletes it for good (purging it from the trash), so that a retry can
 make it again. A clone there
