@@ -74,7 +74,7 @@ impl Drop for Made {
         let api = &self.api;
         for id in &self.vms {
             let _ = api.call("POST", &format!("/vms/{id}/stop?wait=60"), Some(&json!({})));
-            let _ = api.call("DELETE", &format!("/vms/{id}?wait=120"), None);
+            let _ = api.delete_vm_purging(id, 120);
         }
         for (project, c) in &self.credentials {
             let _ = api.call(
@@ -87,7 +87,10 @@ impl Drop for Made {
             let _ = api.call("DELETE", &format!("/networks/{net}/shares/{project}"), None);
         }
         if let Some(p) = &self.other_project {
-            let _ = api.call("DELETE", &format!("/projects/{p}"), None);
+            // At once, since its VM's disks were purged (spec/24-storage.md
+            // S46); said either way, as it is left behind if not.
+            let (st, v) = api.call("DELETE", &format!("/projects/{p}"), None);
+            eprintln!("deleting project {p}: {st} {v}");
         }
         let _ = std::fs::remove_dir_all(&self.keydir);
     }

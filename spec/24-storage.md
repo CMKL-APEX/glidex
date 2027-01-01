@@ -1024,7 +1024,7 @@ other drivers a purge adds nothing.
 |---|---|
 | 1 | The record's `purge`, the deletion round's purge and its failure (S42), a VM's own disks (S43); `DeleteDisk.purge` and `DeleteVm.purge_disks` with their REST twins; `purgeDisk` in the schema and base policy (S47); the feature level. Unit tests on a driver with a trash that fails and then succeeds; API tests: refused to an editor, taken from an owner, refused before the feature level. **Implemented**: `Disk.purge`; the driver's `purge_volume` (hyperstor: deleted, purged, and the purge waited for, through `free_id`), used by `remove_disk_storage` for the disk controller's round and a VM's node alike; the finalizer `vm.purge-owned-disks` and the store's check on a VM's node; `delete_disk_purging`, `delete_vm_purging`; `purge` and `purge_disks` in the protos and REST; `purgeDisk` in the group `disk.purge` of `role.owner`; feature level 8. Tests: the fake hyperstor's trash (purged, a failed purge kept and retried, added to a deletion asked, the trash by default), the store's check, and the API (an editor refused, an owner taken). The refusal before the feature level has no test (a standalone manager always has it) |
 | 2 | `gxctl disk rm --purge` and `delete --purge-disks`; the user guide and the REST, RPC and gxctl references; the operator guide's note on hyperstor's trash. **Implemented**: the flags, with their confirmations; the REST and gxctl references, the user guide's *Skipping the trash*, the operator guide's hyperstor note, and `purgeDisk` in access control. The RPC reference lists operations, not fields, so it doesn't change |
-| 3 | The `-e2e` checks with a temporary project purge their VMs' disks and then check the project's delete answers at once |
+| 3 | The `-e2e` checks with a temporary project purge their VMs' disks and then check the project's delete answers at once. **Implemented**: `Api::delete_vm_purging` in `glidex-e2e` (a plain delete where the purge is refused: a glidex below feature level 8), used by `vault_auth.rs`, `kubernetes_auth.rs` and `nested_cluster.rs`, whose clean-up prints the project's delete. Not run against a glidex with task 1 yet |
 
 **Host check:** on the three-server test cluster's hyperstor datastore,
 make a project with one VM, delete the VM with `purge_disks`: its root
@@ -1705,7 +1705,7 @@ described below; fix 5 is part of S2.
 | S8 | The `hyperstor` driver (§11.2, S20–S24): enrollment, volumes, images as cloned volumes, vhost-user disks for both hypervisors. **Implemented** (§11.2 as built). | S3, hyperstor HS3 |
 | S9 | hyperstor host certificates for VM nodes (§11.2.1, S36–S40, glidex#665 part 1): host tokens from glidex, the node's host name in its status, the warning, the docs. **Implemented:** S36–S39 (tasks 2–4 and 6, glidex#667), S40 (task 5, with hyperstor#440's `identity` in `hello`). | S8, hyperstor D375 (D382 for a realm-bound identity) |
 | S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). **Implemented**; the host check passed on 2026-12-31. | S8 |
-| S11 | A disk's deletion may purge its storage from the driver's trash (S46–S48, §8.5, glidex#1019). Tasks 1 (the control plane and API) and 2 (gxctl, docs) **implemented**; the checks not yet. | S10 |
+| S11 | A disk's deletion may purge its storage from the driver's trash (S46–S48, §8.5, glidex#1019). Tasks 1–3 **implemented**; the host check not run yet. | S10 |
 | — | Per-datastore quotas (S15): queued, no milestone yet | S2 |
 
 ## 17. Questions
