@@ -216,15 +216,23 @@ pub fn stoppable<T>(stop: &Stop, f: impl FnOnce() -> T) -> T {
 /// process not, before it is killed. A normal exit takes milliseconds.
 const LINGER_LIMIT: Duration = Duration::from_secs(2);
 
+/// How many times a tool that keeps half-ending is run in all. Two in a row
+/// has been seen on a busy machine (#1034).
+const TOOL_RUNS: u32 = 5;
+
+/// The pause before a half-ended tool's second run; it doubles before each
+/// later one, in case what made the tool crash is the load of the moment.
+const RERUN_PAUSE: Duration = Duration::from_millis(100);
+
 /// Run a command and turn a non-zero exit into `ImageError::Tool`; under a
 /// [`Stop`], `ImageError::Stopped` once it is asked.
 ///
-/// A tool that half-ends is killed and run once more. `qemu-img` sometimes
-/// dies of a crash in its main thread while another of its threads lives
-/// on (#782). The process then never exits, and that thread keeps its
-/// output pipes open. Waiting for it, or for the end of its output, would
-/// block for ever. Every tool run here can be run again with the same
-/// result.
+/// A tool that half-ends is killed and run again, [`TOOL_RUNS`] times in
+/// all. `qemu-img` sometimes dies of a crash in its main thread while
+/// another of its threads lives on (#782). The process then never exits,
+/// and that thread keeps its output pipes open. Waiting for it, or for the
+/// end of its output, would block for ever. Every tool run here can be run
+/// again with the same result.
 fn run(tool: &Tool, mut cmd: Command) -> Result<Output, ImageError> {
     run_named(tool.name, &mut cmd)
 }
@@ -238,18 +246,34 @@ pub fn run_command(cmd: &mut Command) -> Result<Output, ImageError> {
 
 fn run_named(name: &str, cmd: &mut Command) -> Result<Output, ImageError> {
     let stop = STOP.with(|s| s.borrow().clone()).unwrap_or_default();
-    let out = match run_once(name, cmd, &stop)? {
-        Some(out) => out,
-        None => {
-            tracing::warn!(
-                tool = name,
-                "the tool's main thread ended but the tool did not; killed it, running it again"
-            );
-            run_once(name, cmd, &stop)?.ok_or_else(|| ImageError::Tool {
-                tool: name.to_string(),
-                stderr: "its main thread ended twice without the tool exiting; killed".into(),
-            })?
+    let mut pause = RERUN_PAUSE;
+    let mut attempt = 1;
+    let out = loop {
+        if let Some(out) = run_once(name, cmd, &stop)? {
+            break out;
         }
+        tracing::warn!(
+            tool = name,
+            attempt,
+            of = TOOL_RUNS,
+            "the tool's main thread ended but the tool did not; killed it"
+        );
+        if attempt == TOOL_RUNS {
+            return Err(ImageError::Tool {
+                tool: name.to_string(),
+                stderr: format!(
+                    "its main thread ended without the tool exiting, {TOOL_RUNS} times in a row; \
+                     killed"
+                ),
+            });
+        }
+        // Once a stop is asked, the next run_once says so without a run.
+        let until = Instant::now() + pause;
+        while !stop.asked() && Instant::now() < until {
+            std::thread::sleep(STOP_LOOK.min(until.saturating_duration_since(Instant::now())));
+        }
+        pause *= 2;
+        attempt += 1;
     };
     if !out.status.success() {
         return Err(failure(name, &out));
@@ -715,26 +739,35 @@ ctypes.CDLL(None).syscall(sys_exit, 0)
         }
         let tmp = tempfile::tempdir().unwrap();
         let runs = tmp.path().join("runs");
-        let out = run_within(half_ending_tool(&runs, 1), Duration::from_secs(60)).unwrap();
+        // Twice in a row, as #1034 saw.
+        let out = run_within(half_ending_tool(&runs, 2), Duration::from_secs(60)).unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "whole\n");
         let pids = pids(&runs);
-        assert_eq!(pids.len(), 2, "{pids:?}");
-        assert!(!Path::new(&format!("/proc/{}", pids[0])).exists());
+        assert_eq!(pids.len(), 3, "{pids:?}");
+        for pid in &pids[..2] {
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "{pid} lives on"
+            );
+        }
     }
 
     #[test]
-    fn a_tool_that_half_ends_twice_fails() {
+    fn a_tool_that_half_ends_every_time_fails() {
         if !Path::new(PYTHON).exists() {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
         let runs = tmp.path().join("runs");
-        let err = run_within(half_ending_tool(&runs, 2), Duration::from_secs(60)).unwrap_err();
+        let err =
+            run_within(half_ending_tool(&runs, u32::MAX), Duration::from_secs(60)).unwrap_err();
         assert!(
             matches!(&err, ImageError::Tool { tool, .. } if tool == "fake-tool"),
             "{err:?}"
         );
-        for pid in pids(&runs) {
+        let pids = pids(&runs);
+        assert_eq!(pids.len(), TOOL_RUNS as usize, "{pids:?}");
+        for pid in pids {
             assert!(
                 !Path::new(&format!("/proc/{pid}")).exists(),
                 "{pid} lives on"
