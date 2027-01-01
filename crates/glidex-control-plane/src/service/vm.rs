@@ -281,7 +281,7 @@ pub fn vm_pb_plain(vm: &Vm) -> pb::Vm {
         .into(),
         root_disk: config.root_disk.clone(),
         data_disks: config.data_disks.clone(),
-        hugepages: config.hugepages.then_some(true),
+        hugepages: config.hugepages,
         hugepage_size: config.hugepage_size.clone(),
         page_kib: vm.status.placement.as_ref().and_then(|p| p.page_kib),
         numa_policy: numa_pb(config.numa_policy).into(),
@@ -810,7 +810,7 @@ pub async fn preview_placement(
     resolve_tenant_pools(call, &project, &mut pool_requests)?;
     let mut cfg = serde_json::json!({
         "vcpu_count": req.vcpu_count.min(u32::from(u8::MAX)), "mem_size_mib": req.mem_size_mib,
-        "rootfs_path": "", "kernel_args": "", "hugepages": req.hugepages.unwrap_or(false),
+        "rootfs_path": "", "kernel_args": "", "hugepages": req.hugepages,
         "networks": req.networks.iter().map(attachment_of).collect::<Vec<_>>(),
         "vfio_devices": req.vfio_devices,
         "hugepage_size": req.hugepage_size,
@@ -1006,7 +1006,7 @@ pub async fn create_vm(call: &Call, mut req: pb::CreateVmRequest) -> ServiceResu
         hypervisor,
         vfio_devices: req.vfio_devices,
         networks: req.networks.iter().map(attachment_of).collect(),
-        hugepages: req.hugepages.unwrap_or(false),
+        hugepages: req.hugepages,
         hugepage_size: req.hugepage_size,
         numa_policy: numa_of(req.numa_policy.as_known().unwrap_or_default()).unwrap_or_default(),
         cpu_policy: cpu_of(req.cpu_policy.as_known().unwrap_or_default()).unwrap_or_default(),
@@ -1480,7 +1480,7 @@ pub async fn update_vm(call: &Call, req: pb::UpdateVmRequest) -> ServiceResult<V
                 .kernel_args
                 .as_ref()
                 .is_some_and(|v| *v != cur.kernel_args)
-            || cp.hugepages.is_some_and(|v| v != cur.hugepages)
+            || cp.hugepages.is_some_and(|v| Some(v) != cur.hugepages)
             || cp
                 .hugepage_size
                 .as_ref()

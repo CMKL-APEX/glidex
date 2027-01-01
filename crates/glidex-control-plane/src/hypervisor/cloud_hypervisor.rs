@@ -238,7 +238,7 @@ pub(crate) fn args(config: &VmConfig, api_socket: &str) -> Vec<String> {
     if needs_shared_memory(config) {
         mem.push_str(",shared=on");
     }
-    if config.hugepages {
+    if config.wants_hugepages() {
         mem.push_str(",hugepages=on");
         if let Some(size) = &config.hugepage_size {
             mem.push_str(&format!(",hugepage_size={size}"));

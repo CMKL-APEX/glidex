@@ -367,13 +367,13 @@ pub(crate) fn online_cpus() -> Vec<u32> {
         .unwrap_or_default()
 }
 
-/// Whether the host has enough unreserved 2 MiB hugepages to back a guest
-/// of `mem_mib`, leaving 25% (at least 256 MiB) for what OVS-DPDK and
-/// other guests are about to touch. For VMs placed before the scheduler
-/// counted pages (spec/22-host-topology.md §8a.3).
-pub(crate) fn hugepages_available_for(mem_mib: u32) -> bool {
-    let mem = mem_mib as u64;
-    mem.is_multiple_of(2) && hugepages_spare_mib(2048, None) >= mem + (mem / 4).max(256)
+/// Whether the host, or one NUMA node, has enough unreserved 2 MiB
+/// hugepages to back `mem_mib` of guest RAM, leaving 25% (at least 256 MiB)
+/// for what OVS-DPDK and other guests are about to touch. For VMs whose
+/// placement records no page size (spec/22-host-topology.md §8a.3).
+pub(crate) fn hugepages_available_for(mem_mib: u64, numa_node: Option<u32>) -> bool {
+    mem_mib.is_multiple_of(2)
+        && hugepages_spare_mib(2048, numa_node) >= mem_mib + (mem_mib / 4).max(256)
 }
 
 /// vhost-user: OVS, or `hyperstor-vhost` for a hyperstor disk, maps guest

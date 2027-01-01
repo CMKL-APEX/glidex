@@ -64,7 +64,7 @@ is the node's reason.
 pin matches (id or name)
 phase Active, not draining (unschedulable), Ready=True
 shared vCPUs + req.vcpus <= (allocatable cpus - held dedicated) * cpu_overcommit
-page size: page_kib()            # explicit hugepages must fit; vhost-user may get 2M pages
+page size: page_kib()            # explicit hugepages must fit; passthrough may get 1G or 2M, vhost-user 2M
 ordinary memory <= allocatable * memory_overcommit   # hugepage RAM not counted here
 hypervisor installed
 architecture matches (empty on either side matches)
@@ -94,9 +94,15 @@ by address only.
 **Hugepages.** `page_kib()` works as follows:
 - **Asked-for hugepages:** the node's default size, or the requested size.
   The memory must be a whole number of pages, and `taken + mem <= capacity`.
+- **PCI devices without `hugepages` set:** 1 GiB pages, if the memory is a
+  whole number of GiB and the free pages cover it. Otherwise as for a
+  vhost-user NIC. `hugepages: false` keeps ordinary memory.
 - **A vhost-user NIC without hugepages asked for:** 2 MiB pages, if spare
   pages cover the memory plus max(memory/4, 256 MiB). Otherwise ordinary
   memory.
+
+The last two are `implicit_page_kib()`. `fit_on_numa()` applies it again to
+the NUMA node's own pages, with the node-wide answer as the largest size.
 
 **NUMA fit.** `numa_fit()` applies after the filters:
 - Dedicated CPUs without a NUMA policy imply `preferred`.
@@ -123,8 +129,9 @@ none fits: strict -> refuse; preferred -> whole host, NumaAligned=False
 **Aligned (GPU) placement.** `aligned_fit()` uses exactly the NUMA nodes
 that hold the VM's devices. It splits vCPUs and memory between them in
 proportion to their device counts, using the largest-remainder method
-(`split_by()`). Each share must fit its NUMA node, and every share must use
-the same page size.
+(`split_by()`). Each share must fit its NUMA node, and every share uses the
+same page size: when implicit hugepages would differ, all shares are fitted
+again with the smallest size among them.
 
 **Pools.** `pick_pool_devices()` chooses devices for pool requests:
 - Candidates are ready, not cordoned and not taken.
@@ -172,6 +179,9 @@ The preview endpoint (`POST /scheduler/preview`) returns the full
 - `capacity_counts_stopped_vms_and_the_overcommit_factors`
 - `devices_are_claimed_per_node_and_by_iommu_group`
 - `hugepages_are_counted_apart_from_memory_and_never_overcommitted`
+- `passthrough_vms_get_1g_pages_then_2m_then_ordinary_memory`
+- `a_passthrough_vms_pages_come_from_its_devices_numa_node`
+- `aligned_shares_take_the_largest_page_size_they_all_have`
 - `the_hugepage_share_counts_in_the_score`
 - `preferred_falls_back_to_the_whole_host_and_says_so`
 - `aligned_over_two_numa_nodes_splits_cpus_memory_and_devices`

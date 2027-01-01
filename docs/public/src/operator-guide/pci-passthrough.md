@@ -555,6 +555,18 @@ one NUMA node and PCI root per host node. See
 [NUMA nodes](host-resources.md#numa-nodes) and, for users,
 [NUMA and dedicated CPUs](../user-guide/vms.md#numa-and-dedicated-cpus).
 
+## Hugepages
+
+The hypervisor pins all of a passthrough VM's memory before the VM
+runs. In 4 KiB pages that takes long for a large VM, and longer on a
+host short of free memory. So a VM with devices that doesn't set
+`hugepages` gets them when its NUMA node has them free: 1 GiB pages,
+else 2 MiB pages, else ordinary memory. Reserve 1 GiB pages on the NUMA
+nodes that hold the devices, about what their VMs need, and give the VMs
+a whole number of GiB. `hugepages: false` on a VM, or in a pool's
+`per_device`, keeps ordinary memory. See
+[Hugepages](host-resources.md#hugepages).
+
 ## Device pools
 
 Instead of naming devices by address, a VM can ask for a number of

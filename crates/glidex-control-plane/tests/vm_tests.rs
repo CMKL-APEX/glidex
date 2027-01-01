@@ -536,7 +536,79 @@ async fn hugepage_sizes_are_checked_and_recorded_with_the_placement() {
         .await;
     assert!(st.is_success(), "{st} {v}");
     assert!(v["vm"].get("page_kib").is_none(), "{v}");
-    assert!(v["vm"].get("hugepages").is_none(), "{v}");
+    // Turned off, which isn't the same as not set (H36).
+    assert_eq!(v["vm"]["hugepages"], json!(false), "{v}");
+}
+
+/// A passthrough VM on a standalone host takes 1 GiB pages without asking
+/// (spec/22-host-topology.md H36), counted ahead, and keeps ordinary memory
+/// with `hugepages: false`.
+#[tokio::test(flavor = "multi_thread")]
+async fn passthrough_vms_take_1g_pages_on_a_standalone_host() {
+    let h = harness();
+    let t = h.token(&h.admin("ada"));
+    let p = h
+        .app
+        .manager
+        .projects()
+        .create("p", String::new(), None)
+        .unwrap()
+        .id;
+    h.app.manager.report_self().unwrap();
+    let nodes = h.app.manager.nodes();
+    let mut n = nodes
+        .get(&h.app.manager.local_node_id())
+        .unwrap()
+        .expect("the local node");
+    n.status.allocatable.hugepages = [("1048576".to_string(), 3)].into();
+    nodes.put(&n).unwrap();
+    let body = |name: &str, device: Option<&str>, extra: Value| {
+        let mut b = vm_body(name, &p);
+        b["hypervisor"] = json!("HYPERVISOR_CLOUD_HYPERVISOR");
+        b["mem_size_mib"] = json!(2048);
+        if let Some(d) = device {
+            b["vfio_devices"] = json!([format!("/sys/bus/pci/devices/{d}")]);
+        }
+        for (k, v) in extra.as_object().unwrap() {
+            b[k] = v.clone();
+        }
+        b
+    };
+    let create = async |b: Value| {
+        let (st, v) = h.rest("POST", "/vms", Some(b), &t).await;
+        assert_eq!(st, StatusCode::CREATED, "{v}");
+        v["vm"].clone()
+    };
+
+    let plain = create(body("plain", None, json!({}))).await;
+    assert!(plain.get("page_kib").is_none(), "{plain}");
+    let off = create(body(
+        "off",
+        Some("0000:41:00.0"),
+        json!({"hugepages": false}),
+    ))
+    .await;
+    assert!(off.get("page_kib").is_none(), "{off}");
+    assert_eq!(off["hugepages"], json!(false), "{off}");
+    let gpu = create(body("gpu", Some("0000:42:00.0"), json!({}))).await;
+    assert_eq!(gpu["page_kib"], json!("1048576"), "{gpu}");
+    assert!(gpu.get("hugepages").is_none(), "not asked for: {gpu}");
+    // 1 GiB left: the next has ordinary memory, and isn't refused.
+    let next = create(body("next", Some("0000:43:00.0"), json!({}))).await;
+    assert!(next.get("page_kib").is_none(), "{next}");
+
+    // Turned off later: ordinary memory, and its pages are free again.
+    let id = gpu["id"].as_str().unwrap();
+    let (st, v) = h
+        .rest(
+            "PATCH",
+            &format!("/vms/{id}"),
+            Some(json!({"change": {"hugepages": false}, "update_mask": "hugepages"})),
+            &t,
+        )
+        .await;
+    assert!(st.is_success(), "{st} {v}");
+    assert!(v["vm"].get("page_kib").is_none(), "{v}");
 }
 
 /// NUMA and CPU policies on a standalone host (spec/22-host-topology.md H8):

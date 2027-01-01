@@ -161,7 +161,7 @@ fn launch_relevant(spec: &VmSpec) -> serde_json::Value {
         "kernel_image": c.kernel_image,
         "kernel_from_disk": c.kernel_from_disk,
         "credential": c.credential,
-        "hugepages": c.hugepages,
+        "hugepages": c.wants_hugepages(),
         "data_disks": c.data_disks,
         // Held down or brought up applies live, through the port (spec/33
         // D14): not a reason to restart.
@@ -1459,23 +1459,23 @@ impl VmManager {
         // 5.2 the ports: record each in status before attaching it (D16).
         config.nic_bindings = self.attach_ports(vm, st).await.map_err(before_intent)?;
         // Guest RAM in the pages the scheduler counted (spec/22-host-topology.md
-        // §8a.3), checked against what is free now.
-        match vm.status.placement.as_ref().and_then(|p| p.page_kib) {
+        // §8a.3), checked against what is free now: per NUMA node it is bound
+        // to (one, or each share of an `aligned` VM), or host-wide.
+        let placement = vm.status.placement.as_ref();
+        let wants: Vec<(Option<u32>, u64)> = match placement {
+            Some(p) if !p.numa.is_empty() => p
+                .numa
+                .iter()
+                .map(|s| (Some(s.node), s.memory_mib))
+                .collect(),
+            p => vec![(p.and_then(|p| p.numa_node), config.mem_size_mib as u64)],
+        };
+        match placement.and_then(|p| p.page_kib) {
             Some(kib) => {
-                config.hugepages = kib != crate::models::SMALL_PAGE_KIB;
-                if config.hugepages {
+                let huge = kib != crate::models::SMALL_PAGE_KIB;
+                config.hugepages = Some(huge);
+                if huge {
                     config.hugepage_size = Some(crate::models::hugepage_size_name(kib));
-                    // Per NUMA node it is bound to: one, each share of an
-                    // `aligned` VM, or none (host-wide).
-                    let placement = vm.status.placement.as_ref();
-                    let wants: Vec<(Option<u32>, u64)> = match placement {
-                        Some(p) if !p.numa.is_empty() => p
-                            .numa
-                            .iter()
-                            .map(|s| (Some(s.node), s.memory_mib))
-                            .collect(),
-                        p => vec![(p.and_then(|p| p.numa_node), config.mem_size_mib as u64)],
-                    };
                     for (numa, need) in wants {
                         let spare =
                             blocking(move || crate::hypervisor::hugepages_spare_mib(kib, numa))
@@ -1496,13 +1496,24 @@ impl VmManager {
                     }
                 }
             }
-            // Placed before the scheduler counted pages: vhost-user over 4 KiB
-            // guest pages makes OVS's PMDs take TLB misses on every packet;
-            // back the guest with hugepages when the host has them to spare.
+            // No size recorded: a standalone host, or placed before the
+            // scheduler counted pages. vhost-user over 4 KiB guest pages makes
+            // OVS's PMDs take TLB misses on every packet, and a passthrough
+            // VM's memory is pinned page by page; back the guest with
+            // hugepages when the host has them to spare.
             None => {
-                if !config.hugepages && crate::hypervisor::needs_shared_memory(&config) {
-                    config.hugepages =
-                        crate::hypervisor::hugepages_available_for(config.mem_size_mib);
+                if config.implicit_hugepages()
+                    && (config.has_passthrough() || crate::hypervisor::needs_shared_memory(&config))
+                    && blocking(move || {
+                        wants
+                            .iter()
+                            .all(|&(k, mib)| crate::hypervisor::hugepages_available_for(mib, k))
+                    })
+                    .await
+                    .map_err(before_intent)?
+                {
+                    config.hugepages = Some(true);
+                    config.hugepage_size = Some(crate::models::hugepage_size_name(2048));
                 }
             }
         }

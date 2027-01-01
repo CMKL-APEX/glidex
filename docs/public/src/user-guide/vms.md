@@ -178,7 +178,7 @@ fixed list take their full names, as in the table below
 | Stop grace | `stop_grace_secs` | Seconds a stop waits after the power button; 0 (default) stops at once; at most 300. Changeable. |
 | Initial power | `power` | `POWER_STATE_STOPPED` (default), `POWER_STATE_RUNNING` or `POWER_STATE_PAUSED`. |
 | Node | `node` | Clusters: pin the VM to a node (name or id). Fixed, except by [placing the VM again](#placement-on-a-cluster). |
-| Hugepages | `hugepages` | Back guest memory with hugepages. Changeable; applies at the next start. |
+| Hugepages | `hugepages` | Back guest memory with hugepages. Not set, a VM with PCI devices gets them when its host has them free; `false` keeps ordinary memory. See [Hugepages](#hugepages). Changeable; applies at the next start. |
 | Hugepage size | `hugepage_size` | `2M` or `1G` (other sizes on aarch64: see [Hugepages](#hugepages)), with `hugepages`; the memory must be a whole number of pages. Default: the host's default size (usually 2M). Changeable; applies at the next start. |
 | NUMA policy | `numa_policy` | `NUMA_POLICY_NONE` (default), `NUMA_POLICY_PREFERRED` or `NUMA_POLICY_STRICT`: keep the VM's memory, CPUs and PCI devices on one host NUMA node; `NUMA_POLICY_ALIGNED`: across exactly its devices' NUMA nodes. See [NUMA and dedicated CPUs](#numa-and-dedicated-cpus). Changeable; applies at the next start. |
 | GPUs | `gpus` | `{"count": 4, "pool": "a100"}`: that many GPUs, NUMA-aligned, the VM sized from the pool unless you size it. See [GPUs](#gpus). Fixed: change `devices` and the sizing instead. |
@@ -867,9 +867,19 @@ reason like `not enough 1G hugepages (30720 of 32768 MiB taken)`, or
 its start fails with the counts.
 
 A VM with a vhost-user NIC gets 2M hugepages without asking when the
-host has them to spare, and ordinary memory otherwise. The VM's
-`page_kib` says what it got: 4 for ordinary memory, else the page size
-in KiB.
+host has them to spare, and ordinary memory otherwise.
+
+A VM with PCI devices (`gpus`, `devices` or `vfio_devices`) gets
+hugepages without asking too, because all of its memory is pinned
+before it starts, which is much faster in large pages. It gets 1G pages
+when its NUMA node has enough free and its memory is a whole number of
+GiB, else 2M pages when there are some to spare, else ordinary memory.
+It's never refused for lack of them. To keep ordinary memory, set
+`hugepages` to `false`.
+
+The VM's `page_kib` says what it got: 4 for ordinary memory, else the
+page size in KiB. On a single host it's absent when the host decides at
+start, between 2M pages and ordinary memory.
 
 ## NUMA and dedicated CPUs
 
@@ -940,7 +950,6 @@ When a VM can't be placed this way, the reason says why:
 | `its PCI devices are on NUMA nodes 0 and 1` | A strict VM's devices are split. |
 | `PCI device … has no NUMA node` | A strict or aligned VM's device has no NUMA node. |
 | `its devices are on 2 NUMA nodes, so it needs at least 2 vCPUs` | An aligned VM needs a vCPU on each of its nodes. |
-| `NUMA nodes 5 and 7 would back its memory with different page sizes` | An aligned VM's nodes would back its memory with different page sizes. Give it `hugepages` with a `hugepage_size` each of its nodes has. |
 
 A `PREFERRED` VM that didn't fit on one NUMA node runs anyway, with its
 `NumaAligned` condition `False`.

@@ -429,7 +429,9 @@ message Vm {
   repeated string data_disks = 26 [json_name = "data_disks"];
   repeated string warnings = 27;
   // Guest RAM in hugepages, and their size (`2M`, `1G`, `512M` on a
-  // 64K-page aarch64 host; absent: the node's default size).
+  // 64K-page aarch64 host; absent: the node's default size). Absent
+  // `hugepages`: not set, so a VM with PCI devices gets them when its node
+  // has them free; `page_kib` says what it got.
   optional bool hugepages = 28;
   optional string hugepage_size = 29 [json_name = "hugepage_size"];
   // The page size in KiB the scheduler counted guest RAM in: 4 for
@@ -608,6 +610,8 @@ message CreateVmRequest {
   glidex.common.v1.Hypervisor hypervisor = 16;
   repeated string vfio_devices = 17 [json_name = "vfio_devices"];
   repeated NetworkAttachment networks = 18;
+  // Guest RAM in hugepages. Absent, a VM with PCI devices gets them when
+  // its node has them free; `false` keeps ordinary memory.
   optional bool hugepages = 19;
   // A size the host offers, such as `2M`, `1G` or `512M` (a power of two
   // of 64K or more), with `hugepages`; absent: the node's default size.
@@ -735,6 +739,7 @@ message VmChange {
   // Absent with `service_account` in the mask: the VM loses it. Applies to
   // the next token, no restart (spec/29-workload-identity.md W5).
   optional string service_account = 19 [json_name = "service_account"];
+  // `false` keeps ordinary memory for a VM with PCI devices too.
   bool hugepages = 9;
   repeated string vfio_devices = 10 [json_name = "vfio_devices"];
   // Disk ids or names, replacing the list.
