@@ -989,13 +989,16 @@ volumes: with only 8849 refused the volumes are simply deleted.
 
 1. The API asks `purgeDisk` of each disk to purge (S47); refused, nothing
    is recorded (`403`).
-2. The disk's record gets `purge: true` with `deletion_requested_at`, or,
-   for a VM, each own disk does when the VM's deletion releases it (S43).
+2. The disk's record gets `purge: true` with `deletion_requested_at`. A
+   VM's record gets `purge_disks` with its own deletion, and its own disks
+   carry it on when the VM's deletion removes or releases them (S43).
    A disk already being deleted gets `purge` added.
 3. The deletion round (§8.4 step 2) removes the volume and then calls the
    driver's `purge_from_trash` under the same volume lock. hyperstor's
-   purge is an operation; the round waits for it, up to 2 min, as S25's
-   does, and a purge still running counts as a failure to retry. Only
+   purge is an operation that `PurgeFromTrash` only starts; the round
+   then polls the trash until the volume has left it, up to 2 min, as
+   S25's wait does, and a purge still running counts as a failure to
+   retry. Only
    when both are done does the record go (step 3).
 4. A VM's node that removes its own disks' storage (S43) purges them the
    same way; a disk whose purge fails keeps its record, marked for the
@@ -1007,9 +1010,11 @@ The `-e2e` checks that make a temporary project (`kubernetes_auth.rs`,
 
 **During a rolling upgrade** a node of the release before ignores
 `purge` (the record's field is optional, with a default) and leaves the
-volume in the trash, as today. The API refuses `purge` until every node
-runs a release that honours it (a feature level), so a purge asked for
-is never silently dropped.
+volume in the trash, as today. The API refuses `purge` (`409`) until the
+cluster's feature level says every server honours it, so a purge asked
+for is never silently dropped. Servers are enough: only they hold
+hyperstor's identity (S35) and so delete a hyperstor volume, and on the
+other drivers a purge adds nothing.
 
 **Tasks:**
 
