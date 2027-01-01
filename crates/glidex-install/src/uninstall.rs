@@ -530,6 +530,14 @@ fn host_settings(host: &dyn HostView, opts: &Options, steps: &mut Vec<Step>) {
     if !keep_dpdk && host.exists(Path::new(sysconfig::MODULES_DROPIN)) {
         steps.push(Step::Remove(PathBuf::from(sysconfig::MODULES_DROPIN)));
     }
+    let grub = Path::new(glidex_ovs::vm_hugepages::GRUB_DROPIN);
+    if host.exists(grub) {
+        steps.push(Step::Remove(grub.to_path_buf()));
+        steps.push(run(&["update-grub"]));
+        steps.push(Step::Note(
+            "the 1G hugepages reserved for VMs are given back at the next reboot".into(),
+        ));
+    }
 }
 
 // ---- real host ---------------------------------------------------------------
@@ -1297,6 +1305,21 @@ mod tests {
         ] {
             assert!(l.iter().any(|s| s == needle), "missing {needle}: {l:#?}");
         }
+    }
+
+    #[test]
+    fn the_vm_hugepages_reservation_goes_from_grub() {
+        let mut host = full_install();
+        let before = lines(&plan(&host, &Options::default(), Path::new("/home/alice")));
+        assert!(!before.iter().any(|s| s.contains("grub")), "{before:#?}");
+        host.paths
+            .insert(PathBuf::from(glidex_ovs::vm_hugepages::GRUB_DROPIN));
+        let l = lines(&plan(&host, &Options::default(), Path::new("/home/alice")));
+        let removed = l
+            .iter()
+            .position(|s| s == "remove: /etc/default/grub.d/glidex-hugepages.cfg")
+            .unwrap_or_else(|| panic!("{l:#?}"));
+        assert_eq!(l[removed + 1], "run: update-grub");
     }
 
     #[test]

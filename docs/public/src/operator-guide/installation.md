@@ -110,6 +110,7 @@ cargo run -p glidex-install -- --no-qemu --ovs-profile dpdk
 | `--pmd-cpu-mask MASK` | OVS-DPDK PMD CPU mask, in hex. `auto` clears it. |
 | `--allow-ovs-restart` | Allow restarting `ovs-vswitchd` while it has bridges (interrupts their traffic), also to turn DPDK off under the kernel profile. Not saved. |
 | `--release-hugepages` | Kernel profile only: give back the hugepages an earlier `dpdk` profile reserved, once DPDK is off. Kept by default. Not saved. |
+| `--vm-hugepages 1G=NODE:COUNT[,NODE:COUNT…]` | Reserve 1 GiB hugepages for VMs on these NUMA nodes, such as `1G=5:32,7:32`: writes a GRUB drop-in and runs `update-grub`. Takes effect at the next reboot; the installer doesn't reboot. `none` removes the drop-in. Needs GRUB with `update-grub` and Linux 5.16 or later. Not saved: the drop-in keeps the counts, and runs without the flag leave it alone. See [Hugepages](host-resources.md#hugepages). |
 | `--gxctl-default-url URL` | The server a bare `gxctl auth login` offers on this host when it has no login profile and no control plane of its own (an agent): written to `/etc/glidex/gxctl.json`. Without the flag the file is left alone, so a provisioning tool can own it. Not saved. |
 | `--no-ovn` | Skip OVN. Cluster networks need it; by default it is installed with its services off until the host is in a cluster. |
 | `--tailscale-cert` | Serve the web UI with this node's Tailscale certificate, trusted by browsers at `https://<node>.<tailnet>.ts.net:5173`. Grants `glidex-ui` `TS_PERMIT_CERT_UID` in a `tailscaled` drop-in and restarts `tailscaled` once; refused, changing nothing, when another user already holds it or there is no `tailscaled`. Off unless chosen: an interactive run on a node with HTTPS certificates asks once. See [Tailscale certificates](tls.md#tailscale-certificates). |
@@ -265,6 +266,7 @@ their `SHA256SUMS`, and releases after v0.0.11 `glidex-agent`'s too.
 | `/etc/glidex/install.conf` | The installer's saved choices. |
 | `/etc/pam.d/glidex` | The PAM service for web logins with local passwords. |
 | `/etc/sysctl.d/90-glidex.conf` | `net.ipv4.ip_forward=1` for NAT networks and, with `--ovs-profile dpdk`, `vm.nr_hugepages` (kept after going back to the kernel profile unless `--release-hugepages`). The previous values are recorded for the uninstaller. |
+| `/etc/default/grub.d/glidex-hugepages.cfg` | With `--vm-hugepages`: the 1 GiB pages the kernel reserves at boot, per NUMA node. |
 | `/etc/modules-load.d/glidex.conf` | Loads `vfio-pci` at boot, with `--ovs-profile dpdk`. |
 | `/etc/glidex/vfio-devices.json`, `/etc/modules-load.d/glidex-vfio.conf`, `/etc/systemd/system/glidex-vfio-boot.service` | With `--vfio-devices` or `--sriov`: what to bind and set at boot, and the unit that does it. |
 | `/etc/systemd/system/glidex-kvm-cpuid.service`, `/run/glidex/kvm-cpuid.json` | The unit that reads what the host's KVM offers guests at each boot, and the file it writes. |
@@ -554,7 +556,8 @@ networking (uplinks give the host's address back to its NIC, NAT,
 bridges and VM ports are removed); then removes the units, binaries,
 installer-written configuration, runtime directories, the users and the
 groups. It also removes the boot devices' unit and files (devices stay
-on `vfio-pci` until the next boot). Kernel settings the installer
+on `vfio-pci` until the next boot), and the `--vm-hugepages` drop-in (the
+pages are given back at the next reboot). Kernel settings the installer
 changed go back to their previous values. With `--tailscale-cert` on, it also removes the installer's
 `tailscaled` drop-in and restarts `tailscaled`; a `TS_PERMIT_CERT_UID`
 you set yourself stays.
