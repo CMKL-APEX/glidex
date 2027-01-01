@@ -593,7 +593,7 @@ ReDB tables with JSON values:
 | `source_tables` | ifname | the routing table number given to the port (§8.6.3) |
 | `arp_saved` | ifname | the `arp_ignore` and `arp_announce` the port had before netd set them (§8.6.6) |
 | `roce` | `bridge/uplink` | the address netd added, the peers it was given (node, address, MAC), and the routes and neighbour entries it made for them (§8.7.2, §8.7.3) |
-| `dcb_saved` | physical port | the uplink it was set for, and the DCBX mode, PFC, trust, DSCP mappings and link pause the port had before netd set them (§8.7.4) |
+| `dcb_saved` | physical port | the uplink it was set for, and the DCBX mode, PFC, trust, DSCP mappings and link pause; whether netd may have set the port down for a change the port had before netd set them (§8.7.4) |
 
 ### 7.5 Configuration (`/etc/glidex/netd.json`, optional)
 
@@ -1227,7 +1227,14 @@ calls `mlx5_toggle_port_link`). On a ConnectX-6 bond (NVIDIA driver 2607)
 each change stopped that link's traffic for 1 to 2 s. The bond didn't see
 the link go down in time, so it didn't move the traffic to the other
 member. That is long enough for a storage cluster to mark a node down.
-**Open:** taking a member out of use before changing it. netd:
+So netd:
+- sets a bond member down (`ip link set dev <port> down`) before it changes
+  PFC or the trust, waits up to 2 s for the bond to see that, and sets it
+  up afterwards. All of the port's changes are made in between. It does
+  this only when another member works and the bond watches its links
+  (`miimon` isn't 0). `dcb_saved` says that a member may be down, written
+  before it is, so netd sets it up again when it starts after stopping in
+  the middle;
 - writes PFC only on a port whose values differ;
 - changes one bond member at a time, and waits up to 30 s for it to
   carry traffic again before the next: its link is up and, with LACP, it
@@ -1243,8 +1250,9 @@ member. That is long enough for a storage cluster to mark a node down.
   bridge since a rollback at start (§8.5);
 - restores the same way.
 
-A NIC that isn't in a bond loses its link for a moment; that can't be
-avoided.
+A NIC that isn't in a bond loses its traffic for that time; that can't be
+avoided. How short the interruption on a bond is when the member is set
+down first is still to be measured on a host.
 
 **Its own pass.** Waiting for links would hold up every other change,
 so DCB has its own thread and lock. `ensure_uplink` saves the setting

@@ -311,11 +311,12 @@ priority flow control** in the **RoCE…** form.
 
 - **Traffic stops for 1 to 2 seconds** on a NIC when its lossless
   priorities change, also when you turn them off. In a bond,
-  `glidex-netd` changes one NIC at a time and waits for it to come back,
-  and never changes the only NIC that works. But the bond may not move
-  the traffic to the other NIC in that time, and a storage cluster can
-  mark the host down. Change it when that is acceptable, one host at a
-  time. Without a bond, the host loses its network for that time.
+  `glidex-netd` changes one NIC at a time: it sets the NIC down so that
+  the bond moves its traffic to the others, changes it, and waits for it
+  to come back. It never sets down the only NIC that works. The bond must
+  watch its links (`miimon`, netplan's `mii-monitor-interval`), or the
+  traffic isn't moved. Without a bond, the host loses its network for
+  that time. Change one host at a time.
 - **PFC turns off the NIC's link pause** (`ethtool -a`). Only the
   priorities you name are then lossless; other traffic on the NIC loses
   whatever protection link pause gave it.

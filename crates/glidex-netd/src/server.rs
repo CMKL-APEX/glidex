@@ -1899,6 +1899,9 @@ struct DcbSaved {
     uplink: String,
     /// What the port had before.
     before: dcb::PortDcb,
+    /// netd may have set this bond member down for a change, and not up yet.
+    #[serde(default)]
+    link_out: bool,
 }
 
 /// How soon netd sets a port's PFC again after something else changed it.
@@ -2197,6 +2200,19 @@ impl Netd {
             Err(e) => return roce::Applied::failed(e),
         };
         let mut saved: BTreeMap<String, DcbSaved> = saved.into_iter().collect();
+        // netd stopped in the middle of a change: the member goes back first,
+        // whatever its uplink waits for.
+        for (port, row) in saved.iter_mut().filter(|(_, row)| row.link_out) {
+            let up = dcb::link_up(self.ex(), port).and_then(|cmd| {
+                row.link_out = false;
+                self.store.put(DCB_SAVED, port, row)?;
+                Ok(cmd)
+            });
+            match up {
+                Ok(cmd) => out.done.push(cmd),
+                Err(e) => out.errors.push(format!("{port}: {e}")),
+            }
+        }
         let mut keep = BTreeSet::new();
         let mut wanted: BTreeMap<String, (String, dcb::DcbSpec)> = BTreeMap::new();
         for u in &uplinks {
@@ -2256,13 +2272,14 @@ impl Netd {
         last_set: &mut BTreeMap<String, (Instant, BTreeSet<u8>)>,
     ) -> Result<dcb::Outcome, OvsError> {
         let now = dcb::observe(self.ex(), port)?;
-        let target = match (want, &saved) {
+        let (target, mut row) = match (want, &saved) {
             (Some((key, spec)), _) => {
                 let before = saved.as_ref().map_or(&now, |s| &s.before);
                 let target = dcb::Target::wanted(spec, before);
                 let row = DcbSaved {
                     uplink: key.clone(),
                     before: before.clone(),
+                    link_out: false,
                 };
                 // Recorded before the port changes.
                 if saved.as_ref() != Some(&row) {
@@ -2271,9 +2288,9 @@ impl Netd {
                 if dcb::differences(&target, &now).is_empty() {
                     return Ok(dcb::Outcome::default());
                 }
-                target
+                (target, row)
             }
-            (None, Some(s)) => dcb::Target::restored(&s.before),
+            (None, Some(s)) => (dcb::Target::restored(&s.before), s.clone()),
             (None, None) => return Ok(dcb::Outcome::default()),
         };
         // Whoever keeps changing it back would have the link go down every
@@ -2287,7 +2304,17 @@ impl Netd {
                 )
             })
         });
+        // Recorded first, so that a member set down for the change comes
+        // back even if netd stops now.
+        if dcb::stops_traffic(&target, &now) {
+            row.link_out = true;
+            self.store.put(DCB_SAVED, port, &row)?;
+        }
         let out = dcb::apply(self.ex(), port, &target, now, hold, &self.config.dcb_timing);
+        if row.link_out && !out.link_out {
+            row.link_out = false;
+            self.store.put(DCB_SAVED, port, &row)?;
+        }
         match want {
             Some((_, spec)) if out.flapped => {
                 last_set.insert(port.to_string(), (Instant::now(), spec.pfc.clone()));

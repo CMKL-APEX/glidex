@@ -973,6 +973,7 @@ fn up_netd(exec: Arc<dyn glidex_ovs::Exec>, dir: &TempDir, commit_window: Durati
             settle: Duration::ZERO,
             every: Duration::ZERO,
             tries: 20,
+            poll: Duration::ZERO,
         },
         ..Config::default()
     };
@@ -1537,6 +1538,7 @@ fn pfc_and_trust_are_set_one_member_at_a_time_and_put_back() {
     for p in ["nic0", "nic1"] {
         let p = nic.port(p);
         assert_eq!((p.pfc, p.trusts_dscp, p.flaps), (1 << 3, true, 1));
+        assert_eq!((p.stalls, p.admin_down), (0, false));
     }
     let up = only_uplink(&netd);
     assert!(
@@ -1578,6 +1580,35 @@ fn pfc_and_trust_are_set_one_member_at_a_time_and_put_back() {
     .unwrap();
     assert_eq!(netd.dcb_pass().errors, Vec::<String>::new());
     assert_eq!((nic.port("nic0").pfc, nic.port("nic1").pfc), (1, 1 << 5));
+}
+
+#[test]
+fn a_member_left_down_comes_back_when_netd_starts() {
+    let dir = TempDir::new().unwrap();
+    let nic = bond_nic(false);
+    let up_cmd = "ip link set dev nic0 up";
+    nic.rest.set(up_cmd, Output::failed(1, "no"));
+    let netd = up_netd(nic.clone(), &dir, Duration::from_secs(60));
+    ensure(&netd, dcb_uplink(&[3], &[(26, 3)]), false).unwrap();
+    let pass = netd.dcb_pass();
+    assert!(pass.errors[0].contains("bringing it up failed"), "{pass:?}");
+    assert!(nic.port("nic0").admin_down);
+    assert_eq!(nic.port("nic1").pfc, 0, "the other member is left alone");
+    drop(netd);
+
+    nic.rest.set(up_cmd, Output::default());
+    let netd = up_netd(nic.clone(), &dir, Duration::from_secs(60));
+    let pass = netd.dcb_pass();
+    assert_eq!(pass.done[0], up_cmd);
+    assert!(!nic.port("nic0").admin_down);
+    // nic0 isn't back in the bond at once, so nic1 may have to wait.
+    while nic.port("nic0").down_for > 0 || nic.port("nic1").pfc == 0 {
+        netd.dcb_pass();
+    }
+    assert_eq!(netd.dcb_pass(), Default::default());
+    for p in ["nic0", "nic1"] {
+        assert_eq!((nic.port(p).pfc, nic.port(p).stalls), (1 << 3, 0));
+    }
 }
 
 #[test]

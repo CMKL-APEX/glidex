@@ -11,8 +11,10 @@
 //!   again, and deletes only what is still there.
 //! - After the driver starts, a port that trusts DSCP lists all 64 DSCPs,
 //!   the ones never mapped at priority 0.
-//! - Changing the PFC priorities can take the link down and up, so a bond's
-//!   members go one at a time, and never the last one that works.
+//! - Changing the PFC priorities stops the link's traffic for a second or
+//!   two, and a bond doesn't notice in time to move it. So a bond's members
+//!   go one at a time, never the last one that works, and each is set down
+//!   for the change, which the bond does notice.
 //! - Turning PFC on turns the NIC's link pause off, and turning PFC off
 //!   leaves it off. [`apply`] sets it back with `ethtool`, and the NIC then
 //!   puts its receive buffers back too.
@@ -387,6 +389,8 @@ pub struct Timing {
     pub every: Duration,
     /// Looks before giving up.
     pub tries: u32,
+    /// Between looks at whether the bond has seen a member go down.
+    pub poll: Duration,
 }
 
 impl Default for Timing {
@@ -395,6 +399,7 @@ impl Default for Timing {
             settle: Duration::from_secs(2),
             every: Duration::from_secs(1),
             tries: 28,
+            poll: Duration::from_millis(50),
         }
     }
 }
@@ -424,10 +429,12 @@ pub struct Outcome {
     pub flapped: bool,
     /// The link didn't come back: leave the other ports alone.
     pub down: bool,
+    /// The port was set down for the change and isn't up again.
+    pub link_out: bool,
 }
 
-/// Bring `port` to `target`. PFC, which takes the link down, goes last, and
-/// not at all when `hold_pfc` says why.
+/// Bring `port` to `target`; a bond member is out of use meanwhile. PFC isn't
+/// changed when `hold_pfc` says why.
 pub fn apply(
     exec: &dyn Exec,
     port: &str,
@@ -443,13 +450,103 @@ pub fn apply(
     out
 }
 
+/// Whether [`apply`] changes what stops `port`'s traffic for a second or two:
+/// its PFC priorities or its trust.
+pub fn stops_traffic(target: &Target, now: &PortDcb) -> bool {
+    target.pfc != now.pfc
+        || target.dscp.is_empty() != now.dscp.is_empty()
+        || (target.apptrust.is_some() && target.apptrust != now.apptrust)
+}
+
+/// Whether `port` can be taken out of its bond's use for a change: the bond
+/// watches its links, and another member works.
+fn can_take_out(exec: &dyn Exec, port: &str) -> bool {
+    let Some(bond) = bond_of(exec, port) else {
+        return false;
+    };
+    let of_bond = |name: &str| attr(exec, Path::new(NET).join(&bond).join("bonding").join(name));
+    of_bond("miimon").is_some_and(|ms| ms != "0")
+        && works(exec, port)
+        && of_bond("slaves")
+            .is_some_and(|all| all.split_whitespace().any(|m| m != port && works(exec, m)))
+}
+
+fn set_link(port: &str, to: &str) -> Cmd {
+    Cmd::new(Program::Ip, ["link", "set", "dev", port, to])
+}
+
+/// Bring back a bond member that [`apply`] took out and netd then stopped.
+pub fn link_up(exec: &dyn Exec, port: &str) -> Result<String, OvsError> {
+    let cmd = set_link(port, "up");
+    exec.check(&cmd)?;
+    Ok(cmd.display())
+}
+
+/// Looks at the bond, [`Timing::poll`] apart, until it has seen that a
+/// member is down.
+const OUT_TRIES: u32 = 40;
+
 fn try_apply(
+    exec: &dyn Exec,
+    port: &str,
+    target: &Target,
+    now: PortDcb,
+    hold_pfc: Option<String>,
+    timing: &Timing,
+    out: &mut Outcome,
+) -> Result<(), String> {
+    let hold_pfc = if now.pfc == target.pfc {
+        None
+    } else {
+        hold_pfc.or_else(|| only_working_member(exec, port))
+    };
+    let worked = works(exec, port);
+    // The bond moves the traffic to the other members before the change
+    // stops it here.
+    if hold_pfc.is_none() && stops_traffic(target, &now) && can_take_out(exec, port) {
+        let cmd = set_link(port, "down");
+        exec.check(&cmd).map_err(|e| e.to_string())?;
+        out.done.push(cmd.display());
+        out.link_out = true;
+        for _ in 0..OUT_TRIES {
+            if !works(exec, port) {
+                break;
+            }
+            std::thread::sleep(timing.poll);
+        }
+    }
+    let changed = change(exec, port, target, now, hold_pfc, out);
+    if out.link_out {
+        match link_up(exec, port) {
+            Ok(cmd) => {
+                out.done.push(cmd);
+                out.link_out = false;
+            }
+            Err(e) => {
+                out.down = true;
+                return Err(format!(
+                    "its link was taken down for the change, and bringing it up failed: {e}"
+                ));
+            }
+        }
+    } else if !out.flapped {
+        return changed;
+    }
+    if worked && !wait_back(exec, port, timing) {
+        out.down = true;
+        return Err("its link didn't come back after PFC was changed".into());
+    }
+    changed
+}
+
+/// The changes themselves. `hold_pfc` is why PFC can't be changed now; the
+/// rest still is.
+fn change(
     exec: &dyn Exec,
     port: &str,
     target: &Target,
     mut now: PortDcb,
     hold_pfc: Option<String>,
-    timing: &Timing,
     out: &mut Outcome,
 ) -> Result<(), String> {
     let run = |out: &mut Outcome, cmd: Cmd| -> Result<(), String> {
@@ -488,10 +585,9 @@ fn try_apply(
         run(out, app("del", &stale))?;
     }
     if now.pfc != target.pfc {
-        if let Some(why) = hold_pfc.or_else(|| only_working_member(exec, port)) {
+        if let Some(why) = hold_pfc {
             return Err(why);
         }
-        let worked = works(exec, port);
         let mut args: Vec<String> = ["pfc", "set", "dev", port, "prio-pfc"]
             .map(String::from)
             .into();
@@ -501,10 +597,6 @@ fn try_apply(
         }));
         out.flapped = true;
         run(out, dcb(&args))?;
-        if worked && !wait_back(exec, port, timing) {
-            out.down = true;
-            return Err("its link didn't come back after PFC was changed".into());
-        }
     }
     if let Some((rx, tx)) = target.pause {
         let now = observe(exec, port).map_err(|e| e.to_string())?;
@@ -687,12 +779,23 @@ pub struct FakePort {
     pub trusts_dscp: bool,
     /// Link pause, received and sent.
     pub pause: (bool, bool),
-    /// Times PFC took the link down.
+    /// Times the link went down.
     pub flaps: u32,
+    /// Times a change stopped traffic that another bond member could have
+    /// carried.
+    pub stalls: u32,
+    /// Set down with `ip link`.
+    pub admin_down: bool,
     /// Looks at the link until it is back; `u32::MAX` never.
     pub down_for: u32,
     /// `down_for` after the next flap.
     pub comes_back_after: u32,
+}
+
+impl FakePort {
+    fn works(&self) -> bool {
+        self.down_for == 0 && !self.admin_down
+    }
 }
 
 impl FakeMlx5 {
@@ -718,6 +821,7 @@ impl FakeMlx5 {
                 rest.file(&format!("{NET}/{b}/bonding/{name}"), v);
             };
             of_bond("mode", "802.3ad 4\n");
+            of_bond("miimon", "100\n");
             of_bond("ad_aggregator", "2\n");
             of_bond("slaves", &format!("{}\n", ports.join(" ")));
         }
@@ -767,6 +871,7 @@ impl FakeMlx5 {
             (c.starts_with("dcb ") && !c.contains(" show "))
                 || c.contains("mlnx_qos")
                 || c.contains("ethtool -A")
+                || c.starts_with("ip link set dev ")
         });
         calls
     }
@@ -809,7 +914,10 @@ impl FakeMlx5 {
                 Ok(String::new())
             }
             ["app", verb, "dev", port, "dscp-prio", entries @ ..] => {
+                let moves =
+                    self.bond.is_some() && ports.iter().any(|(n, p)| n != port && p.works());
                 let p = ports.get_mut(*port).ok_or_else(|| of(port))?;
+                let (trusted, worked) = (p.trusts_dscp, p.works());
                 for e in entries {
                     let (d, x) = e.split_once(':').unwrap();
                     let (d, x): (u8, u8) = (d.parse().unwrap(), x.parse().unwrap());
@@ -831,10 +939,11 @@ impl FakeMlx5 {
                         other => panic!("dcb app {other}"),
                     }
                 }
+                p.stalls += u32::from(moves && worked && trusted != p.trusts_dscp);
                 Ok(String::new())
             }
             ["pfc", "set", "dev", port, "prio-pfc", prios @ ..] => {
-                let others_work = ports.iter().any(|(n, p)| n != port && p.down_for == 0);
+                let others_work = ports.iter().any(|(n, p)| n != port && p.works());
                 let alone = ports.len() == 1 || self.bond.is_none();
                 let p = ports.get_mut(*port).ok_or_else(|| of(port))?;
                 let mut on = p.pfc;
@@ -845,15 +954,18 @@ impl FakeMlx5 {
                 }
                 if on != p.pfc {
                     assert!(
-                        alone || others_work || p.down_for > 0,
+                        alone || others_work || !p.works(),
                         "took the bond's last link down"
                     );
                     p.pfc = on;
                     if on != 0 {
                         p.pause = (false, false);
                     }
-                    p.flaps += 1;
-                    p.down_for = p.comes_back_after;
+                    if !p.admin_down {
+                        p.stalls += u32::from(!alone && others_work && p.works());
+                        p.flaps += 1;
+                        p.down_for = p.comes_back_after;
+                    }
                 }
                 Ok(String::new())
             }
@@ -873,6 +985,19 @@ impl Exec for FakeMlx5 {
             }),
             Program::MlnxQos => {
                 self.change(args[1], |p| p.host = args[3] != "fw");
+                Ok(out)
+            }
+            Program::Ip if out.status == 0 => {
+                if let ["link", "set", "dev", port, to] = args[..]
+                    && let Some(p) = self.ports.lock().unwrap().get_mut(port)
+                {
+                    if to == "down" {
+                        p.admin_down = true;
+                    } else if std::mem::take(&mut p.admin_down) {
+                        p.flaps += 1;
+                        p.down_for = p.comes_back_after;
+                    }
+                }
                 Ok(out)
             }
             Program::Ethtool if args[0] == "-A" => {
@@ -903,10 +1028,10 @@ impl Exec for FakeMlx5 {
             let Ok(rest) = path.strip_prefix(Path::new(NET).join(name)) else {
                 continue;
             };
-            let up = p.down_for == 0;
+            let up = p.works();
             return match (rest.to_str().unwrap(), &self.bond) {
                 ("carrier", _) | ("bonding_slave/mii_status", Some(_)) => {
-                    if !up && p.down_for != u32::MAX {
+                    if !up && !p.admin_down && p.down_for != u32::MAX {
                         p.down_for -= 1;
                     }
                     Ok(match (rest.starts_with("carrier"), up) {
@@ -955,6 +1080,7 @@ mod tests {
         settle: Duration::ZERO,
         every: Duration::ZERO,
         tries: 20,
+        poll: Duration::ZERO,
     };
 
     fn spec(pfc: &[u8], dscp: &[(u8, u8)]) -> DcbSpec {
@@ -1082,8 +1208,31 @@ mod tests {
         let out = set(&nic, "p1", &want("p1"));
         assert_eq!((out.error, out.down), (None, false));
 
-        // p1 is back; p0's link then doesn't come back.
+        // p1 is back, and carries p0's traffic while p0 changes.
         nic.change("p1", |p| p.down_for = 0);
+        let (stalls, n) = (nic.port("p0").stalls, nic.changes().len());
+        let out = set(&nic, "p0", &want("p0"));
+        assert_eq!((out.error, out.link_out), (None, false));
+        assert_eq!(nic.port("p0").stalls, stalls);
+        assert_eq!(
+            nic.changes()[n..],
+            [
+                "ip link set dev p0 down",
+                "dcb pfc set dev p0 prio-pfc 0:off 1:off 2:off 3:on 4:off 5:off 6:off 7:off",
+                "ip link set dev p0 up",
+            ]
+        );
+        // A bond that doesn't watch its links would keep using it.
+        let miimon = |ms: &str| {
+            let _ = nic.rest.file(&format!("{NET}/bond0/bonding/miimon"), ms);
+            nic.change("p0", |p| p.pfc = 0);
+        };
+        miimon("0\n");
+        let out = set(&nic, "p0", &want("p0"));
+        assert!(!out.done.iter().any(|c| c.starts_with("ip ")), "{out:?}");
+        miimon("100\n");
+
+        // p0's link then doesn't come back.
         nic.change("p0", |p| p.comes_back_after = u32::MAX);
         let out = set(&nic, "p0", &want("p0"));
         assert!(out.down && out.error.unwrap().contains("didn't come back"));
@@ -1219,6 +1368,7 @@ mod tests {
             let out = set(&nic, "p0", &Target::restored(&before));
             assert_eq!(out.error, None);
             let last = nic.port("p0");
+            assert_eq!((last.stalls, last.admin_down), (first.stalls, false));
             let used = |p: &FakePort| -> BTreeMap<u8, u8> {
                 p.map
                     .iter()
