@@ -334,6 +334,7 @@ same ids and names.
 |  | `UpdateDatastore` | `PATCH /datastores/{id}` |
 |  | `DeleteDatastore` | `DELETE /datastores/{id}` |
 |  | `CreateHostToken` | `POST /datastores/{id}/host-token` |
+|  | `PurgeDisk` | `POST /datastores/{id}/purge-disk` |
 
 ### `glidex.network.v1`
 

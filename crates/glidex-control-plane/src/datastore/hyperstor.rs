@@ -213,7 +213,12 @@ fn ctl_from(named: Option<std::ffi::OsString>, path: Option<std::ffi::OsString>)
 
 /// A disk's volume id: its UUID's 32 hex digits, or a hash of its id.
 pub fn volume_id(disk: &Disk) -> String {
-    id_of(&disk.id, "glidex-disk:")
+    volume_id_of(&disk.id)
+}
+
+/// The volume id of the disk with id `disk`, whose record may be gone.
+pub fn volume_id_of(disk: &str) -> String {
+    id_of(disk, "glidex-disk:")
 }
 
 /// A refused `hyperstor-vhost` request: the error, and for `held` the
@@ -498,7 +503,7 @@ fn block_on<T: Send>(f: impl std::future::Future<Output = T> + Send) -> T {
 /// (spec/33-agent-sandboxes.md D24).
 fn purge_request(id: &str) -> pb::PurgeFromTrashRequest {
     pb::PurgeFromTrashRequest {
-        id: id_of(id, "glidex-disk:"),
+        id: volume_id_of(id),
         epoch: None,
         ..Default::default()
     }
@@ -926,7 +931,7 @@ impl HyperstorDriver {
 
     /// Whether volume `id` is in hyperstor's trash, where its id stays
     /// taken until it is purged.
-    fn in_trash(&self, id: &str) -> Result<bool, ImageError> {
+    pub(crate) fn in_trash(&self, id: &str) -> Result<bool, ImageError> {
         let pool = self.pool;
         let items = self.trash(|c| async move {
             c.list_trash(pb::ListTrashRequest {

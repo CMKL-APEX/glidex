@@ -868,6 +868,23 @@ within a minute. Deleting the datastore removes Glidex's sealed key; it
 needs no disks on it, and leaves the identity's certificate to expire
 (revoke it with `hsctl cert revoke`).
 
+A volume in the trash still counts as its project's storage: where the
+hyperstor cluster reports storage per project, the project can't be
+deleted (*project still holds storage on …*) until the grace period ends.
+To delete such a disk for good before that, as a `system-admin` with a
+recent login:
+
+```bash
+gxctl datastore purge-disk <datastore> <disk id>
+```
+
+The disk can't be restored after. Glidex no longer lists a deleted disk,
+so note its id before you delete it; `hsctl` and hyperstor's UI list the
+trash by volume, whose id is the disk's without the dashes, and the
+command takes that too. It is refused while the disk still exists, or
+while a checkpoint holds a snapshot of it. hyperstor frees the volume in
+the background, so the project may be refused for a few more minutes.
+
 ## Images on a shared datastore
 
 A linked disk (a thin overlay on an image) on a shared datastore needs

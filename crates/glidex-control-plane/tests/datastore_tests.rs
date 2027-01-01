@@ -525,6 +525,42 @@ async fn giving_up_on_a_disks_storage_is_for_administrators() {
     }
 }
 
+/// spec/24-storage.md S46: purging a deleted disk is for administrators,
+/// with a recent login, and only a hyperstor datastore has a trash.
+#[tokio::test(flavor = "multi_thread")]
+async fn purging_a_deleted_disk_is_for_administrators() {
+    let h = harness();
+    let admin = h.admin("root");
+    let user = h.user("alice");
+    let t = h.token(&user);
+    let (s, v) = h
+        .rest(
+            "POST",
+            "/datastores",
+            Some(json!({"name": "plain", "path": place("plain")})),
+            &admin,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let ask = json!({"disk": "gone"});
+    let uri = "/datastores/plain/purge-disk";
+    let (s, v) = h.rest("POST", uri, Some(ask.clone()), &t).await;
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::UNAUTHORIZED,
+        "{s} {v}"
+    );
+    // An API token never is a recent login.
+    let (s, v) = h.rest("POST", uri, Some(ask), &admin).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "{v}");
+    assert_eq!(v["error"], "reauth_required", "{v}");
+    // Past authorization.
+    let m = &h.app.manager;
+    let e = m.purge_deleted_disk("plain", "gone").await.unwrap_err();
+    assert!(e.to_string().contains("isn't a hyperstor datastore"), "{e}");
+    let e = m.purge_deleted_disk("nope", "gone").await.unwrap_err();
+    assert!(e.to_string().contains("not found"), "{e}");
+}
+
 /// A shared datastore (spec/24-storage.md S3): claimed with its marker, disks
 /// on it bound to no node and locked while they are worked on.
 #[tokio::test(flavor = "multi_thread")]

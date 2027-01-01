@@ -1376,6 +1376,33 @@ pub async fn create_host_token(
     })
 }
 
+/// Delete a deleted disk's volume from hyperstor's trash
+/// (spec/24-storage.md S46). Asked of the datastore: the disk's record, and
+/// with it the disk's project, is gone.
+pub async fn purge_disk(
+    call: &Call,
+    req: pb::PurgeDiskRequest,
+) -> ServiceResult<pb::PurgeDiskResponse> {
+    let ds = call
+        .manager()
+        .get_datastore(&req.id)
+        .map_err(manager_err)?
+        .datastore;
+    require_datastore(call, &ds.id)?;
+    call.set_target(format!("disk:{}", req.disk));
+    let volume = call
+        .manager()
+        .purge_deleted_disk(&ds.id, &req.disk)
+        .await
+        .map_err(manager_err)?;
+    Ok(pb::PurgeDiskResponse {
+        volume,
+        datastore: ds.id,
+        datastore_name: ds.name,
+        ..Default::default()
+    })
+}
+
 fn require_datastore(call: &Call, id: &str) -> ServiceResult<()> {
     let mut es = EntitySet::new();
     es.datastore(id);

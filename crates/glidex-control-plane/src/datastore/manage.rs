@@ -1,6 +1,7 @@
 //! The datastore API's work on the manager (spec/24-storage.md §13).
 
 use super::record::{self, Datastore, DatastoreError, DriverSpec, NodeRow};
+use crate::images::ImageError;
 use crate::state::{VmManager, VmManagerError};
 use std::collections::BTreeMap;
 
@@ -177,6 +178,86 @@ impl VmManager {
             api_address: t.api_address,
             expires_unix: t.expires_unix,
         })
+    }
+
+    /// Delete the volume of deleted disk `disk` (its id) from the trash of
+    /// datastore `key`'s hyperstor cluster (S46). Its volume's id.
+    /// hyperstor frees it in the background.
+    pub async fn purge_deleted_disk(
+        &self,
+        key: &str,
+        disk: &str,
+    ) -> Result<String, VmManagerError> {
+        let ds = record::find(&self.database(), key)?
+            .ok_or_else(|| DatastoreError::NotFound(key.to_string()))?;
+        if !ds.driver.is_hyperstor() {
+            return Err(DatastoreError::Invalid(format!(
+                "{} isn't a hyperstor datastore: a disk deleted from it is gone already",
+                ds.name
+            ))
+            .into());
+        }
+        // By volume, not by the id as written: a UUID has several spellings.
+        let volume = super::hyperstor::volume_id_of(disk);
+        if let Some(d) = self
+            .images
+            .list_disks()
+            .iter()
+            .find(|d| super::hyperstor::volume_id(d) == volume)
+        {
+            return Err(DatastoreError::Conflict(format!(
+                "disk {} is still there; delete it first",
+                d.name
+            ))
+            .into());
+        }
+        // A detached disk can be deleted while a checkpoint of its VM has a
+        // snapshot of it, which a purge would take along.
+        let checkpoints = crate::sandbox::checkpoint::list(&self.database())
+            .map_err(|e| DatastoreError::Storage(e.to_string()))?;
+        if let Some(c) = checkpoints
+            .iter()
+            .find(|c| c.disks.iter().any(|d| d.volume == volume))
+        {
+            return Err(DatastoreError::Conflict(format!(
+                "checkpoint {} holds a snapshot of disk {disk}; delete it first",
+                c.id
+            ))
+            .into());
+        }
+        let driver = self
+            .images
+            .hyperstor_identity(&ds)
+            .and_then(|i| super::hyperstor::HyperstorDriver::of(&ds, Some(i)))
+            .ok_or_else(|| {
+                DatastoreError::Conflict(format!(
+                    "this server doesn't hold {}'s hyperstor identity",
+                    ds.name
+                ))
+            })?;
+        let (id, v) = (disk.to_string(), volume.clone());
+        let purged = tokio::task::spawn_blocking(move || {
+            use super::StorageDriver as _;
+            if !driver.in_trash(&v)? {
+                return Ok(false);
+            }
+            driver.purge_from_trash(&id).map(|()| true)
+        })
+        .await
+        .map_err(|e| DatastoreError::Storage(e.to_string()))?
+        .map_err(|e| match e {
+            ImageError::NotReady(m) => VmManagerError::from(DatastoreError::Unavailable(m)),
+            e => e.into(),
+        })?;
+        if !purged {
+            return Err(ImageError::NotFound(format!(
+                "no deleted disk {disk} in the trash of datastore {}",
+                ds.name
+            ))
+            .into());
+        }
+        tracing::info!(datastore = %ds.name, disk, %volume, "purged a deleted disk from hyperstor's trash");
+        Ok(volume)
     }
 
     /// Node ids or names → ids, each a live node.
@@ -1041,4 +1122,119 @@ pub struct HostTokenView {
     pub expires_unix: u64,
     /// What to run on the node, with the token in `host.token`.
     pub command: String,
+}
+
+#[cfg(test)]
+mod purge_tests {
+    use super::super::hyperstor::volume_id_of;
+    use super::super::hyperstor_fake::{CLUSTER, FakeHyperstor, FakeSecrets};
+    use super::*;
+    use crate::cluster::runtime::SecretsKey as _;
+    use crate::images::{Disk, DiskOrigin, qemu_img::DiskFormat};
+    use crate::sandbox::checkpoint::{self, Checkpoint, CheckpointDisk};
+    use std::sync::Arc;
+
+    /// A manager with hyperstor datastore `hs`, pool 1 of the fake.
+    fn manager(fake: &FakeHyperstor) -> (tempfile::TempDir, Arc<VmManager>) {
+        let dir = tempfile::tempdir().unwrap();
+        let m = VmManager::with_db_path(dir.path().join("t.db")).unwrap();
+        let ds = Datastore {
+            id: "hs".into(),
+            name: "hs".into(),
+            driver: fake.driver(1, CLUSTER),
+            nodes: Vec::new(),
+            default_for_disks: false,
+            overcommit: true,
+            created_at: 1,
+        };
+        record::put(&m.database(), &ds, &record::root()).unwrap();
+        let secrets = Arc::new(FakeSecrets::default());
+        secrets
+            .seal_value(
+                &record::hyperstor_secret_owner("hs"),
+                "key",
+                &fake.identity.key,
+            )
+            .unwrap();
+        m.set_secrets_key(secrets);
+        (dir, m)
+    }
+
+    fn purges(fake: &FakeHyperstor) -> usize {
+        fake.calls()
+            .iter()
+            .filter(|c| *c == "PurgeFromTrash")
+            .count()
+    }
+
+    /// spec/24-storage.md S46: a deleted disk's volume leaves the trash, and
+    /// no other does; one that isn't there, of the datastore's pool, is
+    /// said so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deleted_disk_is_purged_from_the_trash() {
+        let fake = FakeHyperstor::start().await;
+        let (_dir, m) = manager(&fake);
+        let (gone, other) = (volume_id_of("d-gone"), volume_id_of("d-other"));
+        {
+            let mut s = fake.state.lock().unwrap();
+            s.trash.insert(gone.clone(), 1);
+            s.trash.insert(other.clone(), 1);
+            s.trash.insert(volume_id_of("d-elsewhere"), 2);
+        }
+        assert_eq!(m.purge_deleted_disk("hs", "d-gone").await.unwrap(), gone);
+        {
+            let s = fake.state.lock().unwrap();
+            assert!(!s.trash.contains_key(&gone));
+            assert!(s.trash.contains_key(&other), "the others stay");
+        }
+        for absent in ["d-gone", "d-never", "d-elsewhere"] {
+            let e = m.purge_deleted_disk("hs", absent).await.unwrap_err();
+            assert!(
+                matches!(&e, VmManagerError::Image(ImageError::NotFound(_))),
+                "{absent}: {e}"
+            );
+        }
+        assert_eq!(purges(&fake), 1);
+    }
+
+    /// Nothing is purged while glidex still has the disk, however its id is
+    /// written, or a checkpoint holds a snapshot of it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_disk_in_use_is_not_purged() {
+        let fake = FakeHyperstor::start().await;
+        let (_dir, m) = manager(&fake);
+        let id = "0b9f5c1e-6a55-4d4e-9a5c-3c1d2e3f4a5b";
+        let volume = volume_id_of(id);
+        fake.state.lock().unwrap().trash.insert(volume.clone(), 1);
+        let mut d = Disk::new(
+            id.into(),
+            "data".into(),
+            "p".into(),
+            DiskFormat::Raw,
+            1 << 30,
+            DiskOrigin::Blank,
+        );
+        d.datastore = "hs".into();
+        m.images.put_disk(&d).unwrap();
+        for spelled in [id.to_string(), id.to_uppercase(), volume.clone()] {
+            let e = m.purge_deleted_disk("hs", &spelled).await.unwrap_err();
+            assert!(e.to_string().contains("still there"), "{spelled}: {e}");
+        }
+
+        m.images.uncache_disk(id);
+        let mut c = Checkpoint::new("c1".into(), "vm".into(), "p".into(), "n".into(), 1);
+        c.disks = vec![CheckpointDisk {
+            disk: id.into(),
+            volume: volume.clone(),
+            epoch: 1,
+        }];
+        checkpoint::create(&m.database(), &c).unwrap();
+        let e = m.purge_deleted_disk("hs", id).await.unwrap_err();
+        assert!(e.to_string().contains("checkpoint c1"), "{e}");
+        assert_eq!(purges(&fake), 0);
+
+        checkpoint::remove(&m.database(), "c1").unwrap();
+        m.purge_deleted_disk("hs", id).await.unwrap();
+        assert!(fake.state.lock().unwrap().trash.is_empty());
+    }
 }

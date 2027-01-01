@@ -6,7 +6,7 @@
 //! outer API socket and `ssh`/`curl`, so the tests need no privileges beyond
 //! being a glidex user on the outer host.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -133,6 +133,63 @@ impl Api<'_> {
             "{method} {path} answered {code}: {v}"
         );
         v
+    }
+}
+
+/// Stop and delete VM `id`, and purge its own disks from hyperstor's trash
+/// (spec/24-storage.md S46): there they would count as their project's
+/// storage, which then couldn't be deleted, for the pool's grace period.
+/// For a test's clean-up: what fails is printed, not a panic.
+pub fn delete_vm_and_purge(api: &Api, id: &str) {
+    let vm = api.call("GET", &format!("/vms/{id}"), None).1;
+    let root = vm["vm"]["root_disk"].as_str();
+    let disks: Vec<(String, String)> = root
+        .into_iter()
+        .filter_map(|d| {
+            let v = api.call("GET", &format!("/disks/{d}"), None).1;
+            Some((
+                v["disk"]["id"].as_str()?.to_string(),
+                v["disk"]["datastore"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let _ = api.call("POST", &format!("/vms/{id}/stop?wait=60"), Some(&json!({})));
+    let (code, v) = api.call("DELETE", &format!("/vms/{id}?wait=120"), None);
+    if !(200..300).contains(&code) {
+        eprintln!("clean-up: deleting VM {id} answered {code}: {v}");
+    }
+    for (disk, datastore) in disks {
+        let ds = api.call("GET", &format!("/datastores/{datastore}"), None).1;
+        if ds["datastore"]["driver"] != "DATASTORE_DRIVER_HYPERSTOR" {
+            continue;
+        }
+        let (code, v) = api.call(
+            "POST",
+            &format!("/datastores/{datastore}/purge-disk"),
+            Some(&json!({ "disk": disk })),
+        );
+        if !(200..300).contains(&code) {
+            eprintln!("clean-up: purging disk {disk} answered {code}: {v}");
+        }
+    }
+}
+
+/// Delete project `id`, asking again every `every` for up to `timeout`
+/// while it is refused: a purged volume counts as the project's until
+/// hyperstor has freed it and next reports. Whether it went; if not, why is
+/// printed.
+pub fn delete_project(api: &Api, id: &str, timeout: Duration, every: Duration) -> bool {
+    let end = Instant::now() + timeout;
+    loop {
+        let (code, v) = api.call("DELETE", &format!("/projects/{id}"), None);
+        if (200..300).contains(&code) {
+            return true;
+        }
+        if code != 409 || Instant::now() >= end {
+            eprintln!("clean-up: project {id} stays: {code} {v}");
+            return false;
+        }
+        std::thread::sleep(every);
     }
 }
 
@@ -424,5 +481,96 @@ mod tests {
             .arg("-c")
             .arg(format!("printf %s {}", shell_quote("it's \"ok\" $HOME"))));
         assert_eq!(text(&out.stdout), "it's \"ok\" $HOME");
+    }
+
+    /// An API on a Unix socket that answers each request with the next of
+    /// `answers` (status, body), and gives back the requests it got.
+    fn scripted(
+        answers: Vec<(u16, Value)>,
+    ) -> (PathBuf, std::thread::JoinHandle<Vec<(String, String)>>) {
+        use std::io::{BufRead, BufReader, Read};
+        let path = std::env::temp_dir().join(format!("gxe2e-{}.sock", uuid::Uuid::new_v4()));
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let t = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in answers {
+                let (stream, _) = listener.accept().unwrap();
+                let mut r = BufReader::new(stream);
+                let (mut first, mut len) = (String::new(), 0);
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = h.to_lowercase().strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap();
+                    }
+                }
+                let mut b = vec![0; len];
+                r.read_exact(&mut b).unwrap();
+                let first = first.trim_end_matches(" HTTP/1.1\r\n").to_string();
+                seen.push((first, text(&b)));
+                let body = body.to_string();
+                write!(
+                    r.get_mut(),
+                    "HTTP/1.1 {status} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        (path, t)
+    }
+
+    /// A VM's root disk is read before the VM goes, and purged after, on a
+    /// hyperstor datastore only.
+    #[test]
+    fn a_deleted_vms_disk_is_purged_on_hyperstor() {
+        for (driver, purged) in [
+            ("DATASTORE_DRIVER_HYPERSTOR", true),
+            ("DATASTORE_DRIVER_DIR", false),
+        ] {
+            let mut answers = vec![
+                (200, json!({"vm": {"root_disk": "d1"}})),
+                (200, json!({"disk": {"id": "d1", "datastore": "ds1"}})),
+                (200, json!({})),
+                (200, json!({})),
+                (200, json!({"datastore": {"driver": driver}})),
+            ];
+            if purged {
+                answers.push((200, json!({})));
+            }
+            let (sock, t) = scripted(answers);
+            delete_vm_and_purge(&Api::Local(sock.clone()), "v1");
+            let seen = t.join().unwrap();
+            let _ = std::fs::remove_file(sock);
+            assert_eq!(seen[3].0, "DELETE /vms/v1?wait=120");
+            if purged {
+                assert_eq!(seen[5].0, "POST /datastores/ds1/purge-disk");
+                assert_eq!(seen[5].1, r#"{"disk":"d1"}"#);
+            }
+        }
+    }
+
+    /// A project still holding storage is asked for again; any other refusal
+    /// ends it.
+    #[test]
+    fn a_projects_delete_waits_for_its_storage() {
+        let delete = |answers: Vec<(u16, Value)>| {
+            let (sock, t) = scripted(answers);
+            let (timeout, every) = (Duration::from_secs(60), Duration::from_millis(1));
+            let gone = delete_project(&Api::Local(sock.clone()), "p1", timeout, every);
+            let _ = std::fs::remove_file(sock);
+            (gone, t.join().unwrap().len())
+        };
+        let held = (409, json!({"error": "conflict"}));
+        assert_eq!(
+            delete(vec![held.clone(), held, (204, Value::Null)]),
+            (true, 3)
+        );
+        assert_eq!(delete(vec![(403, json!({}))]), (false, 1));
     }
 }

@@ -432,6 +432,7 @@ name.
 | `PATCH` | `/datastores/{id}` | Change `node_paths`, `nodes`, `default_for_disks` or `overcommit` |
 | `DELETE` | `/datastores/{id}` | Delete a datastore no disk is on and, for LVM-thin, where no node keeps image volumes (`409` otherwise); `204` |
 | `POST` | `/datastores/{id}/host-token` | A hyperstor `host` token for a node that runs VMs: `{node, ttl_seconds?}` (default an hour, at most a week) → `{token, node, host_name, api_address, expires_at}`. The token is shown once; the node joins hyperstor with it. Needs `createHyperstorHostToken` |
+| `POST` | `/datastores/{id}/purge-disk` | Delete a deleted disk's volume for good, from hyperstor's trash: `{disk}`, the disk's id → `{volume, datastore, datastore_name}`. `409` while the disk exists or a checkpoint holds a snapshot of it, `404` when it isn't in the trash, `400 invalid_datastore` for a datastore that isn't hyperstor's. Needs `purgeDisk` |
 
 A datastore also has `topology` (`DATASTORE_TOPOLOGY_NODE_LOCAL` or
 `DATASTORE_TOPOLOGY_SHARED`), `builtin` (`local`), `created_at`,

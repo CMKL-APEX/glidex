@@ -21,7 +21,9 @@ host checks H8–H9 are open for the owner's review. Implemented:
   VMs over vhost-user-blk (§11.2).
 - S9, hyperstor host certificates for VM nodes (§11.2.1, S36–S40);
 - S41, a disk moved between two pools of one hyperstor cluster through
-  hyperstor's `MoveVolume` (§8.3; 34-operations.md OP3 task 6, #740).
+  hyperstor's `MoveVolume` (§8.3; 34-operations.md OP3 task 6, #740);
+- S46, a deleted disk purged from hyperstor's trash by an administrator
+  (§8.4, #1019).
 
 S31 (this node's own stale hold) and S32 (a driver that can't tell
 whether a volume exists never reports it missing) are implemented, with
@@ -151,6 +153,7 @@ later milestones (§11, §12).
 | S43 | **Deleting a VM doesn't wait for storage that can't be removed.** The node that finishes the VM's deletion tries once to remove the storage of the VM's own disks (its root disk, a fork's clones) that it works on, then one write removes the VM's record with the records of the disks whose storage went. The others keep their record, released from the VM and marked as being deleted, for the disk controller (S42). | The VM's CPUs, memory, name and addresses shouldn't be held by a storage outage. The VM's own recorded deletion is never taken back, so a crash after the storage went only makes the next try find it gone. In the normal case the disk goes in the same write as the VM, as before, so a VM of the same name can be made at once. |
 | S44 | **A disk being deleted keeps its name and counts against its project's `disk_gib` until it is gone, and can't be used** (settled 2026-12-31): attaching it, or making a VM with it, is refused (`409`, *is being deleted*), as resizing and moving it are. | Its space is still in use, so the quota stays truthful. The price: while its storage is away, a project at its limit can't make room by deleting disks. Attaching wasn't refused before; the window was too short to matter, and it no longer is. |
 | S45 | **A `system-admin` may give up on a deleted disk's storage** (settled 2026-12-31): `gxctl disk rm --leave-storage <disk id>` (`AbandonDisk`, `POST /disks/{id}/abandon`) drops the record without removing the storage. It is taken only for a disk whose deletion has failed (`DeleteFailed`), else `409`. Its action, `abandonDisk`, is asked of the disk's datastore and needs a recent sign-in. The control plane's log and the answer name the disk's volume or file and its datastore; the audit log names the disk. glidex never gives up by itself. | A datastore that will never answer again would keep its disks, and so its own record, for ever. Giving up after a set time would bring the silent leak back after a long outage. It is the host operator's call, not a project editor's, because it leaves space in use that no quota counts. An operation of its own, not an option of `DeleteDisk`: it needs another permission, and an administrator may not see the disk's project. |
+| S46 | **A `system-admin` may purge a deleted disk from hyperstor's trash** (settled 2027-01-01; glidex#1019): `PurgeDisk` (`POST /datastores/{id}/purge-disk` with the disk's id, `gxctl datastore purge-disk`) deletes its volume, with its snapshots, for good. Its action, `purgeDisk`, is asked of the datastore and needs a recent sign-in. It is refused (`409`) while glidex has the disk or a checkpoint holds a snapshot of it, and answers `404` when the volume isn't in the trash of the datastore's pool. Deleting a disk or a VM still puts its volume in the trash, and a project holding a trashed volume still can't be deleted (19-tenancy.md D89). | The real-host checks that make a temporary project couldn't delete it for the trash's grace period: a trashed volume counts as its project's storage. A flag on deleting a disk or VM would let a project's editor skip the trash, which protects from that very mistake. Letting the project go with volumes in the trash would leave disks that can be restored into no project. It is asked of the datastore because the disk's record, and its project with it, is gone. |
 
 ## 3. What changes, at a glance
 
@@ -965,6 +968,18 @@ a VM's own disk, whose VM goes at once; a restart in between; a volume
 already gone; the record's writes counted over many failures. In a
 cluster: a datastore no node reaches. Then `AbandonDisk`: refused
 before a failure and to a project's editor, and taken after one.
+
+**Purging (S46).** The server that is asked looks for the volume in the
+pool's trash and has hyperstor purge it, which ends in the background.
+The checks `kubernetes_auth.rs` and `vault_auth.rs` purge their VMs' root
+disks so, then ask for their project's deletion again for up to 5
+minutes, until hyperstor no longer reports the storage.
+
+| Spec | Code |
+|---|---|
+| `PurgeDisk`, its action, gxctl, docs | `VmManager::purge_deleted_disk` (`datastore/manage.rs`); `glidex_e2e::{delete_vm_and_purge, delete_project}` |
+| Tests | `purge_tests` (a fake hyperstor: purged; absent, another pool's, an existing disk's and a checkpoint's refused); `purging_a_deleted_disk_is_for_administrators`; the checks' clean-up against a scripted API |
+| Not yet | Run on a host: the next run of either check on a hyperstor datastore shows its project gone at the end |
 
 **Host check:** hyperstor's API made unreachable from the servers while a
 disk and a VM are deleted, then restored; both volumes end in hyperstor's

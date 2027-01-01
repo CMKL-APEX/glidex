@@ -524,6 +524,17 @@ pub async fn create_host_token(
     ))
 }
 
+/// A deleted disk purged from hyperstor's trash (spec/24-storage.md S46).
+pub async fn purge_disk(
+    c: Caller,
+    Path(id): Path<String>,
+    Json(v): Json<Value>,
+) -> Result<impl IntoResponse, ApiErr> {
+    let mut req: pb::PurgeDiskRequest = body(v)?;
+    req.id = id;
+    Ok(Proto(StatusCode::OK, svc::purge_disk(&c, req).await?))
+}
+
 /// `PATCH`: changes the fields present.
 pub async fn update_datastore(
     c: Caller,

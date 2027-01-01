@@ -5,8 +5,9 @@
 //! operations' `GetOperation`, `ListOperations` and `CancelOperation`;
 //! and those an image volume takes (spec/36-image-service.md I12):
 //! `CreateVolume`, `DeleteVolume`, `ListSnapshots`, `CreateSnapshot`,
-//! `ListTrash` (always empty: a deleted volume is gone at once) and
-//! `PurgeFromTrash` (of the clones a test puts in `trashed_clones`). [`fake_ctl`] is an `hsctl` that keeps each volume's
+//! `ListTrash` (what a test puts in `trash`: a deleted volume is gone at
+//! once) and `PurgeFromTrash` (of those, and of the clones a test puts in
+//! `trashed_clones`). [`fake_ctl`] is an `hsctl` that keeps each volume's
 //! bytes in a file.
 //! Every call is recorded by name, so a test can say what was never
 //! asked (`DeleteVolume`). Any other call is answered `unimplemented`.
@@ -61,6 +62,8 @@ pub struct State {
     /// Volume id → the ids of its clones in the trash, which keep it from
     /// being deleted until they are purged (spec/36-image-service.md I15).
     pub trashed_clones: BTreeMap<String, Vec<String>>,
+    /// Deleted volumes in the trash: id → pool.
+    pub trash: BTreeMap<String, u32>,
 }
 
 pub struct FakeHyperstor {
@@ -278,13 +281,32 @@ fn answer(state: &Mutex<State>, method: &str, body: &[u8]) -> (u16, &'static str
                 ..Default::default()
             })
         }
-        "ListTrash" => ok(&pb::ListTrashResponse::default()),
+        "ListTrash" => {
+            let req = match pb::ListTrashRequest::decode_from_slice(body) {
+                Ok(r) => r,
+                Err(e) => return bad(e),
+            };
+            ok(&pb::ListTrashResponse {
+                items: s
+                    .trash
+                    .iter()
+                    .filter(|(_, p)| req.pool == 0 || **p == req.pool)
+                    .map(|(id, p)| pb::TrashItem {
+                        kind: "volume".into(),
+                        id: id.clone(),
+                        pool: *p,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        }
         "PurgeFromTrash" => {
             let req = match pb::PurgeFromTrashRequest::decode_from_slice(body) {
                 Ok(r) => r,
                 Err(e) => return bad(e),
             };
-            let mut found = false;
+            let mut found = s.trash.remove(&req.id).is_some();
             for clones in s.trashed_clones.values_mut() {
                 let before = clones.len();
                 clones.retain(|c| *c != req.id);

@@ -369,4 +369,12 @@ impl DatastoreService for Svc {
     ) -> ServiceResult<CreateHostTokenResponse> {
         op_async!(self, ctx, req, svc::create_host_token)
     }
+
+    async fn purge_disk(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, PurgeDiskRequest>,
+    ) -> ServiceResult<PurgeDiskResponse> {
+        op_async!(self, ctx, req, svc::purge_disk)
+    }
 }

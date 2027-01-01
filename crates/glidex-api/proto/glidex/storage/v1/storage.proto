@@ -991,6 +991,18 @@ service DatastoreService {
       rest: "POST /datastores/{id}/host-token"
     };
   }
+  // Delete a deleted disk's volume for good, from the trash of the
+  // datastore's hyperstor cluster, where it waits out its grace period and
+  // still counts as its project's storage (spec/24-storage.md S46). It
+  // can't be undone. For the host's administrator, who names the disk by
+  // its id; refused while the disk exists or a checkpoint holds it.
+  rpc PurgeDisk(PurgeDiskRequest) returns (PurgeDiskResponse) {
+    option (glidex.api.v1.op) = {
+      action: "purgeDisk"
+      kind: KIND_WRITE
+      rest: "POST /datastores/{id}/purge-disk"
+    };
+  }
 }
 
 enum DatastoreDriver {
@@ -1173,6 +1185,21 @@ message CreateHostTokenResponse {
   google.protobuf.Timestamp expires_at = 5 [json_name = "expires_at"];
   // What to run on the node, with the token in `host.token`.
   string command = 6;
+}
+
+message PurgeDiskRequest {
+  // The datastore (`hyperstor`) the disk was on: id or name.
+  string id = 1;
+  // The deleted disk's id; its name went with its record.
+  string disk = 2;
+}
+message PurgeDiskResponse {
+  // The hyperstor volume that is going: hyperstor frees it in the
+  // background.
+  string volume = 1;
+  // The datastore it was on: its id and name.
+  string datastore = 2;
+  string datastore_name = 3 [json_name = "datastore_name"];
 }
 
 message ShareImageRequest {

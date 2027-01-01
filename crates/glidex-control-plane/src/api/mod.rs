@@ -433,6 +433,12 @@ fn routes(app: &AppState) -> (Router<AppState>, Vec<RouteSpec>) {
         "createHyperstorHostToken",
         post(storage::create_host_token),
     )
+    .add(
+        "POST",
+        "/datastores/{id}/purge-disk",
+        "purgeDisk",
+        post(storage::purge_disk),
+    )
     .add("GET", "/images", "readImage", get(storage::list_images))
     .add("POST", "/images", "pullImage", post(storage::pull_image))
     .add("GET", "/images/{id}", "readImage", get(storage::get_image))

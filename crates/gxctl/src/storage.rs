@@ -1371,7 +1371,7 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
 
 // ---- datastores (spec/24-storage.md §13) -------------------------------------
 
-const DATASTORE_USAGE: &str = "Usage: datastore list | show <datastore> | create <name> (--path P [--shared] | --lvm VG/POOL | --hyperstor API[,API...] --pool N --token-file F [--mgmt-url URL]) [--node-path NODE=P]... [--nodes N,M] [--default] [--no-overcommit] | set <datastore> [--node-path NODE=P]... [--nodes N,M | --all-nodes] [--default | --no-default] [--overcommit | --no-overcommit] [--mgmt-url URL] [--hyperstor API[,API...]] | rm <datastore> | host-token <datastore> --node NODE [--ttl SECS]";
+const DATASTORE_USAGE: &str = "Usage: datastore list | show <datastore> | create <name> (--path P [--shared] | --lvm VG/POOL | --hyperstor API[,API...] --pool N --token-file F [--mgmt-url URL]) [--node-path NODE=P]... [--nodes N,M] [--default] [--no-overcommit] | set <datastore> [--node-path NODE=P]... [--nodes N,M | --all-nodes] [--default | --no-default] [--overcommit | --no-overcommit] [--mgmt-url URL] [--hyperstor API[,API...]] | rm <datastore> | host-token <datastore> --node NODE [--ttl SECS] | purge-disk <datastore> <disk id> [--yes]";
 
 /// `--node-path NODE=PATH`, repeated.
 fn node_paths(args: &[&str]) -> Result<Vec<(String, String)>, String> {
@@ -1781,6 +1781,38 @@ pub async fn datastore(client: &ApiClient, args: &[&str]) {
                     eprintln!("On {}, with the token in host.token:", r.node);
                     eprintln!("  {}", r.command);
                 }
+                Err(e) => err(rpc_err(e)),
+            }
+        }
+        // A deleted disk, out of hyperstor's trash (spec/24-storage.md S46).
+        "purge-disk" => {
+            let rest = without_yes(&args[1..]);
+            let (Some(key), Some(disk)) = (rest.first(), rest.get(1)) else {
+                return usage(u);
+            };
+            let q = format!(
+                "Purge deleted disk {disk} from {key}'s trash? It can't be restored after. [y/N]: "
+            );
+            if !confirmed(args, &q) {
+                println!("Cancelled");
+                return;
+            }
+            match svc
+                .purge_disk(PurgeDiskRequest {
+                    id: key.to_string(),
+                    disk: disk.to_string(),
+                    ..Default::default()
+                })
+                .await
+                .map(|r| r.into_owned())
+            {
+                Ok(r) => println!(
+                    "{} {} (hyperstor volume {} on {})",
+                    "Disk purged:".green(),
+                    disk,
+                    r.volume,
+                    r.datastore_name
+                ),
                 Err(e) => err(rpc_err(e)),
             }
         }

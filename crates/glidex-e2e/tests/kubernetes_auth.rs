@@ -73,8 +73,7 @@ impl Drop for Made {
         }
         let api = &self.api;
         for id in &self.vms {
-            let _ = api.call("POST", &format!("/vms/{id}/stop?wait=60"), Some(&json!({})));
-            let _ = api.call("DELETE", &format!("/vms/{id}?wait=120"), None);
+            delete_vm_and_purge(api, id);
         }
         for (project, c) in &self.credentials {
             let _ = api.call(
@@ -87,7 +86,7 @@ impl Drop for Made {
             let _ = api.call("DELETE", &format!("/networks/{net}/shares/{project}"), None);
         }
         if let Some(p) = &self.other_project {
-            let _ = api.call("DELETE", &format!("/projects/{p}"), None);
+            delete_project(api, p, Duration::from_secs(300), Duration::from_secs(10));
         }
         let _ = std::fs::remove_dir_all(&self.keydir);
     }

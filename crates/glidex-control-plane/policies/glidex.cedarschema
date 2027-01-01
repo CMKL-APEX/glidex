@@ -432,6 +432,10 @@ namespace Glidex {
   // quota counts then (spec/24-storage.md S45).
   action abandonDisk in ["host.cluster.critical", "host-scoped"]
     appliesTo { principal: [User, Token], resource: [Cluster, Datastore], context: Ctx };
+  // Deletes a deleted disk's volume from hyperstor's trash, where it could
+  // still be restored (spec/24-storage.md S46).
+  action purgeDisk in ["host.cluster.critical", "host-scoped"]
+    appliesTo { principal: [User, Token], resource: [Cluster, Datastore], context: Ctx };
   // Putting a disk on it: permitted to all (base.use-datastore); a site
   // policy can forbid a datastore to some.
   action useDatastore in ["shared"]
