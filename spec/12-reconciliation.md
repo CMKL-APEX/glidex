@@ -1365,6 +1365,14 @@ a connect that fails with `EAGAIN`/`ECONNREFUSED` for up to 2 s.
 Each milestone is one PR (or a short series), ships on its own, and is
 done when its tests in §19 pass in CI and on a KVM host.
 
+| Id | Scope | Status |
+|---|---|---|
+| M1 | Detached instances: the shim, the runners, adoption at startup | Done |
+| M2 | Store envelope and the VM controller | Done |
+| M3 | Disk, image and network controllers | Done |
+| M4 | Polish and hardening: conditions in the UI and gxctl, `GET /watch`, the control-plane unit's sandbox | Done |
+| M5 | Renaming a VM (D21, §7.7; #326–#328) | Done |
+
 As built: M1 and M2 landed together for the VM path (the VM controller
 directly, rather than an imperative M1 rewritten for M2), followed by M3
 and M4.

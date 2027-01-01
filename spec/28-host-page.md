@@ -106,6 +106,21 @@ NIC carries the node's advertise address.
 
 ## 7. Tasks
 
+The ids are the decisions of §2. W7 isn't listed: it records what is out of
+scope.
+
+| Id | Scope | Status |
+|---|---|---|
+| W1 | The Host page and the Hosts list (#129) | Done |
+| W2 | Choosing the host: `X-Glidex-Target-Node` (#127) | Done |
+| W3 | Each server publishes its web UI's address (#127) | Done |
+| W4 | `cluster.ui_url` is a trusted origin and `Host` (#127, #128) | Done |
+| W5 | An agent's glidex-ui redirects browsers to a server (#128) | Done |
+| W6 | The relay route kept for older agents, until W8 | Done |
+| W8 | The relay route removed from servers (#492) | Done |
+
+The tasks, in order:
+
 1. This spec; 16-clustering-ui.md §3.6 and §5.2 point here.
 2. **Server:**
    - W2: the target header on direct requests;
