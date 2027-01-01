@@ -151,6 +151,9 @@ later milestones (§11, §12).
 | S43 | **Deleting a VM doesn't wait for storage that can't be removed.** The node that finishes the VM's deletion tries once to remove the storage of the VM's own disks (its root disk, a fork's clones) that it works on, then one write removes the VM's record with the records of the disks whose storage went. The others keep their record, released from the VM and marked as being deleted, for the disk controller (S42). | The VM's CPUs, memory, name and addresses shouldn't be held by a storage outage. The VM's own recorded deletion is never taken back, so a crash after the storage went only makes the next try find it gone. In the normal case the disk goes in the same write as the VM, as before, so a VM of the same name can be made at once. |
 | S44 | **A disk being deleted keeps its name and counts against its project's `disk_gib` until it is gone, and can't be used** (settled 2026-12-31): attaching it, or making a VM with it, is refused (`409`, *is being deleted*), as resizing and moving it are. | Its space is still in use, so the quota stays truthful. The price: while its storage is away, a project at its limit can't make room by deleting disks. Attaching wasn't refused before; the window was too short to matter, and it no longer is. |
 | S45 | **A `system-admin` may give up on a deleted disk's storage** (settled 2026-12-31): `gxctl disk rm --leave-storage <disk id>` (`AbandonDisk`, `POST /disks/{id}/abandon`) drops the record without removing the storage. It is taken only for a disk whose deletion has failed (`DeleteFailed`), else `409`. Its action, `abandonDisk`, is asked of the disk's datastore and needs a recent sign-in. The control plane's log and the answer name the disk's volume or file and its datastore; the audit log names the disk. glidex never gives up by itself. | A datastore that will never answer again would keep its disks, and so its own record, for ever. Giving up after a set time would bring the silent leak back after a long outage. It is the host operator's call, not a project editor's, because it leaves space in use that no quota counts. An operation of its own, not an option of `DeleteDisk`: it needs another permission, and an administrator may not see the disk's project. |
+| S46 | **A disk's deletion may ask for its storage to be purged, skipping the driver's trash** (settled 2027-01-01; glidex#1019): `DeleteDisk` takes `purge`, and `DeleteVm` takes `purge_disks`, which purges the VM's own disks it deletes (its root disk, a fork's clones; S43), not one it keeps (`keep_disk`). The disk's record keeps `purge` beside `deletion_requested_at`. Its deletion round removes the volume, then purges it from the trash (`purge_from_trash`, the call D24 of 33-agent-sandboxes.md made). The record goes only once both are done; a failed purge is a failed removal (`DeleteFailed`, retried, S42). A driver without a trash has nothing more to do. Asking again with `purge` on a disk already being deleted adds it. | hyperstor's storage report counts a trashed volume as its project's, so a project whose VMs were deleted can't be deleted (D89 of 19-tenancy.md) for the trash's grace period (7 days on the test pool). The real-host e2e checks that make a project for a run met this twice. A person who knows the data is worthless should be able to say so when they delete, and the disk controller already holds the volume lock and the driver to do it. Purging inside the same deletion keeps the record until the storage is really gone, as S42 wants. |
+| S47 | **Purging needs `purgeDisk` on the disk, besides `deleteDisk`; the base policy gives it to the project's owner** (`role.owner`: the project's owners, tenant and system administrators), without a recent sign-in. `DeleteVm` with `purge_disks` asks it of each disk it would purge, before anything is recorded. | A purge can't be undone, while a deletion into the trash can be, by hyperstor's administrator: so an editor, who may delete, may not purge. It takes nothing a project's owner couldn't take by deleting the project once it is empty, and the checks that need it run unattended, so no step-up. |
+| S48 | **No trash is skipped without asking.** A person's deletion, through the API, gxctl or the UI, still goes to the trash by default (S25). glidex never purges on its own after a deletion, and there is no per-datastore or per-project setting for it. | The trash is what saves a wrong deletion. A setting that turns it off for good would be forgotten and bite someone later; a flag on the one deletion says exactly what is meant. |
 
 ## 3. What changes, at a glance
 
@@ -976,6 +979,64 @@ volumes: with only 8849 refused the volumes are simply deleted.
 |---|---|---|---|
 | 2026-12-31 | main at #1004 (`1fe5347a`) | the two-server aarch64 test cluster, with its own hyperstor | **Passed.** With both ports refused, the VM's record went, and its root disk and the other disk stayed with `DeleteFailed` and the driver's connection error; attaching the deleting disk was refused (`409`). Refused for 3 min 5 s. Both records went 2 min 21 s after access came back, 5 min 15 s after the deletion, which is when the waits of S42 (5, 10, 20, 40, 80, 160 s) add up to; both volumes were then in the trash. An earlier round refused only 8849 and doesn't count. Not covered: a restart while the API is away, and `--leave-storage` |
 
+
+### 8.5 Purging a deleted disk (S11)
+
+`DELETE /disks/{id}?purge=true` (`DeleteDisk { purge: true }`,
+`gxctl disk rm --purge <disk>`) and
+`DELETE /vms/{id}?purge_disks=true` (`DeleteVm { purge_disks: true }`,
+`gxctl vm rm --purge-disks <vm>`) delete as §8.4 does, and:
+
+1. The API asks `purgeDisk` of each disk to purge (S47); refused, nothing
+   is recorded (`403`).
+2. The disk's record gets `purge: true` with `deletion_requested_at`. A
+   VM's deletion records it as one more finalizer,
+   `vm.purge-owned-disks`, and its own disks carry it on when the VM's
+   deletion removes or releases them (S43); the store lets the VM's node
+   set a disk's `purge` only then (`cluster/sync.rs`).
+   A disk already being deleted gets `purge` added.
+3. The deletion round (§8.4 step 2) removes the volume and then calls the
+   driver's `purge_from_trash` under the same volume lock. hyperstor's
+   purge is an operation that `PurgeFromTrash` only starts; the round
+   then polls the trash until the volume has left it, up to 2 min, as
+   S25's wait does, and a purge still running counts as a failure to
+   retry. Only
+   when both are done does the record go (step 3).
+4. A VM's node that removes its own disks' storage (S43) purges them the
+   same way; a disk whose purge fails keeps its record, marked for the
+   disk controller, as one whose removal failed.
+
+The `-e2e` checks that make a temporary project (`kubernetes_auth.rs`,
+`vault_auth.rs`, `nested_cluster.rs`) delete their VMs with
+`purge_disks`, so the project's delete goes through at once.
+
+**During a rolling upgrade** a node of the release before ignores
+`purge` (the record's field is optional, with a default) and leaves the
+volume in the trash, as today. The API refuses `purge` (`409`) until the
+cluster's feature level says every server honours it, so a purge asked
+for is never silently dropped. Servers are enough: only they hold
+hyperstor's identity (S35) and so delete a hyperstor volume, and on the
+other drivers a purge adds nothing.
+
+**Tasks:**
+
+| Task | Content |
+|---|---|
+| 1 | The record's `purge`, the deletion round's purge and its failure (S42), a VM's own disks (S43); `DeleteDisk.purge` and `DeleteVm.purge_disks` with their REST twins; `purgeDisk` in the schema and base policy (S47); the feature level. Unit tests on a driver with a trash that fails and then succeeds; API tests: refused to an editor, taken from an owner, refused before the feature level |
+| 2 | `gxctl disk rm --purge` and `vm rm --purge-disks`; the user guide and the REST, RPC and gxctl references; the operator guide's note on hyperstor's trash |
+| 3 | The `-e2e` checks with a temporary project purge their VMs' disks and then check the project's delete answers at once |
+
+**Host check:** on the three-server test cluster's hyperstor datastore,
+make a project with one VM, delete the VM with `purge_disks`: its root
+volume is in neither the pool nor hyperstor's trash (`hsctl trash list`),
+and the project's delete answers `204` within hyperstor's next storage
+report. Then one VM deleted without it: its volume is in the trash.
+Not run yet.
+
+**Not covered:** purging a disk whose record is already gone (that is
+hyperstor's `hsctl trash purge`), and the UI (a checkbox on the delete
+dialogs may follow).
+
 ## 9. Placement after creation: re-placing VMs
 
 - **Stopped VM:** `POST /vms/{id}/place {node?}`. Allowed when every disk is on a shared datastore, or is node-local and already on the target node.
@@ -1644,6 +1705,7 @@ described below; fix 5 is part of S2.
 | S8 | The `hyperstor` driver (§11.2, S20–S24): enrollment, volumes, images as cloned volumes, vhost-user disks for both hypervisors. **Implemented** (§11.2 as built). | S3, hyperstor HS3 |
 | S9 | hyperstor host certificates for VM nodes (§11.2.1, S36–S40, glidex#665 part 1): host tokens from glidex, the node's host name in its status, the warning, the docs. **Implemented:** S36–S39 (tasks 2–4 and 6, glidex#667), S40 (task 5, with hyperstor#440's `identity` in `hello`). | S8, hyperstor D375 (D382 for a realm-bound identity) |
 | S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). **Implemented**; the host check passed on 2026-12-31. | S8 |
+| S11 | A disk's deletion may purge its storage from the driver's trash (S46–S48, §8.5, glidex#1019). Not built yet. | S10 |
 | — | Per-datastore quotas (S15): queued, no milestone yet | S2 |
 
 ## 17. Questions
