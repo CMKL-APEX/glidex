@@ -1045,6 +1045,7 @@ async fn an_agents_disk_moves_onto_hyperstor_past_the_server() {
         driver: hs.driver(1, CLUSTER),
         nodes: Vec::new(),
         default_for_disks: false,
+        default_for_vms: false,
         overcommit: true,
         created_at: 1,
     };

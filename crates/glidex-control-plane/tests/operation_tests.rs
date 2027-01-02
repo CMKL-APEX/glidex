@@ -1319,6 +1319,7 @@ async fn moves_onto_off_or_between_hyperstor_clusters_are_refused_at_the_start()
             },
             nodes: Vec::new(),
             default_for_disks: false,
+            default_for_vms: false,
             overcommit: true,
             created_at: 1,
         };

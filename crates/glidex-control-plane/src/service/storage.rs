@@ -1331,6 +1331,7 @@ pub fn datastore_pb(v: &crate::datastore::manage::DatastoreView) -> pb::Datastor
         node_paths: node_paths.clone().into_iter().collect(),
         nodes: d.nodes.clone(),
         default_for_disks: v.is_default,
+        default_for_vms: d.default_for_vms,
         overcommit: d.overcommit,
         builtin: d.is_builtin(),
         created_at: crate::service::common::ts_opt(d.created_at).into(),
@@ -1496,6 +1497,7 @@ pub async fn create_datastore(
             node_paths: req.node_paths.into_iter().collect(),
             nodes: req.nodes,
             default_for_disks: req.default_for_disks.unwrap_or(false),
+            default_for_vms: req.default_for_vms.unwrap_or(false),
             overcommit: req.overcommit,
             shared,
             lvm,
@@ -1534,6 +1536,7 @@ pub async fn update_datastore(
             "default_for_disks" => {
                 ch.default_for_disks = Some(req.default_for_disks.unwrap_or(false))
             }
+            "default_for_vms" => ch.default_for_vms = Some(req.default_for_vms.unwrap_or(false)),
             "overcommit" => ch.overcommit = Some(req.overcommit.unwrap_or(true)),
             "hyperstor_mgmt_url" => ch.mgmt_url = Some(mgmt_url_of(&req.hyperstor_mgmt_url)?),
             "hyperstor_api" => ch.hyperstor_api = Some(req.hyperstor_api.clone()),
@@ -1542,7 +1545,7 @@ pub async fn update_datastore(
                     StatusCode::BAD_REQUEST,
                     "invalid",
                     format!(
-                        "can't update {other}: node_paths, nodes, default_for_disks, overcommit, hyperstor_mgmt_url or hyperstor_api"
+                        "can't update {other}: node_paths, nodes, default_for_disks, default_for_vms, overcommit, hyperstor_mgmt_url or hyperstor_api"
                     ),
                 ));
             }

@@ -327,6 +327,73 @@ async fn local_is_built_in_and_disks_go_to_the_default() {
     assert!(flag(&h.datastore("local", &t).await["default_for_disks"]));
 }
 
+/// The home of VM folders (spec/39-vm-folders.md §3): none at first, at most
+/// one, a directory, and apart from the default for disks.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_directory_datastore_is_the_home_of_vm_folders() {
+    let h = harness();
+    let t = h.admin("root");
+    for (name, body) in [
+        ("home1", json!({"default_for_vms": true})),
+        ("home2", json!({"default_for_disks": true})),
+    ] {
+        let mut b = json!({"name": name, "path": place(name)});
+        b.as_object_mut()
+            .unwrap()
+            .extend(body.as_object().unwrap().clone());
+        let (s, v) = h.rest("POST", "/datastores", Some(b), &t).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+    }
+    let flags = async || {
+        let mut out = Vec::new();
+        for d in ["local", "home1", "home2"] {
+            let d = h.datastore(d, &t).await;
+            out.push((flag(&d["default_for_vms"]), flag(&d["default_for_disks"])));
+        }
+        out
+    };
+    assert_eq!(
+        flags().await,
+        [(false, false), (true, false), (false, true)]
+    );
+
+    // Taken from the other; the disks' default stays.
+    let set = async |name: &str, v: bool| {
+        h.rest(
+            "PATCH",
+            &format!("/datastores/{name}"),
+            Some(json!({"default_for_vms": v})),
+            &t,
+        )
+        .await
+    };
+    let (s, v) = set("home2", true).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        flags().await,
+        [(false, false), (false, false), (true, true)]
+    );
+    let (s, v) = set("home2", false).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        flags().await,
+        [(false, false), (false, false), (false, true)]
+    );
+
+    // Volumes hold no files.
+    let (s, v) = h
+        .rest(
+            "POST",
+            "/datastores",
+            Some(json!({"name": "thin", "driver": "DATASTORE_DRIVER_LVM",
+                        "volume_group": "vg", "thin_pool": "pool", "default_for_vms": true})),
+            &t,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("directory"), "{v}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_datastore_that_doesnt_overcommit_refuses_what_doesnt_fit() {
     let h = harness();

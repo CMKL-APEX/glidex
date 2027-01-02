@@ -54,6 +54,7 @@ async fn manager(
         driver,
         nodes: Vec::new(),
         default_for_disks: false,
+        default_for_vms: false,
         overcommit: true,
         created_at: 1,
     };
@@ -361,6 +362,7 @@ async fn a_former_homes_volume_purges_its_deleted_clones_and_goes() {
             driver: other_driver,
             nodes: Vec::new(),
             default_for_disks: false,
+            default_for_vms: false,
             overcommit: true,
             created_at: 1,
         },

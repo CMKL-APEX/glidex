@@ -1,6 +1,6 @@
 # VM folders and packages
 
-Status: **draft** (2027-01-02); nothing is built. D1–D7 and D14–D17 are
+Status: **draft** (2027-01-02); of VF1, task 1 is built. D1–D7 and D14–D17 are
 settled; the other decisions are proposals, and §9 has the open questions.
 VF1 is next (§8.1). Extends [24-storage.md](24-storage.md) (what a shared
 datastore holds, and re-placing VMs, §9), [32-live-migration.md](32-live-migration.md)
@@ -264,7 +264,7 @@ One PR each, merged in order:
 
 | # | Task | Status |
 |---|---|---|
-| 1 | The home of VM folders: a datastore's `default_for_vms`, in the API and gxctl | Planned |
+| 1 | The home of VM folders: a datastore's `default_for_vms`, in the API and gxctl | **Done** |
 | 2 | The folder: the feature level, the folder in the VM's record, create copying the files given as paths, the scheduler, launch (D4), `vm.json`, delete | Planned |
 | 3 | The seed's upload: the API, gxctl's `--cloud-init FILE`, its limit and its rights (D14) | Planned |
 | 4 | UEFI variables in the folder (D5), for VMs made from then on | Planned |

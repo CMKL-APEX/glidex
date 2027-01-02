@@ -982,7 +982,7 @@ service DatastoreService {
     };
   }
   // Changes the fields `update_mask` names (`node_paths`, `nodes`,
-  // `default_for_disks`, `overcommit`).
+  // `default_for_disks`, `default_for_vms`, `overcommit`).
   rpc UpdateDatastore(UpdateDatastoreRequest) returns (UpdateDatastoreResponse) {
     option (glidex.api.v1.op) = {
       action: "manageDatastore"
@@ -1106,6 +1106,9 @@ message Datastore {
   // (`path`) were last read from the cluster's members, or set; unset: not
   // since the datastore was created (spec/24-storage.md S35).
   google.protobuf.Timestamp hyperstor_addresses_checked = 21 [json_name = "hyperstor_addresses_checked"];
+  // The home of new VMs' folders (spec/39-vm-folders.md); at most one
+  // datastore is. In a cluster, a `shared-dir` one.
+  bool default_for_vms = 22 [json_name = "default_for_vms"];
 }
 
 message ListDatastoresRequest {}
@@ -1142,6 +1145,7 @@ message CreateDatastoreRequest {
   string hyperstor_token = 12 [json_name = "hyperstor_token"];
   // `hyperstor`, optional: its management UI's address, `https://host[:port]`.
   string hyperstor_mgmt_url = 13 [json_name = "hyperstor_mgmt_url"];
+  optional bool default_for_vms = 14 [json_name = "default_for_vms"];
 }
 message CreateDatastoreResponse {
   Datastore datastore = 1;
@@ -1162,6 +1166,7 @@ message UpdateDatastoreRequest {
   // its pinned root; the map service's addresses are then read from the
   // members (spec/24-storage.md S35).
   repeated string hyperstor_api = 8 [json_name = "hyperstor_api"];
+  optional bool default_for_vms = 9 [json_name = "default_for_vms"];
 }
 message UpdateDatastoreResponse {
   Datastore datastore = 1;
