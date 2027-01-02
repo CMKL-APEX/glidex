@@ -19,6 +19,7 @@
 - [Image service](36-image-service.md)
 - [Metrics](37-metrics.md)
 - [Datastores](24-storage.md)
+- [VM folders and packages](39-vm-folders.md)
 - [Credentials](08-credentials.md)
 - [Console](02-console.md)
 - [SSH to guests over vsock](38-guest-ssh.md)
