@@ -1,9 +1,9 @@
 # VM folders and packages
 
-Status: **draft** (2027-01-02); nothing is built. D1, D2, D7 and D14–D16
-are settled; the other decisions are proposals, and §9 has the open
-questions. Extends [24-storage.md](24-storage.md) (what a shared datastore
-holds, and re-placing VMs, §9), [32-live-migration.md](32-live-migration.md)
+Status: **draft** (2027-01-02); nothing is built. D1–D7 and D14–D17 are
+settled; the other decisions are proposals, and §9 has the open questions.
+VF1 is next (§8.1). Extends [24-storage.md](24-storage.md) (what a shared
+datastore holds, and re-placing VMs, §9), [32-live-migration.md](32-live-migration.md)
 §5 (what can migrate), [04-hypervisors.md](04-hypervisors.md) (the UEFI
 variable store), [34-operations.md](34-operations.md) (two new kinds) and
 [11-security.md](11-security.md) (new actions).
@@ -29,7 +29,7 @@ Read in the code and in hyperstor's API, not tried on a host.
 | # | Finding | Consequence |
 |---|---|---|
 | 1 | `cloud_init_path`, `kernel_image_path`, `initrd_path` and `firmware_path` are paths on a host, stored as given and fixed at create. Placing a VM doesn't look at them (glidex#1047), and neither does the scheduler (24-storage.md §5.3). | A VM can be placed where its files aren't, and then fails to start. |
-| 2 | 32-live-migration.md §5 says a VM with a seed on a host path can't migrate. The check doesn't refuse it. | To fix whatever becomes of this spec. |
+| 2 | 32-live-migration.md §5 says a VM with a seed on a host path can't migrate. The check didn't refuse it. | Fixed on its own (#1051). |
 | 3 | A seed glidex generates is written at each launch to the VM's runtime directory, `/run/glidex-cp/vms/<id>/`, which has the same path on every node. A migration's target writes it too. | A seed of the user's own can take the same way (D4). |
 | 4 | QEMU's UEFI variables are in `firmware-vars/<vm>.fd` in the node's data directory. A VM placed elsewhere starts with fresh ones. The old file is removed only if the VM is deleted on that node. | They should be in the folder (D5). |
 | 5 | A `shared-dir` datastore is any filesystem each node mounts under `/srv/glidex`. Its marker binds it to one glidex cluster (24-storage.md S5). | It can hold the folders, but two clusters can't share one. Between clusters there must be a package. |
@@ -61,10 +61,10 @@ Non-goals:
 |---|---|---|
 | D1 | (Settled 2027-01-02.) **A VM's small files live in one folder per VM, on a shared datastore.** glidex has no store of its own for them in its database. | The files follow the VM because every node sees them. Nothing new to replicate. |
 | D2 | (Settled 2027-01-02.) **Disks stay out of the folder.** | Hyperstor's disks are block volumes, and live migration needs them to be. Disks on other datastores already have their place. |
-| D3 | **The database stays the truth; the folder's `vm.json` is a copy**, written after each change. glidex never reads it to run the VM. | Two truths would drift apart. The copy is for a person who has lost the database, and for packages. |
-| D4 | **At launch the node copies the seed from the folder to the VM's runtime directory**, where a generated seed goes, and the VM opens that copy. A migration's target does the same. | A running VM doesn't depend on the shared filesystem for its seed, and the path is the same on every node, so the VM can live-migrate. The seed is small. |
-| D5 | **The UEFI variable store is used in the folder itself.** | It is written while the VM runs. A copy taken back at stop would lose the writes of a VM that crashed. |
-| D6 | **Files given at create are copied into the folder**, and the VM's record then names the folder's file, not the host's. Kernels and firmware from the image library stay images: they already reach every node. | What the user gave can change or go away without the VM noticing. |
+| D3 | (Settled 2027-01-02.) **The database stays the truth; the folder's `vm.json` is a copy**, written after each change. glidex never reads it to run the VM. | Two truths would drift apart. The copy is for a person who has lost the database, and for packages. |
+| D4 | (Settled 2027-01-02.) **At launch the node copies the seed from the folder to the VM's runtime directory**, where a generated seed goes, and the VM opens that copy. A migration's target does the same. | A running VM doesn't depend on the shared filesystem for its seed, and the path is the same on every node, so the VM can live-migrate. The seed is small. |
+| D5 | (Settled 2027-01-02.) **The UEFI variable store is used in the folder itself.** | It is written while the VM runs. A copy taken back at stop would lose the writes of a VM that crashed. |
+| D6 | (Settled 2027-01-02.) **Files given at create are copied into the folder**, and the VM's record then names the folder's file, not the host's. Kernels and firmware from the image library stay images: they already reach every node. | What the user gave can change or go away without the VM noticing. |
 | D7 | (Settled 2027-01-02.) **One package format, in which each disk is a full copy or a reference to a hyperstor volume.** | A full copy works between any two clusters. Where both use one hyperstor cluster, copying the data would be waste. |
 | D8 | **A package is made from a stopped VM.** | Its disks, UEFI variables and settings then agree. Snapshots could allow a running VM later (§9, Q5). |
 | D9 | **A reference names a snapshot, never the live volume. Import clones it into a volume of its own**, with a new id, in the importing project, and then flattens the clone in the background. | No volume ever has two owners (§0 #7). The source VM keeps working, and either side can be deleted without harming the other. |
@@ -75,6 +75,7 @@ Non-goals:
 | D14 | (Settled 2027-01-02, Q1.) **Whoever may create a VM in a project may give it a seed of their own, uploaded from their machine.** It doesn't need `useHostPath`. Kernels, initramfs and firmware given as files still do. | The hypervisor reads the seed as a raw, read-only disk, and the guest is the user's own. A path on the server could name any file glidex can read; an upload can't. |
 | D15 | (Settled 2027-01-02, Q3.) **Only a `system-admin` imports by reference**, until the check in §7 has been tried on a real hyperstor. | The import reads a volume another cluster made. A mistake there would show one project's data to another. |
 | D16 | (Settled 2027-01-02, Q4.) **Glidex doesn't encrypt packages.** | People can encrypt the file with a tool they trust, and glidex then has no keys to keep or lose. |
+| D17 | (Settled 2027-01-02, Q7.) **In a cluster, a VM has a folder only if a shared datastore is set as the home of VM folders.** Without one, an uploaded seed is refused, saying how to set one; host paths and UEFI variables stay on the node, as before this spec. A standalone host keeps its folders on `local`. | The server that takes the request is often not the node that runs the VM. Sending it the files would need a transfer, retries and a clean-up, for a VM that still couldn't leave that node. |
 
 ## 3. The folder
 
@@ -87,13 +88,15 @@ Non-goals:
 ```
 
 **Where.** One datastore is the home of new VMs' folders:
-`gxctl datastore set <name> --default vms`. Without one, folders go on
-`local`, so a cluster with no shared filesystem works as it does today: the
-files are on one node, and placing the VM elsewhere is refused when they
-can't be made again (§4). The VM's record names its folder's datastore.
+`gxctl datastore set <name> --vm-folders`. In a cluster it must be a
+`shared-dir` datastore. Without one, a cluster makes no folders, and works
+as it does today (D17). A standalone host's folders are on `local` unless
+it sets a home. The VM's record names its folder's datastore; a VM without
+a folder names none.
 
 **Who writes.** The server that takes the create request writes the seed
-and boot files before it records the VM. After that only the VM's node
+and boot files before it records the VM. If it doesn't reach the home
+datastore, the create fails and says so. After that only the VM's node
 writes there, or the leader for a VM that has no node. Each file is written
 under a temporary name, flushed, and renamed. `vars.fd` is the exception:
 the hypervisor writes it in place, on the one node the VM is placed on.
@@ -116,8 +119,9 @@ says so (`FolderUnreachable`), and names the datastore.
   `cloud_init_path` still names a file on the server and needs
   `useHostPath`. `--kernel PATH`, `--initrd PATH` and `--firmware PATH` name
   files on the server and need `useHostPath`, as today. All are copied
-  (D6), and the create fails if one can't be read. A host-path root disk is
-  unchanged.
+  (D6), and the create fails if one can't be read. In a cluster without a
+  home for folders, a seed can't be uploaded, and paths are used where they
+  are, on the VM's node (D17). A host-path root disk is unchanged.
 - **The scheduler** treats the folder's datastore as it does a disk's: only
   nodes that reach it are considered.
 - **`place`** takes a folder on a shared datastore to any node that reaches
@@ -131,7 +135,9 @@ says so (`FolderUnreachable`), and names the datastore.
 **VMs from before** have host paths in their records:
 
 - `place` and live migration refuse them, naming each path and the command
-  below. This closes glidex#1047.
+  below. This closes glidex#1047. Placing such a VM on the
+  node it is on already is allowed. So are the create and the scheduler's
+  first choice of a node: give `--node` for the node that has the files.
 - `gxctl vm adopt-files <vm>`, on a stopped VM, has its node copy the files
   into a folder and rewrite the record.
 - `gxctl vm set-files <vm> --cloud-init FILE …` gives a stopped or lost VM
@@ -239,7 +245,7 @@ kinds.
 
 | Id | Scope | Status |
 |---|---|---|
-| VF0 | This spec | in progress |
+| VF0 | This spec | Done |
 | VF1 | The folder: the datastore's `vms` default, create, launch, UEFI variables, delete, `place`, `adopt-files` and `set-files`; the refusals of glidex#1047 | Planned |
 | VF2 | Live migration with folders, and the host check on NFS and on hsfs (§10) | Planned |
 | VF3 | Packages with full copies. Hyperstor disks need 24-storage.md S12 | Planned |
@@ -252,16 +258,33 @@ The refusal in live migration (§0 #2) is a bug fix and needn't wait for VF1.
 seed. So new folders are made only once every node has the feature level
 that comes with VF1, and VF3's operations likewise (34-operations.md D32).
 
+### 8.1 VF1's tasks
+
+One PR each, merged in order:
+
+| # | Task | Status |
+|---|---|---|
+| 1 | The home of VM folders: a datastore's `default_for_vms`, in the API and gxctl | Planned |
+| 2 | The folder: the feature level, the folder in the VM's record, create copying the files given as paths, the scheduler, launch (D4), `vm.json`, delete | Planned |
+| 3 | The seed's upload: the API, gxctl's `--cloud-init FILE`, its limit and its rights (D14) | Planned |
+| 4 | UEFI variables in the folder (D5), for VMs made from then on | Planned |
+| 5 | `adopt-files` and `set-files`, and the refusals: `place` and live migration refuse a VM with a seed, kernel, initramfs or firmware on a host path (glidex#1047) | Planned |
+
+The refusals come with the commands that repair a refused VM (owner,
+2027-01-02). Without them, a lost VM with one of these files on a host path
+could not be placed again, even if someone had put the file on another node.
+
 ## 9. Open questions
 
 | # | Question | Answer, or what is proposed |
 |---|---|---|
 | Q1 | May a user without `useHostPath` give a seed, uploaded from their own machine? | **Answered** (owner, 2027-01-02): yes, for the seed only (D14). |
-| Q2 | Should a host path still be possible without copying it? | No, except the root disk. |
+| Q2 | Should a host path still be possible without copying it? | **Answered** (owner, 2027-01-02): no, except the root disk (D6), and in a cluster without a home for folders (D17). |
 | Q3 | Who may import by reference? | **Answered** (owner, 2027-01-02): a `system-admin`, for now (D15). |
 | Q4 | Should packages be encrypted? | **Answered** (owner, 2027-01-02): not by glidex (D16). |
 | Q5 | Export a running VM? | Later, for VMs whose disks are all on hyperstor: a group snapshot, as after a power cut. |
 | Q6 | A copy of a VM within one cluster? | Later, from the same steps, without a package. |
+| Q7 | In a cluster with no shared home for folders, where do a VM's files go? | **Answered** (owner, 2027-01-02): there is no folder; an uploaded seed is refused (D17). |
 
 ## 10. Tests and checks
 
