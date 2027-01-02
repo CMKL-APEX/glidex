@@ -10,6 +10,7 @@ description = "Shows a volume served over vhost-user-blk to qemu-img as an NBD e
 
 [dependencies]
 nix = { version = "0.32", features = ["event", "fs", "mman", "poll", "socket", "uio", "user"] }
+serde_json = { workspace = true }
 socket2 = "0.6"
 thiserror = { workspace = true }
 tracing = { workspace = true }

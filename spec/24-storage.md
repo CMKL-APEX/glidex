@@ -1180,8 +1180,9 @@ others need the one their task brings, on every server and on the mover (`409` u
 
 **`glidex-volume-nbd`, as built (task 2):**
 - **Use:** `Bridge::start(<vhost-user socket>, <directory>, options)`, then
-  `uri()` for `qemu-img`, `flush()`, `failure()` and `close()`. It runs on
-  its own threads.
+  `image()` for `qemu-img`, `flush()`, `failure()` and `close()`. It runs on
+  its own threads. `image()` is a `json:` name, not an `nbd+unix:` URI:
+  QEMU releases differ in how often they undo a URI's escapes.
 - **The front end is written here**, not taken from rust-vmm's `vhost`:
   that one takes a socket's timeout for "try again" and waits forever for a
   back end that doesn't answer. rust-vmm is the tests' back end.

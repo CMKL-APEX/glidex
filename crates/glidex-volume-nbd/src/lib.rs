@@ -12,9 +12,9 @@
 //!     Path::new("/var/lib/glidex/moves/v"),
 //!     Options::default(),
 //! )?;
-//! // qemu-img convert -n --target-is-zero -O raw disk.qcow2 <bridge.uri()>
+//! // qemu-img convert -n --target-is-zero -O raw disk.qcow2 <bridge.image()>
 //! bridge.flush()?;
-//! // qemu-img compare disk.qcow2 <bridge.uri()>
+//! // qemu-img compare disk.qcow2 <bridge.image()>
 //! bridge.close()?;
 //! # Ok(())
 //! # }
@@ -39,7 +39,6 @@ mod wire;
 use std::collections::HashMap;
 use std::io;
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -132,6 +131,12 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 }
 
 fn listen(dir: &Path) -> io::Result<(UnixListener, PathBuf)> {
+    if dir.to_str().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a path that isn't UTF-8 can't be told to qemu-img",
+        ));
+    }
     private_dir(dir)?;
     let path = dir.join(SOCKET);
     match std::fs::remove_file(&path) {
@@ -258,18 +263,25 @@ impl Bridge {
         })
     }
 
-    /// What to give `qemu-img` for a file name.
-    pub fn uri(&self) -> String {
-        let mut u = String::from("nbd+unix:///?socket=");
-        for b in self.socket.as_os_str().as_bytes() {
-            match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                    u.push(*b as char)
-                }
-                _ => u.push_str(&format!("%{b:02X}")),
-            }
-        }
-        u
+    /// The NBD socket.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// What to give `qemu-img` for a file name, with the format `raw`.
+    ///
+    /// Not an `nbd+unix:` URI: QEMU releases differ in how often they
+    /// undo its escapes, so a path with a `%` can't be written for all.
+    pub fn image(&self) -> String {
+        serde_json::json!({
+            "driver": "raw",
+            "file": {
+                "driver": "nbd",
+                "server": {"type": "unix", "path": self.socket.to_str()},
+            },
+        })
+        .to_string()
+        .replacen('{', "json:{", 1)
     }
 
     /// The volume's size in bytes.

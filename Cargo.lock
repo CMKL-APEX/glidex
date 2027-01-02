@@ -1784,6 +1784,7 @@ name = "glidex-volume-nbd"
 version = "0.0.11-dev"
 dependencies = [
  "nix 0.32.0",
+ "serde_json",
  "socket2",
  "tempfile",
  "thiserror",

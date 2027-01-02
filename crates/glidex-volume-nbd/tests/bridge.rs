@@ -158,7 +158,7 @@ fn convert_onto(from: &Path, b: &Bridge) -> Output {
             "-O",
             "raw",
             s(from),
-            &b.uri(),
+            &b.image(),
         ],
     )
 }
@@ -166,7 +166,7 @@ fn convert_onto(from: &Path, b: &Bridge) -> Output {
 fn compare(a: &Path, b: &Bridge) -> Option<i32> {
     run(
         "qemu-img",
-        &["compare", "-f", "qcow2", "-F", "raw", s(a), &b.uri()],
+        &["compare", "-f", "qcow2", "-F", "raw", s(a), &b.image()],
     )
     .status
     .code()
@@ -202,7 +202,7 @@ fn round_trip(shape: Shape, seed: u64) {
     let copy = d.path().join("copy.raw");
     ok(
         "qemu-img",
-        &["convert", "-f", "raw", "-O", "raw", &b.uri(), s(&copy)],
+        &["convert", "-f", "raw", "-O", "raw", &b.image(), s(&copy)],
     );
     assert!(std::fs::read(&copy).unwrap() == written);
     assert!(!convert_onto(&disk, &b).status.success());
@@ -297,8 +297,7 @@ struct Client(UnixStream);
 
 impl Client {
     fn connect(b: &Bridge) -> Client {
-        let path = b.uri().split_once("socket=").unwrap().1.to_string();
-        let mut s = UnixStream::connect(path).unwrap();
+        let mut s = UnixStream::connect(b.socket()).unwrap();
         s.set_read_timeout(Some(LIMIT)).unwrap();
         let mut hello = [0u8; 18];
         s.read_exact(&mut hello).unwrap();
@@ -519,10 +518,10 @@ fn closing_in_the_middle_ends_the_copy_and_every_write() {
     let volume = d.path().join("volume.raw");
     let back = serve(d.path(), &volume, size, Shape::default());
     let b = Bridge::start(&back.socket, &d.path().join("nbd"), Options::default()).unwrap();
-    let uri = b.uri();
+    let image = b.image();
     let copy = start(
         "qemu-img",
-        &["convert", "-n", "-f", "raw", "-O", "raw", s(&raw), &uri],
+        &["convert", "-n", "-f", "raw", "-O", "raw", s(&raw), &image],
     );
     let t = Instant::now();
     while *back.control.served.lock().unwrap() < 20 {
@@ -542,7 +541,7 @@ fn closing_in_the_middle_ends_the_copy_and_every_write() {
 fn only_the_owner_can_open_the_socket() {
     let d = tempfile::tempdir().unwrap();
     let volume = d.path().join("volume.raw");
-    let dir = d.path().join("nbd, 100%");
+    let dir = d.path().join("nbd, \"100%41\" & more");
     let open = |dir: &Path| {
         let back = serve(d.path(), &volume, MIB, Shape::default());
         Bridge::start(&back.socket, dir, Options::default())
@@ -551,8 +550,8 @@ fn only_the_owner_can_open_the_socket() {
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&dir), 0o700);
     assert_eq!(mode(&dir.join("nbd.sock")), 0o600);
-    // A name qemu-img must be given escaped.
-    ok("qemu-img", &["info", &b.uri()]);
+    // A name that is easily misread on the way to qemu-img.
+    ok("qemu-img", &["info", &b.image()]);
     b.close().unwrap();
 
     // A directory others can open, or a link to one, is refused.
@@ -615,7 +614,7 @@ fn a_real_volume_takes_a_copy_and_gives_it_back() {
             "-O",
             "raw",
             s(&disk),
-            &b.uri(),
+            &b.image(),
         ],
     );
     b.flush().unwrap();
@@ -624,7 +623,7 @@ fn a_real_volume_takes_a_copy_and_gives_it_back() {
     let copy = d.path().join("copy.raw");
     ok(
         "qemu-img",
-        &["convert", "-f", "raw", "-O", "raw", &b.uri(), s(&copy)],
+        &["convert", "-f", "raw", "-O", "raw", &b.image(), s(&copy)],
     );
     println!("off: {} bytes in {:?}", b.size(), t.elapsed());
     b.close().unwrap();
