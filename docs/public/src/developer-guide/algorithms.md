@@ -1005,7 +1005,9 @@ A volume found under the disk's id is never a finished copy: unlike a
 file, it has no rename that says so. The leader asks again whether it
 still leads, and the move is still at the same step, right before each
 delete and purge (`leads_move()`), since the volume may be the disk by
-then.
+then. The mover removes the source only once the leader has taken the
+switch (`settled_disks()`): a write made while no server answers is only
+queued, and may still be refused.
 
 **Tests.**
 - `datastore/file.rs`: `a_shared_volume_is_locked_once`,

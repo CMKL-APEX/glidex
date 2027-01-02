@@ -433,19 +433,25 @@ impl VmManager {
         let Ok(_guard) = self.images.begin(&key, "removing its old copy") else {
             return Ok(Some(Duration::from_secs(1)));
         };
+        // Not before the leader has taken the write that says so: one it
+        // refuses (a cancel came first) leaves the disk where it was, and
+        // then this is the disk itself.
         let mine = {
-            let (images, id, l) = (self.images.clone(), id.to_string(), l.clone());
+            let (settled, images) = (self.settled_disks(), self.images.clone());
+            let (id, l) = (id.to_string(), l.clone());
             move || {
-                images.get_disk(&id).is_ok_and(|d| {
-                    !d.lives_at(&l)
+                Ok::<_, ImageError>(settled(&id)?.is_some_and(|d| {
+                    !images.lives_at(&d, &l)
                         && d.left_behind
                             .iter()
                             .any(|x| x.same_place(&l) && x.by == l.by)
-                })
+                }))
             }
         };
-        if !mine() {
-            return Ok(None);
+        match mine() {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(_) => return Ok(Some(Duration::from_secs(1))),
         }
         let (images, disk, old) = (self.images.clone(), self.images.get_disk(id)?, l.clone());
         // Moved onto hyperstor, its volume may still be held here (§8.6).
@@ -2045,7 +2051,11 @@ mod tests {
         }
         // Changed between the look and the lock: left alone.
         let l = away.left_behind[0].clone();
-        assert!(m.images.remove_left_behind(&away, &l, || false).is_err());
+        assert!(
+            m.images
+                .remove_left_behind(&away, &l, || Ok(false))
+                .is_err()
+        );
         assert!(path.exists());
     }
 

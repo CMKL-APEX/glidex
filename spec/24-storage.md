@@ -169,7 +169,7 @@ later milestones (§11, §12).
 | S56 | (Settled 2027-01-02.) **Within one hyperstor cluster, a copy is hyperstor's `CopyVolume`**, into the same pool or another, followed as S41 follows `MoveVolume`. | hyperstor holds the source itself, skips holes, copies several pieces at once, and deletes a copy that fails. The data never passes through glidex. |
 | S57 | (Settled 2027-01-02.) **Copying needs `copyDisk` on the source, `createDisk` in the project and `useDatastore` on the destination.** `copyDisk` is in `disk.write`, so editors have it. The new disk counts against the project's `disk_gib` from the start. | `readDisk` shows a disk's record, not its data, so it isn't enough. An editor can already attach the disk to a VM of the project and read it there. |
 | S58 | (Settled 2027-01-02.) **`glidex-volume-nbd`, a small library crate, shows an attached volume to `qemu-img`**: a vhost-user-blk front end on one side, and on the other an NBD server on a Unix socket in a directory only glidex's user can open. The control plane runs it on a thread for as long as the copy. | `qemu-img` reads qcow2, follows a backing file, skips holes, copies several pieces at once and can be stopped, and every other move uses it already. Distribution builds of it can't open a vhost-user socket, but can open NBD. Both protocols are small, and only the part `qemu-img` uses is needed. |
-| S59 | (Built with S12's task 3; open for review.) **A move onto hyperstor that won't happen ends even when its volume can't be removed yet; the volume is then named in `left_behind`, with `purge`, until it is gone.** | The usual reason such a move fails is hyperstor being away, and then the volume can't be removed either. Waiting for that would keep the disk `moving`, and so its VM from starting, for as long as the outage lasts, though its file is whole where it was. S54's record and retries already do the rest: no move back there, no deletion of the datastore, until it is gone. `purge`, because it never held a disk (S25). |
+| S59 | (Settled 2027-01-02; built with S12's task 3.) **A move onto hyperstor that won't happen ends even when its volume can't be removed yet; the volume is then named in `left_behind`, with `purge`, until it is gone.** | The usual reason such a move fails is hyperstor being away, and then the volume can't be removed either. Waiting for that would keep the disk `moving`, and so its VM from starting, for as long as the outage lasts, though its file is whole where it was. S54's record and retries already do the rest: no move back there, no deletion of the datastore, until it is gone. `purge`, because it never held a disk (S25). |
 
 ## 3. What changes, at a glance
 
@@ -1238,6 +1238,19 @@ others have level 10, on every node (`409` until then, naming one).
   source (`let_go_of_moved`), so a crash between the two is mended by the
   same round. A hold that a failed move couldn't let go of is released by
   the node's datastore probe (S26's).
+- **The source goes only once the leader has the switch.** An agent's write
+  made while no server answers succeeds on the agent and is only queued; the
+  leader may refuse it later, when a cancel reached it first, and then
+  removes the volume. So a node removes an old copy only from a record none
+  of whose writes is still queued, or refused and not yet listed again
+  (`NodeLink::settled`, `VmManager::settled_disks`). It is so for every
+  copying move.
+- **A cancel is written onto the stored record**, in one write
+  (`update_stored_disk`): the leader's cached one may be from before an
+  agent's switch, which writing it back would undo.
+- **Two pools of one cluster share the volume's id.** An old copy still to go
+  from one refuses a move to any of them, and is never removed while the disk
+  is, or is moving, in that cluster (`ImageManager::lives_at`).
 - **The worker** is left empty by the mover; the leader names a server
   (S22).
 - **What the leader takes from a mover** (`check_move_write`): progress and
@@ -1257,7 +1270,8 @@ others have level 10, on every node (`409` until then, naming one).
   back end: what the table names, and
   `random_trouble_never_changes_or_leaks_a_disk`. In `cluster/sync.rs`, the
   leader's checks. In `op_cluster_tests.rs`, a server and an agent:
-  cancelled part way, then done, with nothing attached on the server.
+  cancelled part way, then done, with nothing attached on the server; and an
+  agent cut off at the switch, whose cancel the leader takes first.
 - **Not tested:** a real hyperstor; a source on LVM-thin; a change of
   leader in the middle of a real cluster's move (the late leader is tested
   on its own).

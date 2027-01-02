@@ -25,6 +25,12 @@ pub struct NodeLink {
     runtime: tokio::runtime::Handle,
     /// Set when the cache must be listed again.
     relist: AtomicBool,
+    /// Writes of this node's that the leader refused, and how many of them
+    /// the cache has been listed again after: until the two agree, the cache
+    /// may show what the leader never took ([`NodeLink::settled`]). One is
+    /// counted at the start, for a refusal the last run didn't list after.
+    refused: std::sync::atomic::AtomicU64,
+    listed_after: std::sync::atomic::AtomicU64,
     seq: std::sync::atomic::AtomicU64,
     /// Keys with a queued write: the stream must not overwrite them.
     pending: Mutex<HashSet<(TableId, Vec<u8>)>>,
@@ -49,6 +55,8 @@ impl NodeLink {
             servers: Mutex::new(seeds),
             runtime: tokio::runtime::Handle::current(),
             relist: AtomicBool::new(false),
+            refused: std::sync::atomic::AtomicU64::new(1),
+            listed_after: std::sync::atomic::AtomicU64::new(0),
             seq: std::sync::atomic::AtomicU64::new(0),
             pending: Mutex::new(HashSet::new()),
             connected: AtomicBool::new(false),
@@ -95,6 +103,23 @@ impl NodeLink {
 
     pub fn set_partitioned(&self, on: bool) {
         self.partitioned.store(on, Ordering::Release);
+    }
+
+    /// Whether the leader has taken every write this node has made, so that
+    /// none the cache shows can still be undone. A write made while no
+    /// server answers succeeds here and is only queued; the leader may
+    /// refuse it later.
+    pub fn settled(&self) -> bool {
+        // In this order: a refusal is counted before its write leaves the
+        // queue.
+        self.pending.lock().unwrap().is_empty()
+            && self.listed_after.load(Ordering::Acquire) == self.refused.load(Ordering::Acquire)
+    }
+
+    /// The leader refused a write: the cache is to be listed again.
+    fn write_refused(&self) {
+        self.refused.fetch_add(1, Ordering::AcqRel);
+        self.relist.store(true, Ordering::Release);
     }
 
     pub fn connected(&self) -> bool {
@@ -233,9 +258,11 @@ impl NodeLink {
                 return;
             }
             if !listed || self.relist.swap(false, Ordering::AcqRel) {
+                let refused = self.refused.load(Ordering::Acquire);
                 match self.list().await {
                     Ok(()) => {
                         listed = true;
+                        self.listed_after.store(refused, Ordering::Release);
                         self.ready.send_replace(true);
                     }
                     Err(e) => {
@@ -463,8 +490,8 @@ impl NodeLink {
                             "the leader refused a queued status write: {}",
                             String::from_utf8_lossy(&r.body)
                         );
+                        self.write_refused();
                         self.pop_outbox(&key);
-                        self.relist.store(true, Ordering::Release);
                     }
                     Err(_) => break,
                 }
@@ -529,7 +556,7 @@ impl Mirror<crate::store::Glidex> for NodeLink {
                 Ok(Submitted::Acked(index))
             }
             Ok(r) => {
-                self.relist.store(true, Ordering::Release);
+                self.write_refused();
                 Err(StoreError::Refused(
                     serde_json::from_slice::<Value>(&r.body)
                         .ok()

@@ -699,6 +699,67 @@ async fn a_volume_that_cant_go_yet_stays_named() {
     stayed(&w, &m, "d", &want);
 }
 
+/// Two pools of one cluster name a disk's volume the same. An old copy still
+/// to go from one keeps the disk from moving to the other too; and should it
+/// be there all the same, its removal leaves the disk's volume alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_copy_in_another_pool_is_never_the_disks_volume() {
+    let w = World::new().await;
+    let m = w.manager("m", true);
+    let mut other = record::find(&m.database(), "hs").unwrap().unwrap();
+    (other.id, other.name) = ("hs2".into(), "hs2".into());
+    record::put(&m.database(), &other, &record::root()).unwrap();
+    let want = disk(&m, "d", Kind::Raw);
+    let old = m.images.disk_path(&get(&m, "d"));
+    let left = LeftBehind {
+        datastore: "hs2".into(),
+        node: None,
+        by: m.local_node_id(),
+        format: DiskFormat::Raw,
+        failed: Some("held by someone".into()),
+        purge: true,
+    };
+    let mut d = get(&m, "d");
+    d.left_behind = vec![left.clone()];
+    m.images.put_disk(&d).unwrap();
+    let e = m.move_disk("d", "hs", None, false, "api:u1").await;
+    let e = e.unwrap_err().to_string();
+    assert!(
+        e.contains("hs2") && e.contains("still to be removed"),
+        "{e}"
+    );
+    d.left_behind.clear();
+    m.images.put_disk(&d).unwrap();
+    start(&m, "d").await;
+    settle(&m, "d").await;
+    let mut d = get(&m, "d");
+    d.left_behind = vec![left];
+    m.images.put_disk(&d).unwrap();
+    for _ in 0..3 {
+        round(&m, "d").await;
+    }
+    moved(&w, &m, "d", &want, &old);
+    assert_eq!(w.calls("DeleteVolume"), 0);
+}
+
+/// A cancel that crosses an agent's switch: the leader's cached record is
+/// from before it, and writing that back would undo the move, whose source
+/// is gone by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_never_undoes_a_switch_it_hasnt_seen() {
+    let w = World::new().await;
+    let m = w.manager("m", true);
+    disk(&m, "d", Kind::Raw);
+    let op = start(&m, "d").await;
+    let at = get(&m, "d");
+    let moved = m.images.moved_record(&at, at.moving.as_ref().unwrap());
+    m.images.put_disk(&moved).unwrap();
+    m.images.cache_disk(&at);
+    assert!(!m.cancel_move_of("d", &op).await.unwrap());
+    let stored = crate::store::stored_disk(&m.database(), "d").unwrap();
+    assert_eq!(stored.unwrap(), moved);
+}
+
 /// Refused before anything is made: a node whose service doesn't answer,
 /// by name; a full pool; one without room; and while it moves, whatever
 /// would change the disk.

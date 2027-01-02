@@ -766,20 +766,20 @@ impl VmManager {
         }
         // Under the lock the mover's own writes take on this member.
         let _vms = self.vms.write().await;
-        let mut d = match self.images.get_disk(id) {
-            Ok(d) => d,
-            Err(crate::images::ImageError::NotFound(_)) => return Ok(false),
-            Err(e) => return Err(e.into()),
-        };
-        let Some(m) = d
-            .moving
-            .as_mut()
-            .filter(|m| m.operation.as_deref() == Some(operation) && !m.cancel_asked)
-        else {
+        // On the record as the store has it, in the write itself: the cached
+        // one may be from before an agent's switch, which writing it back
+        // would undo.
+        let asked = self.images.update_stored_disk(id, |d| {
+            let m = d
+                .moving
+                .as_mut()
+                .filter(|m| m.operation.as_deref() == Some(operation) && !m.cancel_asked)?;
+            m.cancel_asked = true;
+            Some(())
+        })?;
+        let Some(d) = asked else {
             return Ok(false);
         };
-        m.cancel_asked = true;
-        self.images.put_disk(&d)?;
         self.queue
             .add(crate::controller::queue::Key::Disk(d.id.clone()));
         Ok(true)
@@ -950,15 +950,14 @@ impl VmManager {
         let dest_node = (!dst.is_shared()).then(|| mover.clone());
         // What an earlier move left there is under this disk's name, and is
         // about to be removed (S54).
-        if let Some(l) = disk
-            .left_behind
-            .iter()
-            .find(|l| l.is_at(&dst.id, dest_node.as_deref()))
-        {
+        if let Some(l) = disk.left_behind.iter().find(|l| {
+            l.is_at(&dst.id, dest_node.as_deref())
+                || (l.datastore != dst.id && self.images.same_volume_ids(&l.datastore, &dst.id))
+        }) {
             return Err(ImageError::InUse(format!(
                 "disk {}'s old copy on datastore {} is still to be removed{}; try again once it is gone",
                 disk.name,
-                dst.name,
+                self.datastore_name(&l.datastore),
                 l.failed
                     .as_ref()
                     .map(|w| format!(" ({w})"))
