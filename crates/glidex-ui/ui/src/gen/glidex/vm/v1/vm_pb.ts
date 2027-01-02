@@ -550,7 +550,9 @@ export type Vm = Message<"glidex.vm.v1.Vm"> & {
 
   /**
    * Guest RAM in hugepages, and their size (`2M`, `1G`, `512M` on a
-   * 64K-page aarch64 host; absent: the node's default size).
+   * 64K-page aarch64 host; absent: the node's default size). Absent
+   * `hugepages`: not set, so a VM with PCI devices gets them when its node
+   * has them free; `page_kib` says what it got.
    *
    * @generated from field: optional bool hugepages = 28;
    */
@@ -883,7 +885,9 @@ export type VmJson = {
 
   /**
    * Guest RAM in hugepages, and their size (`2M`, `1G`, `512M` on a
-   * 64K-page aarch64 host; absent: the node's default size).
+   * 64K-page aarch64 host; absent: the node's default size). Absent
+   * `hugepages`: not set, so a VM with PCI devices gets them when its node
+   * has them free; `page_kib` says what it got.
    *
    * @generated from field: optional bool hugepages = 28;
    */
@@ -1651,6 +1655,9 @@ export type CreateVmRequest = Message<"glidex.vm.v1.CreateVmRequest"> & {
   networks: NetworkAttachment[];
 
   /**
+   * Guest RAM in hugepages. Absent, a VM with PCI devices gets them when
+   * its node has them free; `false` keeps ordinary memory.
+   *
    * @generated from field: optional bool hugepages = 19;
    */
   hugepages?: boolean | undefined;
@@ -1903,6 +1910,9 @@ export type CreateVmRequestJson = {
   networks?: NetworkAttachmentJson[];
 
   /**
+   * Guest RAM in hugepages. Absent, a VM with PCI devices gets them when
+   * its node has them free; `false` keeps ordinary memory.
+   *
    * @generated from field: optional bool hugepages = 19;
    */
   hugepages?: boolean;
@@ -2659,6 +2669,8 @@ export type VmChange = Message<"glidex.vm.v1.VmChange"> & {
   serviceAccount?: string | undefined;
 
   /**
+   * `false` keeps ordinary memory for a VM with PCI devices too.
+   *
    * @generated from field: bool hugepages = 9;
    */
   hugepages: boolean;
@@ -2797,6 +2809,8 @@ export type VmChangeJson = {
   service_account?: string;
 
   /**
+   * `false` keeps ordinary memory for a VM with PCI devices too.
+   *
    * @generated from field: bool hugepages = 9;
    */
   hugepages?: boolean;

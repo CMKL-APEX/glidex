@@ -2,7 +2,9 @@
 //! after that the VM stays (D6).
 
 use crate::cluster::config::SchedulerConfig;
-use crate::models::{CpuPolicy, NumaPolicy, SMALL_PAGE_KIB, Tristate, hugepage_size_name};
+use crate::models::{
+    CpuPolicy, GIB_PAGE_KIB, NumaPolicy, SMALL_PAGE_KIB, Tristate, hugepage_size_name,
+};
 use crate::node::{Node, NodePhase};
 use crate::topology::TopologySummary;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -21,6 +23,9 @@ pub struct Request {
     /// A vhost-user NIC: hugepages without asking, when the node has them
     /// to spare.
     pub vhost_user: bool,
+    /// VFIO devices, and hugepages not turned off: 1 GiB pages without
+    /// asking, else as `vhost_user` (spec/22-host-topology.md H36).
+    pub passthrough: bool,
     /// spec/22-host-topology.md H5 and H6.
     pub numa: NumaPolicy,
     pub cpu: CpuPolicy,
@@ -149,10 +154,34 @@ fn default_page_kib(n: &Node) -> u64 {
     }
 }
 
+/// The page size for the RAM of `req`, which asked for none, where
+/// `spare_mib` of each size are left and none larger than `most` may be
+/// taken. A passthrough VM gets 1 GiB pages when they cover its RAM: they
+/// are reserved for such VMs (H37), so they need no headroom. It and a
+/// vhost-user VM get 2 MiB pages when those cover its RAM plus a quarter (at
+/// least 256 MiB); else ordinary memory.
+fn implicit_page_kib(req: &Request, most: u64, spare_mib: impl Fn(u64) -> f64) -> u64 {
+    let mem = req.mem_mib;
+    if req.passthrough
+        && most >= GIB_PAGE_KIB
+        && mem.is_multiple_of(GIB_PAGE_KIB / 1024)
+        && spare_mib(GIB_PAGE_KIB) >= mem as f64
+    {
+        return GIB_PAGE_KIB;
+    }
+    if (req.passthrough || req.vhost_user)
+        && most >= 2048
+        && mem.is_multiple_of(2)
+        && spare_mib(2048) >= (mem + (mem / 4).max(256)) as f64
+    {
+        return 2048;
+    }
+    SMALL_PAGE_KIB
+}
+
 /// The page size guest RAM of `req` gets on `n` (spec/22-host-topology.md
 /// §8a.3), or why it can't: asked-for hugepages must fit what is left of
-/// the node's; a vhost-user VM gets 2 MiB pages when they cover its RAM
-/// plus a quarter (at least 256 MiB) to spare, else ordinary memory.
+/// the node's; else [`implicit_page_kib`].
 pub fn page_kib(n: &Node, load: &Load, req: &Request) -> Result<u64, String> {
     if req.hugepages {
         let kib = req.hugepage_kib.unwrap_or_else(|| default_page_kib(n));
@@ -175,13 +204,9 @@ pub fn page_kib(n: &Node, load: &Load, req: &Request) -> Result<u64, String> {
         }
         return Ok(kib);
     }
-    if req.vhost_user && req.mem_mib.is_multiple_of(2) {
-        let spare = hugepage_capacity(n, 2048).saturating_sub(load.hugepages_taken(2048));
-        if spare >= req.mem_mib + (req.mem_mib / 4).max(256) {
-            return Ok(2048);
-        }
-    }
-    Ok(SMALL_PAGE_KIB)
+    Ok(implicit_page_kib(req, GIB_PAGE_KIB, |kib| {
+        hugepage_capacity(n, kib).saturating_sub(load.hugepages_taken(kib)) as f64
+    }))
 }
 
 /// `count` devices of a pool, as the scheduler sees the request.
@@ -520,9 +545,35 @@ fn pick_cpus(
     }
 }
 
+/// What NUMA node `k` has of `page` hugepages, and what of them is taken:
+/// by VMs bound to it, and its part of what VMs bound to none hold. In MiB.
+fn numa_hugepages(t: &TopologySummary, k: u32, load: &Load, page: u64) -> (f64, f64) {
+    let pages = t.node(k).map_or(0, |x| x.pages(page));
+    let total_pages: u64 = t
+        .numa_nodes
+        .iter()
+        .map(|x| x.pages(page))
+        .sum::<u64>()
+        .max(1);
+    let bound: u64 = load
+        .numa_hugepage_mib
+        .values()
+        .filter_map(|m| m.get(&page))
+        .sum();
+    let taken = load
+        .numa_hugepage_mib
+        .get(&k)
+        .and_then(|m| m.get(&page))
+        .copied()
+        .unwrap_or(0) as f64
+        + load.hugepages_taken(page).saturating_sub(bound) as f64 * pages as f64
+            / total_pages as f64;
+    ((pages * page / 1024) as f64, taken)
+}
+
 /// How `req` fits on NUMA node `k` of `n`: the page size (implicit
-/// hugepages fall back to ordinary memory when the node lacks them) and the
-/// dedicated CPUs, or why not.
+/// hugepages are at most `page`, and fall back to a smaller size or ordinary
+/// memory when the node lacks them) and the dedicated CPUs, or why not.
 fn fit_on_numa(
     t: &TopologySummary,
     k: u32,
@@ -544,53 +595,27 @@ fn fit_on_numa(
     let mem_taken = load.numa_mem_mib.get(&k).copied().unwrap_or(0) as f64
         + load.mem_mib.saturating_sub(bound_mem) as f64 * share;
     let mem_cap = node.memory_mib as f64 * cfg.memory_overcommit;
-    let small_fits = mem_taken + req.mem_mib as f64 <= mem_cap;
-    let mut page = page;
-    let mut used = (mem_taken + req.mem_mib as f64) / mem_cap.max(1.0);
-    if page == SMALL_PAGE_KIB {
-        if !small_fits {
-            return Err(format!(
-                "NUMA node {k}: not enough memory ({mem_taken:.0} of {mem_cap:.0} MiB taken)"
-            ));
-        }
+    let page = if req.hugepages {
+        page
     } else {
-        let cap = (node.pages(page) * page / 1024) as f64;
-        let total_pages: u64 = t
-            .numa_nodes
-            .iter()
-            .map(|x| x.pages(page))
-            .sum::<u64>()
-            .max(1);
-        let bound: u64 = load
-            .numa_hugepage_mib
-            .values()
-            .filter_map(|m| m.get(&page))
-            .sum();
-        let taken_hp = load
-            .numa_hugepage_mib
-            .get(&k)
-            .and_then(|m| m.get(&page))
-            .copied()
-            .unwrap_or(0) as f64
-            + load.hugepages_taken(page).saturating_sub(bound) as f64 * node.pages(page) as f64
-                / total_pages as f64;
-        let spare = cap - taken_hp;
-        let fits = if req.hugepages {
-            spare >= req.mem_mib as f64
-        } else {
-            spare >= (req.mem_mib + (req.mem_mib / 4).max(256)) as f64
-        };
-        if fits {
-            used = (taken_hp + req.mem_mib as f64) / cap.max(1.0);
-        } else if !req.hugepages && small_fits {
-            page = SMALL_PAGE_KIB;
-        } else {
-            return Err(format!(
-                "NUMA node {k}: not enough {} hugepages ({taken_hp:.0} of {cap:.0} MiB taken)",
-                hugepage_size_name(page)
-            ));
-        }
+        implicit_page_kib(req, page, |kib| {
+            let (cap, taken) = numa_hugepages(t, k, load, kib);
+            cap - taken
+        })
+    };
+    let (what, cap, held) = if page == SMALL_PAGE_KIB {
+        ("memory".to_string(), mem_cap, mem_taken)
+    } else {
+        let (cap, held) = numa_hugepages(t, k, load, page);
+        (format!("{} hugepages", hugepage_size_name(page)), cap, held)
+    };
+    let after = held + req.mem_mib as f64;
+    if after > cap {
+        return Err(format!(
+            "NUMA node {k}: not enough {what} ({held:.0} of {cap:.0} MiB taken)"
+        ));
     }
+    let used = after / cap.max(1.0);
     let cpus = if req.cpu == CpuPolicy::Dedicated {
         let cores: Vec<&Vec<u32>> = node.cores.iter().collect();
         let isolated: BTreeSet<u32> = t.isolated.iter().copied().collect();
@@ -617,7 +642,8 @@ fn fit_on_numa(
 /// `aligned` (spec/27-gpu-vms.md §4): exactly the NUMA nodes of the VM's
 /// devices, its vCPUs and memory split between them by their device counts
 /// (largest remainder), each share fitting its node. One node: an ordinary
-/// fit there. No devices: as `preferred`.
+/// fit there. No devices: as `preferred`. Its memory is in pages of one size,
+/// so implicit hugepages are of a size every share can have.
 fn aligned_fit(
     t: &TopologySummary,
     load: &Load,
@@ -633,8 +659,6 @@ fn aligned_fit(
             None => return Err(format!("PCI device {addr} has no NUMA node")),
         }
     }
-    let mut taken = reserved_cpus(t);
-    taken.extend(load.dedicated.iter().copied());
     if by_node.is_empty() {
         return Err("aligned needs devices to align with".into());
     }
@@ -649,25 +673,33 @@ fn aligned_fit(
     let vcpus = split_by(req.vcpus as u64, &weights);
     let mems = split_by(req.mem_mib, &weights);
     let one = by_node.len() == 1;
-    let (mut pins, mut siblings, mut shares) = (Vec::new(), Vec::new(), Vec::new());
-    let mut page_used: Option<(u32, u64)> = None;
-    for (i, (k, devices)) in by_node.into_iter().enumerate() {
-        let mut sub = req.clone();
-        sub.vcpus = vcpus[i] as u32;
-        sub.mem_mib = mems[i];
-        let (p, cpus, _) = fit_on_numa(t, k, load, &sub, cfg, page, &taken)?;
-        if let Some((k0, p0)) = page_used
-            && p0 != p
-        {
-            return Err(format!(
-                "NUMA nodes {k0} and {k} would back its memory with different page sizes"
-            ));
+    // Each round takes a smaller size than the last, so this ends at
+    // ordinary memory if not before.
+    let mut page_kib = page;
+    let fits = loop {
+        let mut taken = reserved_cpus(t);
+        taken.extend(load.dedicated.iter().copied());
+        let mut fits = Vec::new();
+        for (i, k) in by_node.keys().enumerate() {
+            let mut sub = req.clone();
+            sub.vcpus = vcpus[i] as u32;
+            sub.mem_mib = mems[i];
+            let (p, cpus, _) = fit_on_numa(t, *k, load, &sub, cfg, page_kib, &taken)?;
+            taken.extend(cpus.iter().copied());
+            fits.push((p, cpus));
         }
-        page_used = Some((k, p));
+        let least = fits.iter().map(|(p, _)| *p).min().unwrap_or(page_kib);
+        if fits.iter().all(|(p, _)| *p == least) {
+            page_kib = least;
+            break fits;
+        }
+        page_kib = least;
+    };
+    let (mut pins, mut siblings, mut shares) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, ((k, devices), (_, cpus))) in by_node.into_iter().zip(fits).enumerate() {
         let n = (vcpus[i] as usize).min(cpus.len());
         pins.extend_from_slice(&cpus[..n]);
         siblings.extend_from_slice(&cpus[n..]);
-        taken.extend(cpus.iter().copied());
         shares.push(crate::models::NumaShare {
             node: k,
             vcpus: vcpus[i] as u32,
@@ -677,7 +709,6 @@ fn aligned_fit(
     }
     // vCPU i on cpus[i] in guest-node order; whole cores' siblings last.
     pins.extend(siblings);
-    let page_kib = page_used.map(|(_, p)| p).unwrap_or(page);
     Ok(if one {
         Fit {
             page_kib,
@@ -1783,6 +1814,113 @@ mod tests {
                 .page_kib,
             SMALL_PAGE_KIB
         );
+    }
+
+    /// `r` with a passthrough device, as `sched_request_for` makes it.
+    fn passthrough(mut r: Request, device: &str) -> Request {
+        r.vfio = vec![device.into()];
+        r.passthrough = true;
+        r
+    }
+
+    #[test]
+    fn passthrough_vms_get_1g_pages_then_2m_then_ordinary_memory() {
+        let page = |r: &Request, mut n: Node, load: Load| {
+            n.status.pci_devices = vec!["0000:41:00.0".into()];
+            schedule(r, &[(n, load)], &cfg()).unwrap().page_kib
+        };
+        let r = passthrough(req(1, 4096), "0000:41:00.0");
+        let of = |p2m, p1g| with_hugepages("a", 16384, p2m, p1g);
+        // All of the 1 GiB pages: they need no headroom.
+        assert_eq!(page(&r, of(4096, 4), Load::default()), GIB_PAGE_KIB);
+        // Too few of them: 2 MiB, with a quarter to spare, or ordinary memory.
+        assert_eq!(page(&r, of(2560, 3), Load::default()), 2048);
+        assert_eq!(page(&r, of(2559, 3), Load::default()), SMALL_PAGE_KIB);
+        assert_eq!(page(&r, of(0, 0), Load::default()), SMALL_PAGE_KIB);
+        // Held by another VM, running or not.
+        let held = loads_of(&[Placed {
+            node: "a".into(),
+            mem_mib: 1024,
+            page_kib: GIB_PAGE_KIB,
+            ..Default::default()
+        }]);
+        assert_eq!(page(&r, of(0, 4), held), SMALL_PAGE_KIB);
+        // Memory that isn't whole GiB.
+        let mut odd = r.clone();
+        odd.mem_mib = 4608;
+        assert_eq!(page(&odd, of(4096, 8), Load::default()), 2048);
+        assert_eq!(page(&odd, of(0, 8), Load::default()), SMALL_PAGE_KIB);
+        // `hugepages: false`, and a VM without devices.
+        let mut off = r.clone();
+        off.passthrough = false;
+        assert_eq!(page(&off, of(4096, 8), Load::default()), SMALL_PAGE_KIB);
+        let plain = req(1, 4096);
+        assert_eq!(page(&plain, of(4096, 8), Load::default()), SMALL_PAGE_KIB);
+        // vhost-user alone never takes the 1 GiB pages.
+        let mut vhost = plain;
+        vhost.vhost_user = true;
+        assert_eq!(page(&vhost, of(4096, 8), Load::default()), 2048);
+    }
+
+    #[test]
+    fn a_passthrough_vms_pages_come_from_its_devices_numa_node() {
+        let mut n = numa_node();
+        n.status.allocatable.hugepages =
+            [(GIB_PAGE_KIB.to_string(), 4), ("2048".into(), 4096)].into();
+        let t = n.status.topology.as_mut().unwrap();
+        t.numa_nodes[0].hugepages = [("2048".to_string(), 4096)].into();
+        t.numa_nodes[1].hugepages = [(GIB_PAGE_KIB.to_string(), 4)].into();
+        let at = |device: &str, load: &Load| {
+            let r = passthrough(
+                numa_req(2, 4096, NumaPolicy::Strict, CpuPolicy::Shared),
+                device,
+            );
+            let c = schedule(&r, &[(n.clone(), load.clone())], &cfg()).unwrap();
+            (c.numa_node, c.page_kib)
+        };
+        let none = Load::default();
+        assert_eq!(at("0000:41:00.0", &none), (Some(1), GIB_PAGE_KIB));
+        assert_eq!(at("0000:81:00.0", &none), (Some(0), 2048));
+        // Node 1's pages held: ordinary memory there, not node 0's pages.
+        let held = loads([Placed {
+            node: "numa".into(),
+            mem_mib: 1024,
+            page_kib: GIB_PAGE_KIB,
+            numa_node: Some(1),
+            ..Default::default()
+        }])
+        .remove("numa")
+        .unwrap();
+        assert_eq!(at("0000:41:00.0", &held), (Some(1), SMALL_PAGE_KIB));
+    }
+
+    #[test]
+    fn aligned_shares_take_the_largest_page_size_they_all_have() {
+        // 4 GiB over two NUMA nodes, with (2M, 1G) pages on each.
+        let place = |mem: u64, pages: [(u64, u64); 2]| {
+            let mut n = pool_node();
+            let t = n.status.topology.as_mut().unwrap();
+            for (x, (p2m, p1g)) in t.numa_nodes.iter_mut().zip(pages) {
+                x.hugepages = [("2048".to_string(), p2m), (GIB_PAGE_KIB.to_string(), p1g)].into();
+            }
+            n.status.allocatable.hugepages = [
+                ("2048".to_string(), pages[0].0 + pages[1].0),
+                (GIB_PAGE_KIB.to_string(), pages[0].1 + pages[1].1),
+            ]
+            .into();
+            let mut r = numa_req(4, mem, NumaPolicy::Aligned, CpuPolicy::Dedicated);
+            r.pools = vec![gpus(4, false)];
+            r.passthrough = true;
+            let c = schedule(&r, &[(n, Load::default())], &cfg()).unwrap();
+            assert_eq!((c.numa.len(), c.cpus.len()), (2, 4), "{c:?}");
+            c.page_kib
+        };
+        assert_eq!(place(4096, [(0, 2), (0, 2)]), GIB_PAGE_KIB);
+        // One node short of 1 GiB pages: what both have.
+        assert_eq!(place(4096, [(2048, 4), (2048, 0)]), 2048);
+        assert_eq!(place(4096, [(0, 4), (2048, 0)]), SMALL_PAGE_KIB);
+        // Whole GiB in all, but not in each share.
+        assert_eq!(place(3072, [(0, 4), (0, 4)]), SMALL_PAGE_KIB);
     }
 
     #[test]

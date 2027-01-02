@@ -1009,7 +1009,7 @@ impl VmManager {
             return k;
         }
         let c = vm.config();
-        if c.hugepages {
+        if c.wants_hugepages() {
             c.hugepage_size
                 .as_deref()
                 .and_then(crate::models::hugepage_size_kib)
@@ -1022,9 +1022,9 @@ impl VmManager {
     /// The page size to record for a VM of `config` on a standalone host,
     /// which runs no scheduler: asked-for hugepages in their size (the
     /// start check enforces that they are there); otherwise `None`, so the
-    /// node decides vhost-user hugepages at start from what is free.
+    /// node decides implicit hugepages at start from what is free.
     fn standalone_page_kib(&self, config: &VmConfig) -> Option<u64> {
-        if !config.hugepages {
+        if !config.wants_hugepages() {
             return None;
         }
         config
@@ -1135,7 +1135,8 @@ impl VmManager {
             numa_aligned: true,
             ..Default::default()
         };
-        if c.numa_policy.is_none() && c.cpu_policy.is_shared() && c.devices.is_empty() {
+        let plain = c.numa_policy.is_none() && c.cpu_policy.is_shared() && c.devices.is_empty();
+        if plain && !c.has_passthrough() {
             return Ok(fit);
         }
         let local = self.local_node_id();
@@ -1144,22 +1145,39 @@ impl VmManager {
             .into_iter()
             .find(|(n, _)| n.meta.id == local)
         else {
+            if plain {
+                return Ok(fit);
+            }
             return Err(VmManagerError::Network(NetError::Conflict(
                 "this host has no node record to place the VM by".into(),
             )));
         };
         let req = self.sched_request(vm, disks);
+        // 1 GiB pages are only ever taken through a placement, so they can be
+        // counted here; the node decides 2 MiB ones at start.
+        const GIB: u64 = crate::models::GIB_PAGE_KIB;
+        if req.passthrough
+            && crate::scheduler::page_kib(&n, &load, &req) == Ok(GIB)
+            && let Ok(f) = crate::scheduler::place_on(&n, &load, &req, &self.sched.load(), GIB)
+            && f.page_kib == GIB
+        {
+            return Ok(f);
+        }
+        if plain {
+            return Ok(fit);
+        }
         crate::scheduler::place_on(&n, &load, &req, &self.sched.load(), fit.page_kib)
             .map_err(|why| VmManagerError::Network(NetError::Conflict(why)))
     }
 
     /// Record `fit` in `vm`'s placement. `page_kib` stays unset on a
-    /// standalone host for ordinary or implicit pages (the node decides
-    /// vhost-user hugepages at start).
+    /// standalone host for ordinary memory (the node decides implicit 2 MiB
+    /// hugepages at start).
     fn apply_fit(&self, vm: &mut Vm, fit: crate::scheduler::Fit) {
         let standalone = self.cluster().is_none();
         let page = if standalone {
-            self.standalone_page_kib(vm.config())
+            (vm.config().wants_hugepages() || fit.page_kib != crate::models::SMALL_PAGE_KIB)
+                .then_some(fit.page_kib)
         } else {
             Some(fit.page_kib)
         };
@@ -1335,16 +1353,17 @@ impl VmManager {
             vcpus: c.vcpu_count as u32,
             mem_mib: c.mem_size_mib as u64,
             hypervisor: c.hypervisor.to_string(),
-            hugepages: c.hugepages,
+            hugepages: c.wants_hugepages(),
             hugepage_kib: c
                 .hugepage_size
                 .as_deref()
                 .and_then(crate::models::hugepage_size_kib),
-            vhost_user: c
-                .networks
-                .iter()
-                .filter_map(|a| nets.iter().find(|n| n.id == a.network))
-                .any(|n| n.port_type == glidex_ovs::vm_port::VmPortKind::VhostUser),
+            vhost_user: c.implicit_hugepages()
+                && c.networks
+                    .iter()
+                    .filter_map(|a| nets.iter().find(|n| n.id == a.network))
+                    .any(|n| n.port_type == glidex_ovs::vm_port::VmPortKind::VhostUser),
+            passthrough: c.implicit_hugepages() && c.has_passthrough(),
             numa: c.numa_policy,
             cpu: c.cpu_policy,
             pin,
@@ -2632,7 +2651,7 @@ impl VmManager {
                 "hugepage_size {size}: give a power of two of 64K or more, such as 2M or 1G"
             ))
         })?;
-        if !config.hugepages {
+        if !config.wants_hugepages() {
             return Err(invalid("hugepage_size needs hugepages"));
         }
         if !(config.mem_size_mib as u64).is_multiple_of((kib / 1024).max(1)) {
@@ -4109,7 +4128,7 @@ impl VmManager {
                 config.kernel_from_disk = f;
             }
             if let Some(h) = c.hugepages {
-                config.hugepages = h;
+                config.hugepages = Some(h);
             }
             if let Some(p) = c.numa_policy {
                 config.numa_policy = p;

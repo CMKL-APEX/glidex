@@ -279,7 +279,7 @@ fn sample_vm(
         .placement
         .as_ref()
         .and_then(|p| p.page_kib)
-        .map_or(c.hugepages, |k| k != crate::models::SMALL_PAGE_KIB);
+        .map_or(c.wants_hugepages(), |k| k != crate::models::SMALL_PAGE_KIB);
     let used_mib = u.memory_bytes / MIB
         + if in_hugepages {
             c.mem_size_mib as u64

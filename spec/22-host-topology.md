@@ -1270,6 +1270,14 @@ Forwarding. The control plane asks netd each time it reads the full
 tree; without netd, or with an older one, the warning is left out. Its
 host check is not run yet.
 
+**HT12** is in progress (H36–H38, #1035).
+
+| Spec | Code |
+|---|---|
+| H36: passthrough VMs get hugepages without asking | Built: `passthrough` in the scheduler's `Request`, `implicit_page_kib` (1 GiB, 2 MiB, 4 KiB) for the node and for each NUMA node, one size for all of an `aligned` VM's shares. `VmConfig.hugepages` tells "not set" from `false` (§17). |
+| Tests | Scheduler unit tests: each size and its limits, `hugepages: false`, a VM without devices, the devices' NUMA node, `aligned` shares. An API test on a standalone host: 1 GiB pages counted ahead, turned off at create and by an update. |
+| Not yet | H37 (`glidex-install --vm-hugepages`), H38 (`hugepages_short`); the host check (not run yet). |
+
 **HT11** is built and tested (H33–H35, §5.3b, issue #596; #597, #598,
 #601): netd's `switch_p2p` op (bit 6 of ACS Control only, on switch
 downstream ports, the earlier value kept in `acs_dt` and put back; a
@@ -1387,6 +1395,15 @@ Where HT2 differs from the design above, and why:
 - **Standalone hosts** (H8) run the same fit against their own node
   record; a `strict` VM that fits nowhere is refused with `409`. Their
   `page_kib` stays unset for ordinary or implicit pages (HT1b).
+- **Implicit hugepages for passthrough** (H36, HT12): `VmConfig.hugepages`
+  is now unset, `true` or `false`; a stored VM without it reads as unset,
+  which is what it was. An update can set `true` or `false`, not take the
+  field back to unset. `false` has no effect on a vhost-user VM without
+  devices, as before. A standalone host counts a passthrough VM's 1 GiB
+  pages at create and records them in `page_kib`; its 2 MiB pages are
+  decided at start, like a vhost-user VM's, now per NUMA node the VM is
+  bound to. An `aligned` VM whose NUMA nodes would give different implicit
+  sizes takes the smallest of them, where it used to be refused.
 - **Found on the way**: QEMU refused glidex's VFIO device ids
   (`_vfio_…`, which don't start with a letter), so VFIO passthrough never
   launched on QEMU. They are now `vfio_…` (04-hypervisors.md).

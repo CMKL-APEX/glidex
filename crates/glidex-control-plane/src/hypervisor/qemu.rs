@@ -198,7 +198,7 @@ impl LaunchSpec<'_> {
             args.push(b);
         };
 
-        let shared = needs_shared_memory(config) || config.hugepages;
+        let shared = needs_shared_memory(config) || config.wants_hugepages();
         // Bound to a host NUMA node (spec/22-host-topology.md §7.3), guest RAM
         // is the memdev of the guest's one NUMA node instead of the
         // machine's memory backend.
@@ -242,7 +242,7 @@ impl LaunchSpec<'_> {
             config.vcpu_count.to_string()
         };
         push(&mut args, "-smp", smp);
-        let hugetlb = match (config.hugepages, &config.hugepage_size) {
+        let hugetlb = match (config.wants_hugepages(), &config.hugepage_size) {
             (true, Some(size)) => format!(",hugetlb=on,hugetlbsize={size}"),
             (true, None) => ",hugetlb=on".into(),
             (false, _) => String::new(),
@@ -277,7 +277,7 @@ impl LaunchSpec<'_> {
                 format!(
                     "memory-backend-memfd,id=mem,size={}M,share=on{}{bind}",
                     config.mem_size_mib,
-                    match (config.hugepages, &config.hugepage_size) {
+                    match (config.wants_hugepages(), &config.hugepage_size) {
                         (true, Some(size)) => format!(",hugetlb=on,hugetlbsize={size}"),
                         (true, None) => ",hugetlb=on".into(),
                         (false, _) => String::new(),
@@ -1252,7 +1252,7 @@ mod tests {
             ["node,nodeid=0,cpus=0-3,memdev=mem"]
         );
         // Shared (hugepages) memory is bound the same way.
-        config.hugepages = true;
+        config.hugepages = Some(true);
         let args = spec(&config).args();
         assert_eq!(values(&args, "-machine"), ["q35"]);
         assert!(values(&args, "-object").contains(
@@ -1348,7 +1348,7 @@ mod tests {
             "each device once: {devices:?}"
         );
         // Shared memory: memfd backends, bound the same way.
-        config.hugepages = true;
+        config.hugepages = Some(true);
         let objects: Vec<String> = values(&spec(&config).args(), "-object")
             .iter()
             .map(|s| s.to_string())

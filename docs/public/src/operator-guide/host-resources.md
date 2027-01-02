@@ -203,6 +203,13 @@ minutes of a change). How they are counted:
 - **A VM with a vhost-user NIC** needs shared memory. It gets 2M pages
   without asking when the node has its memory plus a quarter (at least
   256 MiB) to spare, and ordinary memory otherwise.
+- **A VM with PCI devices** that doesn't set `hugepages` gets 1G pages
+  when its NUMA node has enough free for all of its memory and that is
+  a whole number of GiB. Else it follows the vhost-user rule above, on
+  its NUMA node. An aligned VM over several NUMA nodes gets the largest
+  size all of them have. No node is refused or preferred for its
+  hugepages. `hugepages: false` keeps ordinary memory: set it on VMs
+  that should leave 1G pages to others, or to software outside Glidex.
 - **The VM's `page_kib`** says what it got: 4 for ordinary memory, else
   the page size in KiB.
 - **Before a VM starts**, its node checks that enough pages of the size
@@ -210,8 +217,9 @@ minutes of a change). How they are counted:
   with the counts. Hugepages used outside Glidex show up this way.
 
 On a single host, Glidex records the size of asked-for hugepages but
-doesn't count them ahead; the check at start is what stops a VM. The
-size of vhost-user hugepages is decided at start too.
+doesn't count them ahead; the check at start is what stops a VM. The 1G
+pages of a VM with PCI devices are counted ahead, as on a cluster.
+Whether a VM gets 2M pages without asking is decided at start.
 
 <!-- TODO(verify): on a single host, do VMs with a NUMA or CPU policy have their hugepages counted against the NUMA node at create (standalone_fit)? -->
 

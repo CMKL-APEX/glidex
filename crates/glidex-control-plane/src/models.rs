@@ -184,9 +184,11 @@ pub struct VmConfig {
     /// Networks the VM's NICs attach to, in NIC order (spec §11.1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub networks: Vec<NetworkAttachment>,
-    /// Back guest RAM with hugepages (implies shared memory).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub hugepages: bool,
+    /// Back guest RAM with hugepages (implies shared memory). Unset: only
+    /// when its node has them to give a VM that gains from them
+    /// ([`Self::implicit_hugepages`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hugepages: Option<bool>,
     /// `2M` or `1G`: the hugepage size for `hugepages`; absent: the node's
     /// default size (spec/22-host-topology.md §8a.3). At launch, the size the
     /// scheduler counted.
@@ -269,6 +271,24 @@ impl VmConfig {
     /// Relative CPU weight for cgroup / pylond, defaulting to 100.
     pub fn effective_cpu_weight(&self) -> u32 {
         self.cpu_weight.unwrap_or(100)
+    }
+
+    /// Whether guest RAM in hugepages was asked for.
+    pub fn wants_hugepages(&self) -> bool {
+        self.hugepages == Some(true)
+    }
+
+    /// Whether it has VFIO devices, by path or from a pool: the hypervisor
+    /// then pins all of its memory.
+    pub fn has_passthrough(&self) -> bool {
+        !self.vfio_devices.is_empty() || !self.devices.is_empty()
+    }
+
+    /// Whether it may get hugepages without asking. A passthrough VM's
+    /// `hugepages: false` keeps ordinary memory (spec/22-host-topology.md
+    /// H36).
+    pub fn implicit_hugepages(&self) -> bool {
+        !self.wants_hugepages() && !(self.has_passthrough() && self.hugepages == Some(false))
     }
 
     /// True if the VM is configured to scale elastically.
@@ -431,6 +451,9 @@ impl Placement {
 
 /// KiB of ordinary memory pages.
 pub const SMALL_PAGE_KIB: u64 = 4;
+
+/// KiB of a 1 GiB hugepage.
+pub const GIB_PAGE_KIB: u64 = 1_048_576;
 
 /// `count` devices of pool `pool` (spec/22-host-topology.md §6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
