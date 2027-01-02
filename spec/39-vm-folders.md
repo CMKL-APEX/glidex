@@ -1,7 +1,7 @@
 # VM folders and packages
 
-Status: **draft** (2027-01-02); nothing is built. Three points are settled
-(D1, D2, D7); the other decisions are proposals, and §9 has the open
+Status: **draft** (2027-01-02); nothing is built. D1, D2, D7 and D14–D16
+are settled; the other decisions are proposals, and §9 has the open
 questions. Extends [24-storage.md](24-storage.md) (what a shared datastore
 holds, and re-placing VMs, §9), [32-live-migration.md](32-live-migration.md)
 §5 (what can migrate), [04-hypervisors.md](04-hypervisors.md) (the UEFI
@@ -72,6 +72,9 @@ Non-goals:
 | D11 | **Import is a create, with the importer's rights.** Everything the package asks for is checked as if the importer had typed it. A package can't name a host path or a PCI address. | A package is a file from outside. It must give its importer nothing they couldn't have had. |
 | D12 | **A package leaves out the seed unless asked** (`--with-seed`), and never holds a glidex credential, token or key. It lists what it left out. | Seeds often hold passwords and tokens. The disks may hold secrets too, and the guide says so. |
 | D13 | **Moving a VM to another cluster is an export, an import, then a delete of the source**, each asked for by a person. | The two clusters don't know each other. Nothing is removed until someone has seen the new VM work. |
+| D14 | (Settled 2027-01-02, Q1.) **Whoever may create a VM in a project may give it a seed of their own, uploaded from their machine.** It doesn't need `useHostPath`. Kernels, initramfs and firmware given as files still do. | The hypervisor reads the seed as a raw, read-only disk, and the guest is the user's own. A path on the server could name any file glidex can read; an upload can't. |
+| D15 | (Settled 2027-01-02, Q3.) **Only a `system-admin` imports by reference**, until the check in §7 has been tried on a real hyperstor. | The import reads a volume another cluster made. A mistake there would show one project's data to another. |
+| D16 | (Settled 2027-01-02, Q4.) **Glidex doesn't encrypt packages.** | People can encrypt the file with a tool they trust, and glidex then has no keys to keep or lose. |
 
 ## 3. The folder
 
@@ -108,10 +111,13 @@ says so (`FolderUnreachable`), and names the datastore.
 
 ## 4. Creating and placing VMs
 
-- **Create.** `--cloud-init FILE`, `--kernel PATH`, `--initrd PATH` and
-  `--firmware PATH` stay. They name files on the server, need
-  `useHostPath` as today, and are copied (D6). The create fails if a file
-  can't be read. A host-path root disk is unchanged.
+- **Create.** `--cloud-init FILE` names a file on the user's machine, which
+  gxctl uploads (D14); so does the web UI's form. Over the API,
+  `cloud_init_path` still names a file on the server and needs
+  `useHostPath`. `--kernel PATH`, `--initrd PATH` and `--firmware PATH` name
+  files on the server and need `useHostPath`, as today. All are copied
+  (D6), and the create fails if one can't be read. A host-path root disk is
+  unchanged.
 - **The scheduler** treats the folder's datastore as it does a disk's: only
   nodes that reach it are considered.
 - **`place`** takes a folder on a shared datastore to any node that reaches
@@ -213,7 +219,7 @@ no volume with snapshots), and the space it holds is the source's.
 | A package with a harmful disk image | The confined check, as for uploads: no backing file, no data file, a limit on size. |
 | File names that climb out of the folder | Only the names of §3 and §5 are accepted. |
 | A package that asks for more than its importer may have | D11. |
-| Secrets in a package | D12. A package with disks must be kept as the disks are. Packages aren't encrypted (§9, Q4). |
+| Secrets in a package | D12. A package with disks must be kept as the disks are. Packages aren't encrypted (D16). |
 
 **A package with a reference is a key to the disk's data** until its
 snapshot is deleted. The guide says so.
@@ -224,7 +230,7 @@ New actions:
 |---|---|---|
 | `exportVm` | the VM | the project's owners: it takes a whole disk out of the project |
 | `importVm` | the project | its editors, who also need `createVm`, `createDisk` and `useDatastore` |
-| `importVmReference` | the datastore | `system-admin` at first (§9, Q3) |
+| `importVmReference` | the datastore | `system-admin` (D15) |
 
 Both operations are audited, with the package's SHA-256 and its disks'
 kinds.
@@ -248,18 +254,19 @@ that comes with VF1, and VF3's operations likewise (34-operations.md D32).
 
 ## 9. Open questions
 
-| # | Question | Proposed |
+| # | Question | Answer, or what is proposed |
 |---|---|---|
-| Q1 | May a user without `useHostPath` give a seed, uploaded from their own machine? Today only an administrator can. | Yes, for the seed only, with `createVm`. The hypervisor reads it as a raw, read-only disk, and the guest is the user's own. |
+| Q1 | May a user without `useHostPath` give a seed, uploaded from their own machine? | **Answered** (owner, 2027-01-02): yes, for the seed only (D14). |
 | Q2 | Should a host path still be possible without copying it? | No, except the root disk. |
-| Q3 | Who may import by reference? | `system-admin` at first. Editors once the check in §7 has been tried on a real hyperstor. |
-| Q4 | Should packages be encrypted? | Not in glidex. Encrypt the file with the tool of your choice. |
+| Q3 | Who may import by reference? | **Answered** (owner, 2027-01-02): a `system-admin`, for now (D15). |
+| Q4 | Should packages be encrypted? | **Answered** (owner, 2027-01-02): not by glidex (D16). |
 | Q5 | Export a running VM? | Later, for VMs whose disks are all on hyperstor: a group snapshot, as after a power cut. |
 | Q6 | A copy of a VM within one cluster? | Later, from the same steps, without a package. |
 
 ## 10. Tests and checks
 
-- **VF1:** a VM with a seed, placed on another node, starts with the same
+- **VF1:** an editor without `useHostPath` uploads a seed, and is refused a
+  path on the server and a seed over the limit; a VM with a seed, placed on another node, starts with the same
   seed (two nodes, one shared directory); UEFI variables follow; each
   refusal of §4; `adopt-files` on an old record; a folder whose datastore
   goes away and comes back; the folder gone after a delete, and after one
