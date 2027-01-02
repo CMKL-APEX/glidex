@@ -124,6 +124,7 @@ glidex-control-plane`; its VMs keep running.
 | `this host is a cluster agent: it has no local API` | Expected on an agent. Use a server: `gxctl auth login --url https://<server>:8841` (this works on the agent itself). |
 | `no current profile; choose one with --profile` | The current profile was removed (`auth profiles remove`) and others remain. | `gxctl --profile <other> auth use <other>`. |
 | `unauthenticated` over TCP | No token, or an expired one. `gxctl login --oidc` or `--token`, or `gxctl auth login`. |
+| `this action needs a recent login` (`reauth_required`), even right after logging in | The login is an API token (`--pam-user`, `--oidc` or `--token`), which doesn't count as recent, or the web sign-in that approved it is more than ten minutes old. Sign out of the web UI, run `gxctl auth login --directory`, sign in at the link and approve it. |
 | A TLS or certificate error over TCP | See [Certificate fingerprints](#certificate-fingerprints). |
 
 ## The web UI

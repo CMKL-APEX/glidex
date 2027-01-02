@@ -297,6 +297,16 @@ impl Failure {
     }
 }
 
+/// What to do about `reauth_required`. Only a directory login carries the
+/// time of the web sign-in that approved it; a personal token acting as
+/// its owner never counts as a recent login (spec/11-security.md §7.5), so
+/// repeating `--pam-user` or `--oidc` would not help. Plain `auth login`
+/// would not either: it reuses the profile's saved login.
+pub const RECENT_LOGIN_HINT: &str = "\n  \
+    Sign out of the web UI, run `gxctl auth login --directory`, then sign in at the link it prints and approve it\n  \
+    (add the directory's ID and --via if you logged in with them).\n  \
+    A --pam-user, --oidc or --token login doesn't count as recent, however new it is.";
+
 /// Render an error response (`{"error": code, "message": …, "details": …}`)
 /// for people. `tcp`: whether `gxctl login` would help.
 pub fn render_error(status: StatusCode, body: &[u8], tcp: bool) -> Failure {
@@ -326,9 +336,9 @@ pub fn render_error(status: StatusCode, body: &[u8], tcp: bool) -> Failure {
     let mut msg = match (status, code.as_deref()) {
         (StatusCode::UNAUTHORIZED, Some("reauth_required")) => {
             format!(
-                "log in again: {}{}",
+                "{} (reauth_required){}",
                 message,
-                if tcp { " (gxctl login)" } else { "" }
+                if tcp { RECENT_LOGIN_HINT } else { "" }
             )
         }
         (StatusCode::UNAUTHORIZED, Some("unauthenticated")) if tcp => {
@@ -1403,9 +1413,18 @@ mod tests {
             true,
         );
         assert!(
-            e.message.starts_with("log in again: needs a recent login"),
+            e.message
+                .starts_with("needs a recent login (reauth_required)\n")
+                && e.message.contains("`gxctl auth login --directory`"),
             "{e}"
         );
+        // The host's own socket has no login to repeat.
+        let e = render_error(
+            StatusCode::UNAUTHORIZED,
+            &body("reauth_required", "needs a recent login"),
+            false,
+        );
+        assert_eq!(e.message, "needs a recent login (reauth_required)");
         let e = render_error(
             StatusCode::UNAUTHORIZED,
             &body("unauthenticated", "authentication required"),

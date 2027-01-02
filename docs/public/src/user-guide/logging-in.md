@@ -293,6 +293,15 @@ at most; 30 to 90 days in all, as the operator's sign-in providers
 allow), and ends when you or an administrator end your sessions, when
 your account is disabled, or at `gxctl auth logout`.
 
+Some sensitive actions, such as deleting a tenant or giving a directory
+role, need a login from the last ten minutes, and answer
+`reauth_required` otherwise. From another machine, only a `--directory`
+login can count: its age is that of the web sign-in that approved it. So
+sign out of the web UI, run `gxctl auth login --directory` again, sign in
+at the link and approve it. A `--pam-user` or `--oidc` login is an API
+token, which doesn't count as recent however new it is. `gxctl` on the
+host's own socket always does.
+
 - `--connector <id>` picks one of several sign-in providers. A Google
   provider works with `--oidc` only if the operator set it up for
   device logins; otherwise it answers `device_flow_unsupported`.
