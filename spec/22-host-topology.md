@@ -1276,7 +1276,9 @@ host check is not run yet.
 |---|---|
 | H36: passthrough VMs get hugepages without asking | Built: `passthrough` in the scheduler's `Request`, `implicit_page_kib` (1 GiB, 2 MiB, 4 KiB) for the node and for each NUMA node, one size for all of an `aligned` VM's shares. `VmConfig.hugepages` tells "not set" from `false` (§17). |
 | Tests | Scheduler unit tests: each size and its limits, `hugepages: false`, a VM without devices, the devices' NUMA node, `aligned` shares. An API test on a standalone host: 1 GiB pages counted ahead, turned off at create and by an update. |
-| Not yet | H37 (`glidex-install --vm-hugepages`), H38 (`hugepages_short`); the host check (not run yet). |
+| H37: 1 GiB pages reserved at boot | Built: `glidex-install --vm-hugepages` (`vm_hugepages.rs` in `glidex-ovs`). Refused before any change: a NUMA node the host lacks, as many pages as a node has memory, a kernel before 5.16, no 1 GiB pages, no `update-grub`. Not saved in `install.conf`: the drop-in keeps the counts. The uninstaller removes it. |
+| Installer tests | The argument and its refusals, the drop-in's text read back, the host's limits, the option not saved, the uninstaller's steps. |
+| Not yet | H38 (`hugepages_short`); the host check (not run yet), which also covers writing the drop-in and `update-grub`. |
 
 **HT11** is built and tested (H33–H35, §5.3b, issue #596; #597, #598,
 #601): netd's `switch_p2p` op (bit 6 of ACS Control only, on switch

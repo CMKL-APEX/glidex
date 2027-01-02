@@ -222,6 +222,7 @@ fn main() -> Result<()> {
     );
     print_plan(&opts, &platform);
     check_pylon_arch(&opts, &platform)?;
+    check_vm_hugepages(&opts)?;
 
     install_system_packages(&opts, &platform)?;
     // Before any change, like the packages check (D4).
@@ -260,6 +261,7 @@ fn main() -> Result<()> {
     if opts.networking {
         setup_networking(&opts, &changed)?;
     }
+    setup_vm_hugepages(&opts)?;
     let mut tailscale_on = false;
     if opts.services {
         install_service_config(&opts, &mut changed)?;
@@ -948,6 +950,10 @@ struct Options {
     /// `--release-hugepages` (kernel profile): give back the hugepages an
     /// earlier dpdk profile reserved. Never saved.
     release_hugepages: bool,
+    /// `--vm-hugepages 1G=NODE:COUNT[,...]`: 1 GiB pages to reserve at boot
+    /// (spec/22-host-topology.md H37); empty for `none`. Never saved: the
+    /// drop-in keeps them, and without the flag it is left alone.
+    vm_hugepages: Option<glidex_ovs::vm_hugepages::Counts>,
     /// `--gxctl-default-url URL`: the server a bare `gxctl auth login`
     /// offers on this host (spec/17-gxctl-auth.md A16), written to
     /// /etc/glidex/gxctl.json. Never saved: without it the file is left
@@ -1082,6 +1088,7 @@ impl Default for Options {
             pmd_cpu_mask: None,
             allow_ovs_restart: false,
             release_hugepages: false,
+            vm_hugepages: None,
             gxctl_default_url: None,
             ovn: true,
             join: None,
@@ -1152,6 +1159,15 @@ impl Options {
                 }
                 "--allow-ovs-restart" => o.allow_ovs_restart = true,
                 "--release-hugepages" => o.release_hugepages = true,
+                "--vm-hugepages" => {
+                    let v = value("--vm-hugepages")?;
+                    o.vm_hugepages = Some(if v == "none" {
+                        Default::default()
+                    } else {
+                        glidex_ovs::vm_hugepages::parse_arg(&v)
+                            .map_err(|e| anyhow::anyhow!("--vm-hugepages {v}: {e}"))?
+                    });
+                }
                 "--gxctl-default-url" => {
                     let u = value("--gxctl-default-url")?;
                     if !u.starts_with("https://") {
@@ -1338,6 +1354,10 @@ fn print_help() {
          \x20                            what turns DPDK off when going back to the kernel profile)\n\
          \x20     --release-hugepages    kernel profile: give back the hugepages an earlier dpdk\n\
          \x20                            profile reserved (kept by default)\n\
+         \x20     --vm-hugepages 1G=NODE:COUNT[,NODE:COUNT...]  reserve 1 GiB pages for VMs on\n\
+         \x20                            these NUMA nodes at boot (a GRUB drop-in; takes effect\n\
+         \x20                            at the next reboot, which is yours to do)\n\
+         \x20     --vm-hugepages none    stop reserving them, from the next reboot\n\
          \x20     --gxctl-default-url URL  the server a bare `gxctl auth login` offers on this host\n\
          \x20                            (/etc/glidex/gxctl.json; not saved for re-runs)\n\
          \x20     --no-ovn               skip OVN (cluster networks need it; default: installed,\n\
@@ -3928,6 +3948,81 @@ fn setup_boot_devices(opts: &Options) -> Result<()> {
     Ok(())
 }
 
+/// Refuse a `--vm-hugepages` this host can't reserve, before any change.
+fn check_vm_hugepages(opts: &Options) -> Result<()> {
+    use glidex_ovs::vm_hugepages::{MIN_KERNEL, check, kernel_supports, node_memory_kib};
+    let Some(counts) = opts.vm_hugepages.as_ref().filter(|c| !c.is_empty()) else {
+        return Ok(());
+    };
+    if !tool_present("update-grub") {
+        bail!(
+            "--vm-hugepages needs update-grub, which this host lacks: add `hugepagesz=1G \
+             hugepages=NODE:COUNT,...` to its kernel command line yourself"
+        );
+    }
+    let release = read_sysctl("kernel.osrelease").unwrap_or_default();
+    if !kernel_supports(&release) {
+        bail!(
+            "--vm-hugepages: pages per NUMA node need Linux {}.{} or later (this is {release})",
+            MIN_KERNEL.0,
+            MIN_KERNEL.1
+        );
+    }
+    if !Path::new("/sys/kernel/mm/hugepages/hugepages-1048576kB").exists() {
+        bail!("--vm-hugepages: this host's CPU or kernel has no 1 GiB pages");
+    }
+    let memory = counts
+        .keys()
+        .filter_map(|k| {
+            let path = format!("/sys/devices/system/node/node{k}/meminfo");
+            Some((*k, node_memory_kib(&fs::read_to_string(path).ok()?)?))
+        })
+        .collect();
+    check(counts, &memory).map_err(|e| anyhow::anyhow!("--vm-hugepages: {e}"))
+}
+
+/// Write or remove the GRUB drop-in that reserves 1 GiB pages for VMs
+/// (spec/22-host-topology.md H37). Only the next boot changes the pool.
+fn setup_vm_hugepages(opts: &Options) -> Result<()> {
+    use glidex_ovs::vm_hugepages::{GRUB_DROPIN, render_dropin};
+    let Some(counts) = &opts.vm_hugepages else {
+        return Ok(());
+    };
+    section("Hugepages for VMs");
+    if counts.is_empty() {
+        if !Path::new(GRUB_DROPIN).exists() {
+            println!("{} glidex reserves no 1G pages", "Note:".yellow());
+            return Ok(());
+        }
+        sudo(&argv(&["rm", "-f", GRUB_DROPIN]))?;
+        println!("{} {}", "Removed:".green(), GRUB_DROPIN);
+    } else {
+        // The kernel takes the first count for a size and ignores the next.
+        let elsewhere = !Path::new(GRUB_DROPIN).exists()
+            && fs::read_to_string("/proc/cmdline").is_ok_and(|c| c.contains("hugepagesz=1G"));
+        if write_if_changed(GRUB_DROPIN, &render_dropin(counts))? {
+            println!("{} {}", "Updated:".green(), GRUB_DROPIN);
+        }
+        for (node, n) in counts {
+            println!("  NUMA node {node}: {n} pages of 1 GiB");
+        }
+        if elsewhere {
+            println!(
+                "{} the kernel command line reserves 1G pages already; remove that \
+                 setting, or the kernel ignores this one",
+                "Warning:".yellow()
+            );
+        }
+    }
+    // Also with the drop-in unchanged: an earlier run may have failed here.
+    sudo(&argv(&["update-grub"]))?;
+    println!(
+        "{} at the next reboot; the installer doesn't reboot",
+        "Applies:".green()
+    );
+    Ok(())
+}
+
 /// What claims the boot devices before their host drivers load (G20).
 struct ClaimFiles {
     /// The host drivers they are claimed from.
@@ -5630,6 +5725,23 @@ mod tests {
         .unwrap();
         assert_eq!(back.ovs_profile, OvsProfile::Kernel);
         assert!(back.release_hugepages);
+    }
+
+    /// `--vm-hugepages` is kept by its drop-in, not by install.conf.
+    #[test]
+    fn vm_hugepages_are_counts_or_none_and_not_saved() {
+        let parse = |v: &str| Options::parse(None, &args(&["--vm-hugepages", v]));
+        let o = parse("1G=5:32,7:16").unwrap();
+        assert_eq!(o.vm_hugepages, Some([(5, 32), (7, 16)].into()));
+        assert_eq!(o.render(), Options::default().render());
+        assert_eq!(
+            parse("none").unwrap().vm_hugepages,
+            Some(Default::default())
+        );
+        assert_eq!(Options::default().vm_hugepages, None, "left alone");
+        let e = parse("1G=32").unwrap_err().to_string();
+        assert!(e.contains("--vm-hugepages 1G=32:"), "{e}");
+        assert!(Options::parse(None, &args(&["--vm-hugepages"])).is_err());
     }
 
     #[test]

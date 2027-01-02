@@ -174,12 +174,23 @@ When no NUMA node has enough free CPUs, the reason says so
 ## Hugepages
 
 Hugepages are their own resource, counted per node and page size.
-Glidex doesn't reserve them; the kernel does, at boot or later:
+Glidex never changes the pool while the host runs. Reserve 1G pages at
+boot, before memory fragments, with the installer; it writes them to the
+kernel command line, and they are there after the next reboot:
 
-```text
-# kernel command line: reserve 1G pages at boot, before memory fragments
-default_hugepagesz=1G hugepagesz=1G hugepages=64
+```bash
+# 32 pages of 1G on each of NUMA nodes 5 and 7
+cargo run -p glidex-install -- --vm-hugepages 1G=5:32,7:32
+# reserve none any more, from the next reboot
+cargo run -p glidex-install -- --vm-hugepages none
 ```
+
+Give the nodes that hold the devices about what their VMs need. Reserved
+pages are memory nothing else can use, so leave each node enough for the
+host and for VMs on ordinary memory. On a host without `update-grub`, add
+`hugepagesz=1G hugepages=5:32,7:32` to the kernel command line yourself.
+
+2M pages can be reserved at run time:
 
 ```bash
 # 2M pages, at run time, on NUMA node 1
