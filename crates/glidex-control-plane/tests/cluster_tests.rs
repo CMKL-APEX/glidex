@@ -6293,6 +6293,23 @@ async fn a_vm_on_shared_disks_is_placed_again_when_stopped_or_lost() {
         assert_eq!(s, StatusCode::CREATED, "{v}");
         break;
     }
+    // The home of VM folders is a shared directory here, not each node's own
+    // (spec/39-vm-folders.md D17).
+    let own = root.join(format!("own-{}", uuid::Uuid::new_v4().simple()));
+    let own = json!({ "name": "own", "path": own, "driver": "DATASTORE_DRIVER_DIR", "default_for_vms": true });
+    let (s, v) = call(&server, "POST", "/datastores", Some(own), &[]).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("shared-dir"), "{v}");
+    let (s, v) = call(
+        &server,
+        "PATCH",
+        "/datastores/nfs-move",
+        Some(json!({ "default_for_vms": true })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["datastore"]["default_for_vms"], true, "{v}");
     wait_for("both nodes reaching it", || async {
         let (_, v) = call(&server, "GET", "/datastores/nfs-move", None, &[]).await;
         v["datastore"]["node_status"]

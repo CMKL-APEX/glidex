@@ -313,6 +313,7 @@ mod tests {
             },
             nodes: Vec::new(),
             default_for_disks: false,
+            default_for_vms: false,
             overcommit: true,
             created_at: 0,
         }

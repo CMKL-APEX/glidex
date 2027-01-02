@@ -39,6 +39,10 @@ pub struct Datastore {
     /// most one datastore has it, and with none `local` is the default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default_for_disks: bool,
+    /// New VMs' folders go here (spec/39-vm-folders.md §3); at most one
+    /// datastore has it, and there may be none (D17).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_for_vms: bool,
     /// Disks may promise more than the free space (thin, like qcow2 files).
     /// Off: a disk is refused when it doesn't fit (spec/24-storage.md §5.2).
     #[serde(default = "yes")]
@@ -201,6 +205,7 @@ impl Datastore {
             },
             nodes: Vec::new(),
             default_for_disks: false,
+            default_for_vms: false,
             overcommit: true,
             created_at: 0,
         }
@@ -364,6 +369,12 @@ pub fn default_for_disks(db: &Db) -> Result<Datastore, DatastoreError> {
         .unwrap_or_else(Datastore::local))
 }
 
+/// The datastore set as the home of new VMs' folders, if any
+/// (spec/39-vm-folders.md §3).
+pub fn default_for_vms(db: &Db) -> Result<Option<Datastore>, DatastoreError> {
+    Ok(stored(db)?.into_iter().find(|d| d.default_for_vms))
+}
+
 /// Syntax only: absolute, UTF-8, no `..`, under `root` (S11, S14).
 pub fn check_path(path: &str, root: &Path) -> Result<(), DatastoreError> {
     let p = Path::new(path);
@@ -393,6 +404,16 @@ fn validate(ds: &Datastore, others: &[Datastore], root: &Path) -> Result<(), Dat
             "a datastore named {} already exists",
             ds.name
         )));
+    }
+    if ds.default_for_vms
+        && !matches!(
+            ds.driver,
+            DriverSpec::Dir { .. } | DriverSpec::SharedDir { .. }
+        )
+    {
+        return Err(DatastoreError::Invalid(
+            "VM folders are files: their home is a directory datastore (dir or shared-dir)".into(),
+        ));
     }
     if let DriverSpec::Hyperstor { api, map, .. } = &ds.driver {
         if api.is_empty()
@@ -430,8 +451,8 @@ fn validate(ds: &Datastore, others: &[Datastore], root: &Path) -> Result<(), Dat
     Ok(())
 }
 
-/// Write `ds` (new or changed). Making it the default for disks takes that
-/// from any other, in the same write.
+/// Write `ds` (new or changed). Making it the default for disks, or the
+/// home of VM folders, takes that from any other, in the same write.
 pub fn put(db: &Db, ds: &Datastore, root: &Path) -> Result<(), DatastoreError> {
     db.write(Origin::Api, |tx| -> Result<(), DatastoreError> {
         let mut t = tx.open_table(TableId::Datastores.definition())?;
@@ -443,12 +464,12 @@ pub fn put(db: &Db, ds: &Datastore, root: &Path) -> Result<(), DatastoreError> {
         let mut all = vec![Datastore::local()];
         all.extend(others.iter().cloned());
         validate(ds, &all, root)?;
-        if ds.default_for_disks {
-            for mut o in others
-                .into_iter()
-                .filter(|o| o.id != ds.id && o.default_for_disks)
-            {
-                o.default_for_disks = false;
+        for mut o in others.into_iter().filter(|o| o.id != ds.id) {
+            let disks = ds.default_for_disks && o.default_for_disks;
+            let vms = ds.default_for_vms && o.default_for_vms;
+            if disks || vms {
+                o.default_for_disks &= !disks;
+                o.default_for_vms &= !vms;
                 t.insert(o.id.as_str(), serde_json::to_vec(&o)?.as_slice())?;
             }
         }

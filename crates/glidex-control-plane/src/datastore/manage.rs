@@ -27,6 +27,7 @@ pub struct NewDatastore {
     /// Node ids or names; empty: every node.
     pub nodes: Vec<String>,
     pub default_for_disks: bool,
+    pub default_for_vms: bool,
     pub overcommit: Option<bool>,
     /// One filesystem every node mounts (`shared-dir`), else each node's
     /// own directory (`dir`).
@@ -58,6 +59,7 @@ pub struct DatastoreChanges {
     pub node_paths: Option<BTreeMap<String, String>>,
     pub nodes: Option<Vec<String>>,
     pub default_for_disks: Option<bool>,
+    pub default_for_vms: Option<bool>,
     pub overcommit: Option<bool>,
     /// A hyperstor datastore's management UI; `Some(None)` clears it.
     pub mgmt_url: Option<Option<String>>,
@@ -92,6 +94,19 @@ impl VmManager {
             is_default,
             node_names,
         }
+    }
+
+    /// In a cluster the home of VM folders is a shared directory: another
+    /// node couldn't reach a folder on one node's own
+    /// (spec/39-vm-folders.md D17).
+    fn check_vms_home(&self, ds: &Datastore) -> Result<(), DatastoreError> {
+        if ds.default_for_vms && self.cluster().is_some() && !ds.holds_image_files() {
+            return Err(DatastoreError::Invalid(format!(
+                "{}: in a cluster the home of VM folders is a shared-dir datastore",
+                ds.name
+            )));
+        }
+        Ok(())
     }
 
     pub fn list_datastores(&self) -> Result<Vec<DatastoreView>, VmManagerError> {
@@ -248,10 +263,14 @@ impl VmManager {
             },
             nodes: self.node_ids(&req.nodes)?,
             default_for_disks: req.default_for_disks,
+            default_for_vms: req.default_for_vms,
             overcommit: req.overcommit.unwrap_or(true),
             created_at: crate::tenancy::now(),
         };
-        if let Err(e) = record::put(&self.database(), &ds, &record::root()) {
+        if let Err(e) = self
+            .check_vms_home(&ds)
+            .and_then(|()| record::put(&self.database(), &ds, &record::root()))
+        {
             if ds.driver.is_hyperstor() {
                 self.forget_hyperstor_key(&id);
             }
@@ -520,6 +539,10 @@ impl VmManager {
         }
         if let Some(v) = ch.default_for_disks {
             ds.default_for_disks = v;
+        }
+        if let Some(v) = ch.default_for_vms {
+            ds.default_for_vms = v;
+            self.check_vms_home(&ds)?;
         }
         if let Some(v) = ch.overcommit {
             ds.overcommit = v;

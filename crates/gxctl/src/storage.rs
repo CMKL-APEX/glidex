@@ -1401,7 +1401,7 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
 
 // ---- datastores (spec/24-storage.md §13) -------------------------------------
 
-const DATASTORE_USAGE: &str = "Usage: datastore list | show <datastore> | create <name> (--path P [--shared] | --lvm VG/POOL | --hyperstor API[,API...] --pool N --token-file F [--mgmt-url URL]) [--node-path NODE=P]... [--nodes N,M] [--default] [--no-overcommit] | set <datastore> [--node-path NODE=P]... [--nodes N,M | --all-nodes] [--default | --no-default] [--overcommit | --no-overcommit] [--mgmt-url URL] [--hyperstor API[,API...]] | rm <datastore> | host-token <datastore> --node NODE [--ttl SECS]";
+const DATASTORE_USAGE: &str = "Usage: datastore list | show <datastore> | create <name> (--path P [--shared] | --lvm VG/POOL | --hyperstor API[,API...] --pool N --token-file F [--mgmt-url URL]) [--node-path NODE=P]... [--nodes N,M] [--default] [--vm-folders] [--no-overcommit] | set <datastore> [--node-path NODE=P]... [--nodes N,M | --all-nodes] [--default | --no-default] [--vm-folders | --no-vm-folders] [--overcommit | --no-overcommit] [--mgmt-url URL] [--hyperstor API[,API...]] | rm <datastore> | host-token <datastore> --node NODE [--ttl SECS]";
 
 /// `--node-path NODE=PATH`, repeated.
 fn node_paths(args: &[&str]) -> Result<Vec<(String, String)>, String> {
@@ -1444,6 +1444,9 @@ fn print_datastore(d: &Datastore) {
             String::new()
         }
     );
+    if d.default_for_vms {
+        println!("  new VMs' folders go here");
+    }
     println!("  id: {}", d.id);
     // A shared filesystem; a hyperstor datastore says what it is below.
     if d.topology.as_known() == Some(DatastoreTopology::DATASTORE_TOPOLOGY_SHARED)
@@ -1680,6 +1683,7 @@ pub async fn datastore(client: &ApiClient, args: &[&str]) {
                     .map(node_list)
                     .unwrap_or_default(),
                 default_for_disks: has_flag(args, "--default").then_some(true),
+                default_for_vms: has_flag(args, "--vm-folders").then_some(true),
                 overcommit: has_flag(args, "--no-overcommit").then_some(false),
                 ..Default::default()
             };
@@ -1715,6 +1719,7 @@ pub async fn datastore(client: &ApiClient, args: &[&str]) {
             }
             for (on, off, field) in [
                 ("--default", "--no-default", "default_for_disks"),
+                ("--vm-folders", "--no-vm-folders", "default_for_vms"),
                 ("--overcommit", "--no-overcommit", "overcommit"),
             ] {
                 let v = if has_flag(args, on) {
@@ -1724,10 +1729,10 @@ pub async fn datastore(client: &ApiClient, args: &[&str]) {
                 } else {
                     continue;
                 };
-                if field == "default_for_disks" {
-                    req.default_for_disks = v;
-                } else {
-                    req.overcommit = v;
+                match field {
+                    "default_for_disks" => req.default_for_disks = v,
+                    "default_for_vms" => req.default_for_vms = v,
+                    _ => req.overcommit = v,
                 }
                 mask.push(field);
             }

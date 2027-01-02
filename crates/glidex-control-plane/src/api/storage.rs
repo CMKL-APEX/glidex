@@ -542,10 +542,11 @@ pub async fn update_datastore(
     Path(id): Path<String>,
     Json(v): Json<Value>,
 ) -> Result<impl IntoResponse, ApiErr> {
-    const FIELDS: [&str; 6] = [
+    const FIELDS: [&str; 7] = [
         "node_paths",
         "nodes",
         "default_for_disks",
+        "default_for_vms",
         "overcommit",
         "hyperstor_mgmt_url",
         "hyperstor_api",

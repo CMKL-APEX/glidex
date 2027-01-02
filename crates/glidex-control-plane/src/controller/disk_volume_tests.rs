@@ -65,6 +65,7 @@ impl World {
             driver: self.hs.driver(1, CLUSTER),
             nodes: Vec::new(),
             default_for_disks: false,
+            default_for_vms: false,
             overcommit: true,
             created_at: 1,
         };
