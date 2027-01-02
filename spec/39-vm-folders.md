@@ -88,7 +88,7 @@ Non-goals:
 ```
 
 **Where.** One datastore is the home of new VMs' folders:
-`gxctl datastore set <name> --default vms`. In a cluster it must be a
+`gxctl datastore set <name> --vm-folders`. In a cluster it must be a
 `shared-dir` datastore. Without one, a cluster makes no folders, and works
 as it does today (D17). A standalone host's folders are on `local` unless
 it sets a home. The VM's record names its folder's datastore; a VM without
@@ -260,18 +260,19 @@ that comes with VF1, and VF3's operations likewise (34-operations.md D32).
 
 ### 8.1 VF1's tasks
 
-One PR each. Task 1 is merged last (owner, 2027-01-02): until `set-files`
-exists, a lost VM with one of these files on a host path could not be placed
-again, even if someone had put the file on another node. The others don't
-depend on it, and are merged in order.
+One PR each, merged in order:
 
 | # | Task | Status |
 |---|---|---|
-| 1 | The refusals: `place` and live migration refuse a VM with a seed, kernel, initramfs or firmware on a host path (glidex#1047) | Planned; merged after task 5 |
-| 2 | The folder: the datastore's `vms` default, the feature level, the folder in the VM's record, create copying the files given as paths, the scheduler, launch (D4), `vm.json`, delete | Planned |
+| 1 | The home of VM folders: a datastore's `default_for_vms`, in the API and gxctl | Planned |
+| 2 | The folder: the feature level, the folder in the VM's record, create copying the files given as paths, the scheduler, launch (D4), `vm.json`, delete | Planned |
 | 3 | The seed's upload: the API, gxctl's `--cloud-init FILE`, its limit and its rights (D14) | Planned |
 | 4 | UEFI variables in the folder (D5), for VMs made from then on | Planned |
-| 5 | `adopt-files` and `set-files` | Planned |
+| 5 | `adopt-files` and `set-files`, and the refusals: `place` and live migration refuse a VM with a seed, kernel, initramfs or firmware on a host path (glidex#1047) | Planned |
+
+The refusals come with the commands that repair a refused VM (owner,
+2027-01-02). Without them, a lost VM with one of these files on a host path
+could not be placed again, even if someone had put the file on another node.
 
 ## 9. Open questions
 
