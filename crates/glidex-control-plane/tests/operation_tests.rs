@@ -805,6 +805,7 @@ async fn a_disk_moves_operation_is_named_by_its_refusals() {
         operation: None,
         cancel_asked: false,
         bytes: 0,
+        records_source: false,
     };
     let (op, _) = m
         .__start_move_for_tests("dm1", spec, "api:starter")
@@ -943,6 +944,7 @@ async fn a_disk_moves_cancel_goes_through_its_operation() {
         operation: None,
         cancel_asked: false,
         bytes: 0,
+        records_source: false,
     };
     let (op, _) = m
         .__start_move_for_tests("dm2", spec, "api:starter")

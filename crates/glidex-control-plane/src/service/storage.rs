@@ -342,6 +342,16 @@ pub fn disk_pb(d: &DiskResponse) -> pb::Disk {
         worker_name: d.worker_name.clone(),
         moving_to: d.moving_to.clone(),
         operation: d.operation.clone(),
+        left_behind: d
+            .left_behind
+            .iter()
+            .map(|l| pb::LeftBehind {
+                datastore: l.datastore.clone(),
+                node: l.node.clone(),
+                reason: l.failed.clone(),
+                ..Default::default()
+            })
+            .collect(),
         ..Default::default()
     }
 }

@@ -189,6 +189,7 @@ mod tests {
             operation: Some(o.into()),
             cancel_asked: false,
             bytes: 0,
+            records_source: false,
         });
         d
     }

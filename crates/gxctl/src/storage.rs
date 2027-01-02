@@ -1061,6 +1061,19 @@ async fn cancel_move(client: &ApiClient, svc: &DiskServiceClient<RpcTransport>, 
     }
 }
 
+/// An old copy a move left, which isn't removed yet, and why.
+fn old_copy_line(l: &LeftBehind, datastore: &str) -> String {
+    let node = l
+        .node
+        .as_ref()
+        .map(|n| format!(" on node {n}"))
+        .unwrap_or_default();
+    match &l.reason {
+        Some(why) => format!("old copy on datastore {datastore}{node} not removed yet: {why}"),
+        None => format!("old copy on datastore {datastore}{node} being removed"),
+    }
+}
+
 /// The operation a `disk move --cancel` cancels: the disk's move's.
 fn cancel_target(d: &Disk, name: &str) -> Result<String, String> {
     match (&d.operation, &d.moving_to) {
@@ -1156,6 +1169,12 @@ pub async fn disk(client: &ApiClient, args: &[&str]) {
                     println!("  datastore: {}", datastore_label(&d.datastore, &all));
                     if let Some(to) = &d.moving_to {
                         println!("  moving to datastore: {}", datastore_label(to, &all));
+                    }
+                    for l in &d.left_behind {
+                        println!(
+                            "  {}",
+                            old_copy_line(l, &datastore_label(&l.datastore, &all))
+                        );
                     }
                     println!("  path: {}", d.path);
                     if let Some(b) = d.info.as_option().and_then(|i| i.backing_filename.as_ref()) {
@@ -1975,6 +1994,25 @@ mod tests {
         assert_eq!(
             pull_end_lines("noble", &o),
             ["Error: the pull of noble failed: checksum mismatch"]
+        );
+    }
+
+    #[test]
+    fn an_old_copy_says_where_it_is_and_why() {
+        let mut l = LeftBehind {
+            datastore: "local".into(),
+            node: Some("node-a".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            old_copy_line(&l, "local"),
+            "old copy on datastore local on node node-a being removed"
+        );
+        l.node = None;
+        l.reason = Some("it is away".into());
+        assert_eq!(
+            old_copy_line(&l, "nfs"),
+            "old copy on datastore nfs not removed yet: it is away"
         );
     }
 

@@ -256,7 +256,9 @@ pub struct BridgeAddr {
 /// `rotate-ca` and `evacuate`, whose rows a server of level 5 can't decode
 /// (D32). 7: checkpoints (spec/33-agent-sandboxes.md SB1). 8: a disk's
 /// `purge` (spec/24-storage.md S46), which a server of level 7 ignores.
-pub const FEATURE_LEVEL: u32 = 8;
+/// 9: a disk's `left_behind` and a move's `records_source` (S54), which a
+/// node of level 8 drops when it writes the disk.
+pub const FEATURE_LEVEL: u32 = 9;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Versions {

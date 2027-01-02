@@ -6,7 +6,7 @@
 
 use crate::controller::queue::Key;
 use crate::controller::vm::set_cond;
-use crate::images::{Disk, DiskOrigin, DiskPhase, ImageError, ImageStatus};
+use crate::images::{Disk, DiskOrigin, DiskPhase, ImageError, ImageStatus, LeftBehind};
 use crate::models::Tristate;
 use crate::state::{VmManager, VmManagerError};
 use crate::store::{Commit, Event, EventKind, event_key};
@@ -24,6 +24,13 @@ const NOT_READY_MAX: Duration = Duration::from_secs(60);
 /// (spec/24-storage.md S42).
 const DELETE_RETRY_FIRST: Duration = Duration::from_secs(5);
 const DELETE_RETRY_MAX: Duration = Duration::from_secs(300);
+
+/// How long a deleted disk waits for its moves' old copies to be removed
+/// (spec/24-storage.md S54) before it says so, in seconds.
+const LEFT_BEHIND_GRACE_SECS: u64 = 10;
+
+/// How often the leader looks at who removes an old copy (S54).
+const LEFT_BEHIND_LOOK: Duration = Duration::from_secs(30);
 
 /// The `Ready` condition's reason on a deleted disk whose storage couldn't
 /// be removed (spec/24-storage.md S42).
@@ -214,6 +221,16 @@ fn duration_words(secs: u64) -> String {
     }
 }
 
+/// Names old copy `l` of disk `id` among this node's retries and busy
+/// disks.
+fn left_behind_key(id: &str, l: &LeftBehind) -> String {
+    format!(
+        "{id}/{}/{}",
+        l.datastore,
+        l.node.as_deref().unwrap_or_default()
+    )
+}
+
 impl VmManager {
     pub(crate) fn put_disk_with_event(
         &self,
@@ -301,10 +318,231 @@ impl VmManager {
         )
     }
 
-    /// One round for disk `id`.
+    /// One round for disk `id`: what its moves left behind, then the disk.
     pub async fn reconcile_disk(&self, id: &str) -> Next {
+        let left = self.left_behind_round(id).await?;
+        let next = self.disk_round(id).await?;
+        Ok(match (left, next) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        })
+    }
+
+    /// Removes what the disk's moves left at their sources
+    /// (spec/24-storage.md S54), as far as that is this node's to do, and
+    /// takes each off the record once it is gone. One that can't be removed
+    /// says why there, and is tried again later. The leader gives a shared
+    /// datastore's to another node when the one that should remove it is
+    /// away, and drops a node-local one whose node has left the cluster.
+    async fn left_behind_round(&self, id: &str) -> Next {
         let Ok(disk) = self.images.get_disk(id) else {
-            self.disk_retry.lock().unwrap().remove(id);
+            return Ok(None);
+        };
+        if disk.left_behind.is_empty() {
+            return Ok(None);
+        }
+        let mut next: Option<Duration> = None;
+        let sooner = |next: &mut Option<Duration>, d: Duration| {
+            *next = Some(next.map_or(d, |n| n.min(d)));
+        };
+        if self.cluster().is_some() && self.store.database().can_write() {
+            for l in &disk.left_behind {
+                if self.left_behind_leader_step(&disk, l).await? {
+                    return Ok(Some(Duration::from_secs(1)));
+                }
+            }
+            sooner(&mut next, LEFT_BEHIND_LOOK);
+        }
+        let me = self.local_node_id();
+        for l in disk.left_behind.iter().filter(|l| l.by == me) {
+            if let Some(d) = self.remove_left_behind(&disk.id, l).await? {
+                sooner(&mut next, d);
+            }
+        }
+        Ok(next)
+    }
+
+    /// The leader's part for one old copy `l` of `disk`: whether it changed
+    /// the record.
+    async fn left_behind_leader_step(
+        &self,
+        disk: &Disk,
+        l: &LeftBehind,
+    ) -> Result<bool, VmManagerError> {
+        if l.node.is_some() {
+            let left_cluster = self
+                .nodes()
+                .get(&l.by)
+                .ok()
+                .flatten()
+                .is_none_or(|n| n.status.phase.is_tombstone());
+            if !left_cluster {
+                return Ok(false);
+            }
+            let msg = format!(
+                "node {}, which has left the cluster, may still have its old copy on datastore {}",
+                l.by,
+                self.datastore_name(&l.datastore)
+            );
+            return self
+                .change_left_behind(
+                    &disk.id,
+                    l,
+                    |_| None,
+                    Some(Event::new(
+                        "controller",
+                        EventKind::Warning,
+                        "OldCopyForgotten",
+                        msg,
+                    )),
+                )
+                .await;
+        }
+        match self.pick_worker(&disk.at_left_behind(l)).await {
+            Some(w) if w != l.by => {
+                self.change_left_behind(
+                    &disk.id,
+                    l,
+                    |l| {
+                        Some(LeftBehind {
+                            by: w.clone(),
+                            ..l.clone()
+                        })
+                    },
+                    None,
+                )
+                .await
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// One try at removing `l`, which disk `id` left and this node removes:
+    /// when to look again, `None` once it is gone.
+    async fn remove_left_behind(
+        &self,
+        id: &str,
+        l: &LeftBehind,
+    ) -> Result<Option<Duration>, VmManagerError> {
+        let key = left_behind_key(id, l);
+        if let Some(wait) = self.disk_retry_left(&key) {
+            return Ok(Some(wait));
+        }
+        // Another round of this node may be at it: two would let the slower
+        // one remove what a later move brought back there.
+        let Ok(_guard) = self.images.begin(&key, "removing its old copy") else {
+            return Ok(Some(Duration::from_secs(1)));
+        };
+        let mine = {
+            let (images, id, l) = (self.images.clone(), id.to_string(), l.clone());
+            move || {
+                images.get_disk(&id).is_ok_and(|d| {
+                    !d.lives_at(&l)
+                        && d.left_behind
+                            .iter()
+                            .any(|x| x.same_place(&l) && x.by == l.by)
+                })
+            }
+        };
+        if !mine() {
+            return Ok(None);
+        }
+        let (images, disk, old) = (self.images.clone(), self.images.get_disk(id)?, l.clone());
+        let removed =
+            tokio::task::spawn_blocking(move || images.remove_left_behind(&disk, &old, mine))
+                .await
+                .map_err(|e| ImageError::Io(e.to_string()))?;
+        let datastore = self.datastore_name(&l.datastore);
+        match removed {
+            Ok(()) => {
+                let had_failed = l.failed.is_some();
+                let event = had_failed.then(|| {
+                    Event::new(
+                        "controller",
+                        EventKind::Normal,
+                        "OldCopyRemoved",
+                        format!("from datastore {datastore}"),
+                    )
+                });
+                self.change_left_behind(id, l, |_| None, event).await?;
+                self.disk_retry.lock().unwrap().remove(&key);
+                tracing::info!(disk = id, datastore = %l.datastore, "removed the disk's old copy");
+                Ok(None)
+            }
+            Err(e) => {
+                let why = e.to_string();
+                // Written, with one event, only when `why` is new, so that a
+                // long outage doesn't fill the store.
+                if l.failed.as_deref() != Some(why.as_str()) {
+                    tracing::warn!(disk = id, datastore = %l.datastore, "removing the disk's old copy: {why}");
+                    let event = Event::new(
+                        "controller",
+                        EventKind::Warning,
+                        "OldCopyNotRemoved",
+                        format!("on datastore {datastore}: {why}"),
+                    );
+                    self.change_left_behind(
+                        id,
+                        l,
+                        |l| {
+                            Some(LeftBehind {
+                                failed: Some(why.clone()),
+                                ..l.clone()
+                            })
+                        },
+                        Some(event),
+                    )
+                    .await?;
+                }
+                Ok(Some(self.disk_retry_after(
+                    &key,
+                    DELETE_RETRY_FIRST,
+                    DELETE_RETRY_MAX,
+                )))
+            }
+        }
+    }
+
+    /// Changes `l` on disk `id`'s record as it is now, or takes it off
+    /// (`None`), with `event`. Under the lock the API's writes take on this
+    /// member, so neither loses the other. Whether it was there.
+    pub(crate) async fn change_left_behind(
+        &self,
+        id: &str,
+        l: &LeftBehind,
+        to: impl FnOnce(&LeftBehind) -> Option<LeftBehind>,
+        event: Option<Event>,
+    ) -> Result<bool, VmManagerError> {
+        let _vms = self.vms.read().await;
+        let mut d = match self.images.get_disk(id) {
+            Ok(d) => d,
+            Err(ImageError::NotFound(_)) => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let Some(i) = d
+            .left_behind
+            .iter()
+            .position(|x| x.same_place(l) && x.by == l.by)
+        else {
+            return Ok(false);
+        };
+        match to(&d.left_behind[i]) {
+            Some(new) => d.left_behind[i] = new,
+            None => {
+                d.left_behind.remove(i);
+            }
+        }
+        self.put_disk_with_event(&d, event)?;
+        Ok(true)
+    }
+
+    async fn disk_round(&self, id: &str) -> Next {
+        let Ok(disk) = self.images.get_disk(id) else {
+            let old_copies = format!("{id}/");
+            self.disk_retry
+                .lock()
+                .unwrap()
+                .retain(|k, _| k != id && !k.starts_with(&old_copies));
             return Ok(None);
         };
         // A linked disk on a block datastore: its image records it (I15).
@@ -438,6 +676,21 @@ impl VmManager {
     /// its record. Storage that can't be removed keeps the record, with
     /// why, and is tried again later (spec/24-storage.md S42, §8.4).
     async fn delete_round(&self, disk: Disk) -> Next {
+        // What its moves left goes first: only the record names it (S54).
+        if let Some(l) = disk.left_behind.first() {
+            let asked = disk.deletion_requested_at.unwrap_or(0);
+            if crate::tenancy::now().saturating_sub(asked) >= LEFT_BEHIND_GRACE_SECS {
+                let why = format!(
+                    "its old copy on datastore {} is still there: {}",
+                    self.datastore_name(&l.datastore),
+                    l.failed
+                        .clone()
+                        .unwrap_or_else(|| format!("node {} hasn't removed it yet", l.by))
+                );
+                self.record_delete_failed(&disk.id, why)?;
+            }
+            return Ok(Some(Duration::from_secs(5)));
+        }
         if delete_failed(&disk) {
             // Each failure writes the record, and that write queues it.
             if let Some(left) = self.disk_retry_left(&disk.id) {
@@ -630,9 +883,14 @@ impl VmManager {
                     &moved,
                     Some(Event::new("controller", EventKind::Normal, "Moved", msg)),
                 )?;
-                // The old file, on the old datastore.
-                self.images.remove_disk_file(&d);
                 tracing::info!(disk = %d.name, from = %d.datastore, to = %spec.datastore, "disk moved");
+                // The old file, on the old datastore. Recorded, it is
+                // removed here or, should that fail, later (S54).
+                if spec.records_source {
+                    drop(_vms);
+                    return self.left_behind_round(&d.id).await;
+                }
+                self.images.remove_disk_file(&d);
                 Ok(None)
             }
             MoveNext::Pending(e) => {
@@ -1490,6 +1748,7 @@ mod tests {
             operation: Some("op1".into()),
             cancel_asked,
             bytes: 0,
+            records_source: false,
         });
         d
     }
@@ -1653,6 +1912,125 @@ mod tests {
             Err(ImageError::NotFound(_))
         ));
         assert!(!path.exists(), "its file went too");
+    }
+
+    /// A ready disk on `local` whose move to another datastore left
+    /// something there that can't be removed: a directory in its place.
+    fn left(dir: &std::path::Path, id: &str) -> (std::sync::Arc<VmManager>, std::path::PathBuf) {
+        let (m, path) = stuck(dir, id);
+        let mut d = m.images.get_disk(id).unwrap();
+        d.datastore = "ds-gone".into();
+        d.left_behind = vec![LeftBehind {
+            datastore: "local".into(),
+            node: None,
+            by: m.local_node_id(),
+            format: d.format,
+            failed: None,
+        }];
+        m.images.put_disk(&d).unwrap();
+        (m, path)
+    }
+
+    /// What a move left stays named until it is gone, with why, noted once;
+    /// then the record forgets it (S54).
+    #[tokio::test]
+    async fn an_old_copy_stays_named_until_it_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, path) = left(dir.path(), "dl");
+        let again = |m: &VmManager| {
+            for w in m.disk_retry.lock().unwrap().values_mut() {
+                w.0 = std::time::Instant::now();
+            }
+        };
+        for _ in 0..3 {
+            let wait = m.left_behind_round("dl").await.unwrap();
+            assert!(wait.is_some());
+            again(&m);
+        }
+        let d = m.images.get_disk("dl").unwrap();
+        assert!(d.left_behind[0].failed.is_some(), "{:?}", d.left_behind);
+        let reasons = |m: &VmManager| {
+            let e = m.object_events("disk", "dl").unwrap();
+            e.iter().map(|e| e.reason.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(reasons(&m), ["OldCopyNotRemoved"]);
+
+        // Its deletion waits for it, and then says so; its record is all
+        // that names the old copy, so nothing takes the record.
+        let mut asked = d.clone();
+        asked.deletion_requested_at = Some(crate::tenancy::now());
+        m.images.put_disk(&asked).unwrap();
+        assert!(m.delete_round(asked.clone()).await.unwrap().is_some());
+        assert!(!delete_failed(&m.images.get_disk("dl").unwrap()));
+        asked.deletion_requested_at = Some(1);
+        m.images.put_disk(&asked).unwrap();
+        m.delete_round(asked.clone()).await.unwrap();
+        assert!(
+            ready_reason(&m, "dl")
+                .1
+                .contains("old copy on datastore local")
+        );
+        assert!(m.images.remove_disk_storage(&asked).is_err());
+        m.images.put_disk(&d).unwrap();
+
+        // Gone after all: a file there is removed, and the record forgets it.
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"old").unwrap();
+        again(&m);
+        assert_eq!(m.left_behind_round("dl").await.unwrap(), None);
+        assert!(!path.exists());
+        assert!(m.images.get_disk("dl").unwrap().left_behind.is_empty());
+        assert_eq!(reasons(&m).last().unwrap(), "OldCopyRemoved");
+        assert!(m.disk_retry.lock().unwrap().is_empty());
+    }
+
+    /// A control plane that stopped between a move's record and the old
+    /// copy's removal removes it when it is back (S54).
+    #[tokio::test]
+    async fn an_old_copy_goes_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, path) = left(dir.path(), "dm");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"old").unwrap();
+        drop(m);
+        let m = VmManager::with_db_path(dir.path().join("t.db")).unwrap();
+        m.left_behind_round("dm").await.unwrap();
+        assert!(!path.exists());
+        assert!(m.images.get_disk("dm").unwrap().left_behind.is_empty());
+    }
+
+    /// What is where the disk lives, or is going, is never taken for an old
+    /// copy, whether the host names its node or not; nor what is another
+    /// node's to remove (S54).
+    #[tokio::test]
+    async fn the_disks_own_file_is_never_an_old_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, path) = left(dir.path(), "dn");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"data").unwrap();
+        let away = m.images.get_disk("dn").unwrap();
+        let mut back = away.clone();
+        back.datastore = "local".into();
+        let mut named = back.clone();
+        named.node = Some(m.local_node_id());
+        let mut coming = away.clone();
+        coming.moving = Some(MoveSpec {
+            datastore: "local".into(),
+            node: Some(m.local_node_id()),
+            ..spec(&moving(false))
+        });
+        let mut anothers = away.clone();
+        anothers.left_behind[0].by = "node-z".into();
+        for d in [back, named, coming, anothers] {
+            m.images.put_disk(&d).unwrap();
+            m.left_behind_round("dn").await.unwrap();
+            assert!(path.exists(), "{d:?}");
+            assert_eq!(m.images.get_disk("dn").unwrap(), d, "unchanged");
+        }
+        // Changed between the look and the lock: left alone.
+        let l = away.left_behind[0].clone();
+        assert!(m.images.remove_left_behind(&away, &l, || false).is_err());
+        assert!(path.exists());
     }
 
     /// The waits between tries double, up to five minutes.

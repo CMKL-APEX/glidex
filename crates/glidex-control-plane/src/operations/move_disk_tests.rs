@@ -15,10 +15,10 @@ use crate::datastore::hyperstor::{HsOperation, HsState};
 use crate::datastore::manage::MoveStart;
 use crate::images::ImageError;
 use crate::images::qemu_img::DiskFormat;
-use crate::images::{Disk, DiskOrigin, MoveSpec};
+use crate::images::{Disk, DiskOrigin, LeftBehind, MoveSpec};
 use crate::state::{VmManager, VmManagerError};
 use crate::store::{Event, EventKind};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 /// xorshift: deterministic pseudo-random numbers.
@@ -87,6 +87,7 @@ fn spec(datastore: &str) -> MoveSpec {
         operation: None,
         cancel_asked: false,
         bytes: 0,
+        records_source: !is_hyperstor(datastore),
     }
 }
 
@@ -615,6 +616,9 @@ struct Run {
     /// (forgotten when the mover restarts).
     hs_following: HashSet<String>,
     hs_ops: u32,
+    /// Where each other disk's files are, as the datastores have them: the
+    /// disk's own, and what its moves left (S54).
+    files: BTreeMap<String, BTreeSet<String>>,
     seed: u64,
 }
 
@@ -644,6 +648,12 @@ impl Run {
         match next {
             MoveNext::Moved => {
                 assert_eq!(self.copies.remove(id), Some(Made::Placed));
+                let to = d.moving.as_ref().unwrap().datastore.clone();
+                assert!(
+                    self.files.get_mut(id).unwrap().insert(to),
+                    "seed {}: an old copy was where the disk went",
+                    self.seed
+                );
                 mover_ends(&self.m, id, true);
                 self.ended(op.as_deref(), State::Done);
             }
@@ -678,6 +688,49 @@ impl Run {
                 self.copies.entry(id.to_string()).or_insert(Made::Temp);
             }
             MoveNext::LookAgain => {}
+        }
+    }
+
+    /// A try at removing one of disk `id`'s old copies (S54), at any time:
+    /// also while the disk moves on, and long after the move that left it,
+    /// as after a crash between the two. It works, or says why not.
+    async fn clean(&mut self, rng: &mut Rng, id: &str) -> bool {
+        let Ok(d) = self.m.images.get_disk(id) else {
+            return false;
+        };
+        if d.left_behind.is_empty() {
+            return false;
+        }
+        let l = d.left_behind[rng.below(d.left_behind.len() as u64) as usize].clone();
+        assert!(!d.lives_at(&l), "seed {}: {d:?}", self.seed);
+        let gone = rng.below(3) > 0;
+        if gone {
+            assert!(
+                self.files.get_mut(id).unwrap().remove(&l.datastore),
+                "seed {}",
+                self.seed
+            );
+        }
+        let to = |l: &LeftBehind| {
+            (!gone).then(|| LeftBehind {
+                failed: Some("it is away".into()),
+                ..l.clone()
+            })
+        };
+        assert!(self.m.change_left_behind(id, &l, to, None).await.unwrap());
+        true
+    }
+
+    /// Every file of a disk is named by its record: no move leaves one that
+    /// nothing names, and none is named that isn't there (S54).
+    fn check_files(&self, disks: &[String]) {
+        for id in disks.iter().filter(|d| !is_hyperstor(d)) {
+            let d = self.m.images.get_disk(id).unwrap();
+            let mut named: BTreeSet<String> =
+                d.left_behind.iter().map(|l| l.datastore.clone()).collect();
+            assert_eq!(named.len(), d.left_behind.len(), "seed {}", self.seed);
+            assert!(named.insert(d.datastore.clone()), "seed {}", self.seed);
+            assert_eq!(Some(&named), self.files.get(id), "seed {}: {id}", self.seed);
         }
     }
 
@@ -1046,6 +1099,7 @@ async fn random_moves_against_a_model() {
             hs_at: BTreeMap::new(),
             hs_following: HashSet::new(),
             hs_ops: 0,
+            files: BTreeMap::new(),
             seed,
         };
         for d in &disks {
@@ -1070,7 +1124,12 @@ async fn random_moves_against_a_model() {
                     .iter()
                     .copied()
                     .filter(|d| *d != cur.datastore)
+                    // Where an old copy is still to go, the API refuses.
+                    .filter(|d| !cur.left_behind.iter().any(|l| l.datastore == *d))
                     .collect();
+                    if to.is_empty() {
+                        continue;
+                    }
                     let to = rng.pick(&to);
                     let busy = run
                         .ops
@@ -1119,6 +1178,12 @@ async fn random_moves_against_a_model() {
                 20..=49 => {
                     let id = rng.pick(&disks);
                     run.mover(&mut rng, &id);
+                }
+                67..=72 => {
+                    let id = rng.pick(&disks);
+                    if run.clean(&mut rng, &id).await {
+                        *seen.entry("an old copy tried".to_string()).or_insert(0) += 1;
+                    }
                 }
                 // A delete: refused while it moves (O9); else the disk goes
                 // (as its controller then removes it), and a new one comes.
@@ -1213,6 +1278,7 @@ async fn random_moves_against_a_model() {
                 _ => {}
             }
             run.check(&disks, round);
+            run.check_files(&disks);
         }
         // Then every move runs out, and every operation follows it to its
         // end.
@@ -1220,7 +1286,9 @@ async fn random_moves_against_a_model() {
             let mut busy = false;
             for d in disks.clone() {
                 busy |= run.mover(&mut rng, &d);
+                busy |= run.clean(&mut rng, &d).await;
             }
+            run.check_files(&disks);
             let f = run.in_start_order(run.following.iter().cloned());
             for id in f {
                 run.step(&mut rng, &id, now).await;
@@ -1265,6 +1333,7 @@ async fn random_moves_against_a_model() {
         "cancelled by its mover",
         "done after a cancel",
         "with progress",
+        "an old copy tried",
         // A move between hyperstor pools (S41): each of hyperstor's ends.
         "hyperstor done",
         "hyperstor failed",
@@ -1282,6 +1351,9 @@ impl Run {
         new_disk(&self.m, id);
         if is_hyperstor(id) {
             self.hs_at.insert(id.to_string(), "hs-a".into());
+        } else {
+            self.files
+                .insert(id.to_string(), BTreeSet::from(["local".to_string()]));
         }
     }
 
@@ -1302,6 +1374,7 @@ impl Run {
         self.m.images.uncache_disk(id);
         // Its copies go with the datastore's files of a deleted disk.
         self.copies.remove(id);
+        self.files.remove(id);
         // A hyperstor disk's volume goes too (its move, if one ran, with it).
         self.hs.remove(id);
         self.hs_at.remove(id);

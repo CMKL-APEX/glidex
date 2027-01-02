@@ -643,6 +643,8 @@ use the destination datastore. It is refused:
 - for a disk that is being deleted, not ready, or used by a running VM
   (`409 conflict`), or already moving to another datastore (`409
   conflict`, with the move's operation in `details.operation`);
+- back to a datastore where the disk's old copy from an earlier move is
+  still to be removed (`409 conflict`);
 - for the datastore the disk is already on, or one that the node with
   the disk, or its VM's node, doesn't reach (`400 invalid_disk`);
 - onto or off hyperstor from another kind of datastore, or between two
@@ -668,6 +670,13 @@ A move onto or off a hyperstor datastore from another kind, or between
 two hyperstor clusters, isn't possible yet: it is refused at once
 (`400 invalid_disk`, *disk … can't be moved off a hyperstor datastore
 yet*), without an operation.
+
+The old copy is removed right after the move. If that fails, because its
+datastore is away for instance, the disk works as usual on its new
+datastore, and Glidex tries again, at most 5 minutes apart. `gxctl disk
+show` names the old copy and says why it is still there, and the disk's
+events say so once (`OldCopyNotRemoved`, then `OldCopyRemoved`). Until it
+is gone, deleting the disk waits for it too.
 
 Moving a disk from one node's own storage to another node's isn't
 possible directly: move it to a shared datastore, then from there. A

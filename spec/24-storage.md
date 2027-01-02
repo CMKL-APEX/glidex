@@ -23,7 +23,8 @@ host checks H8–H9 are open for the owner's review. Implemented:
 - S41, a disk moved between two pools of one hyperstor cluster through
   hyperstor's `MoveVolume` (§8.3; 34-operations.md OP3 task 6, #740).
 
-Design, not built: S12, moving a disk onto and off hyperstor (§8.6), and
+Design, built only as far as S12's task 1 (S54, a move's old copy named
+until it is removed): S12, moving a disk onto and off hyperstor (§8.6), and
 S13, copying a disk (§8.7); decisions S49–S58 (glidex#1044).
 
 S31 (this node's own stale hold) and S32 (a driver that can't tell
@@ -162,7 +163,7 @@ later milestones (§11, §12).
 | S51 | (Settled 2027-01-02.) **A volume under the disk's id at the destination is never taken as a finished copy.** Only a mover that has copied and read back the whole disk in one run, and still holds the volume, may ask for the switch. One that restarted copies again from the beginning. | A file copy is renamed into place, so `move_volume` may take one that exists as done. A hyperstor volume has no rename: it exists before its first byte is written. Taking it as done would switch to a partial copy and delete the source. Starting again costs time only. |
 | S52 | (Settled 2027-01-02.) **The mover holds the volume from before the first read or write until the switch is recorded**, by having it attached. A volume someone else holds makes the move wait (`MovePending`). The probe that lets go of holds (S26) leaves a moving disk's alone on its mover. | glidex's own refusals (no start, attach or resize while a disk moves) don't stop a person with hyperstor's tools, whose write in the middle would be lost without a word. hyperstor refuses to delete a volume that is held, so a server that lost the lead, and acts late on the same move, can't take the copy away either. |
 | S53 | (Settled 2027-01-02.) **What is written onto hyperstor is always read back and compared with the source, whole, before the source may be deleted** (`qemu-img compare`, after a flush). Off hyperstor, the file is flushed and its size checked, and the source goes to hyperstor's trash, where it can still be restored. | Onto hyperstor, the source file is deleted for good, and `qemu-img check` says nothing about a raw volume. The comparison is a real read from the storage nodes: hyperstor's client caches only blocks of snapshots and clone parents, which a new volume has none of. It costs about one more read of the data on each side. |
-| S54 | (Settled 2027-01-02.) **What a move leaves at its source is recorded until it is gone:** `Disk.left_behind = {datastore, node}`, set in the write that switches the disk, and cleared once the source's storage is removed, with S42's retries. It is for every copying move, not only hyperstor's. While it is set, the disk works, but can't move to that datastore again, and that datastore can't be deleted. | Today the mover deletes the source after the switch and only logs a failure. Off hyperstor that leaves a volume in the pool that nothing in glidex names, the leak S42 closed for deletions; a crash between the two steps does the same. |
+| S54 | (Settled 2027-01-02.) **What a move leaves at its source is recorded until it is gone:** `Disk.left_behind`, a list of `{datastore, node, by, format}`, gets an entry in the write that switches the disk, taken off once the source's storage is removed, with S42's retries. It is for every copying move, not only hyperstor's. While an entry is there, the disk works, but can't move to that datastore again, and that datastore can't be deleted. | Today the mover deletes the source after the switch and only logs a failure. Off hyperstor that leaves a volume in the pool that nothing in glidex names, the leak S42 closed for deletions; a crash between the two steps does the same. |
 | S55 | (Settled 2027-01-02.) **`CopyDisk` makes a new disk with another's contents, and keeps the original** (§8.7): a disk of the same project, with its own id, always standalone, on any datastore a move of the source could reach, and also on the source's own. The source must be in no running VM's use, and is held as a moving disk is until the copy ends. Its long operation is of kind `copy-disk` (34-operations.md D39). | A copy is the move without its last two steps. Same project only: a copy into another project takes data out of the first, and hyperstor keeps a copied volume in its source's project. |
 | S56 | (Settled 2027-01-02.) **Within one hyperstor cluster, a copy is hyperstor's `CopyVolume`**, into the same pool or another, followed as S41 follows `MoveVolume`. | hyperstor holds the source itself, skips holes, copies several pieces at once, and deletes a copy that fails. The data never passes through glidex. |
 | S57 | (Settled 2027-01-02.) **Copying needs `copyDisk` on the source, `createDisk` in the project and `useDatastore` on the destination.** `copyDisk` is in `disk.write`, so editors have it. The new disk counts against the project's `disk_gib` from the start. | `readDisk` shows a disk's record, not its data, so it isn't enough. An editor can already attach the disk to a VM of the project and read it there. |
@@ -806,6 +807,34 @@ over the cluster port.
   clears `moving`; the event is `Moved`. The mover then deletes the
   source file. A failed copy clears `moving` with a `MoveFailed` event
   and leaves the disk where it was.
+- **The source's removal (S54, S12 task 1; built):** with every node at
+  feature level 9, agents too, the start sets `moving.records_source`, and
+  the one write that records the move adds to `Disk.left_behind` where the
+  disk was: the datastore, its node on a node-local one, its format, and
+  `by`, the node that removes it (the mover).
+  - **Round** (`left_behind_round`, `controller/disk.rs`): part of every
+    round of the disk, on the node in `by`, whether it acts on the disk or
+    not. It removes the file under the volume's lock, then takes the entry
+    off. A failure is written to the entry (`failed`), with one event, and
+    tried again as S42's. The leader gives a shared datastore's entry to
+    another node when `by` is away (`pick_worker`), and drops a node-local
+    one whose node has left the cluster (`OldCopyForgotten`).
+  - **Never the disk's own file.** Right before the removal, under the
+    lock, the record is read again: the entry must still be there and this
+    node's, and the disk neither there nor moving there
+    (`Disk::lives_at`). A move back is refused while the entry is there
+    (`409`). A node whose disk is now bound to another is told to forget
+    the record (`filter_for`), since a stale one would go on naming the
+    entry.
+  - **A deletion** waits for the entries, and after 10 s says so
+    (`DeleteFailed`); giving up on the disk (S45) names them too.
+  - **Refused meanwhile:** deleting the datastore, removing or detaching
+    the node, importing the host.
+  - **Checks on a node's write** (`cluster/sync.rs`): the mover's entry is
+    exactly where the disk was; a node may only take off, or explain, its
+    own.
+  - **Without level 9 everywhere**, the mover removes the source after the
+    switch and logs a failure, as before.
 - **Node sync:** the mover writes the record as status
   (`check_move_write`): only to the exact `moving` spec, with no other
   change. A record without `datastore` is on `local` (fixed with
@@ -1134,14 +1163,14 @@ other. It comes last (task 5).
 
 **An older release.** The new fields (`left_behind`, and `volume_made` and
 `stopped` in `moving`) would be dropped by a server of the release before,
-and such a node can't be a mover. So they need a new feature level, on
-every server and on the mover (`409` until then, naming the node).
+and such a node can't be a mover. `left_behind` has feature level 9; the
+others need the one their task brings, on every server and on the mover (`409` until then, naming the node).
 
 **Tasks:**
 
 | Task | Content |
 |---|---|
-| 1 | `Disk.left_behind` with its clean-up round and the feature level, for the moves there are today (S54). Tests: the source's removal failing and then succeeding; a crash between the switch and the removal; the refusals while it is set; `random_moves_against_a_model` with both |
+| 1 | **Built** (§8.3). `Disk.left_behind` with its clean-up round and the feature level, for the moves there are today (S54). Tests: the source's removal failing and then succeeding; a crash between the switch and the removal; the refusals while it is set; `random_moves_against_a_model` with both |
 | 2 | `glidex-volume-nbd` (S58). Tests against a stand-in vhost-user-blk back end on a file: `qemu-img convert` and `compare` both ways with random contents; short and unaligned requests; the back end going away in the middle is an I/O error, never a hang; only the owner can open the socket. An `#[ignore]`d test against a real `hyperstor-vhost` |
 | 3 | Onto hyperstor: the leader's steps and the mover's, S50 to S53. Tests with the fake hyperstor API and the stand-in back end: a blank, full and linked disk, qcow2 and raw, contents compared; the mover a server and an agent; the mover and the leader each restarted at every step; the lead lost between making the volume and the mark; a block that reads back wrong; a cancel at every step; the service away and back; the refusal on a node without it |
 | 4 | Off hyperstor: files and LVM volumes, the trash, the probe's exemption. Tests as task 3's, and: a volume held by another client waits; no hold is left after any kind of end |
@@ -1871,7 +1900,7 @@ described below; fix 5 is part of S2.
 | S9 | hyperstor host certificates for VM nodes (§11.2.1, S36–S40, glidex#665 part 1): host tokens from glidex, the node's host name in its status, the warning, the docs. **Implemented:** S36–S39 (tasks 2–4 and 6, glidex#667), S40 (task 5, with hyperstor#440's `identity` in `hello`). | S8, hyperstor D375 (D382 for a realm-bound identity) |
 | S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). **Implemented**; the host check passed on 2026-12-31. | S8 |
 | S11 | A disk's deletion may purge its storage from the driver's trash (S46–S48, §8.5, glidex#1019). Tasks 1–3 **implemented**; the host check not run yet. | S10 |
-| S12 | Moving a disk onto and off hyperstor, and between hyperstor clusters (S49–S54 and S58, §8.6, glidex#1044). Design. | S5, S8, S10 |
+| S12 | Moving a disk onto and off hyperstor, and between hyperstor clusters (S49–S54 and S58, §8.6, glidex#1044). Task 1 (S54) **implemented**; the rest is design. | S5, S8, S10 |
 | S13 | Copying a disk, keeping the original (S55–S57, §8.7, glidex#1044). Design. | S5; S12 for copies onto and off hyperstor |
 | — | Per-datastore quotas (S15): queued, no milestone yet | S2 |
 
