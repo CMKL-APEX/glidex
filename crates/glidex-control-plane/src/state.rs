@@ -1533,6 +1533,35 @@ impl VmManager {
         }
     }
 
+    /// Reads a disk as the cluster has it, for a step that can't be undone,
+    /// such as removing a move's source: never a record that stands on a
+    /// write of this node's the leader hasn't taken yet, and may refuse
+    /// ([`NodeLink::settled`](crate::cluster::agent::NodeLink::settled)).
+    /// `NotReady` until that is known. Blocks.
+    pub(crate) fn settled_disks(
+        &self,
+    ) -> impl Fn(&str) -> Result<Option<crate::images::Disk>, ImageError> + Send + 'static + use<>
+    {
+        let (db, link) = (self.store.database(), self.node_link.get().cloned());
+        move |id| {
+            let settled = || {
+                if link.as_ref().is_none_or(|l| l.settled()) {
+                    return Ok(());
+                }
+                Err(ImageError::NotReady(
+                    "the cluster's leader hasn't taken this node's last changes yet".into(),
+                ))
+            };
+            // Before, or the record read may be one about to be undone;
+            // after, or it may be one written meanwhile.
+            settled()?;
+            let disk = crate::store::stored_disk(&db, id)
+                .map_err(|e| ImageError::Storage(e.to_string()))?;
+            settled()?;
+            Ok(disk)
+        }
+    }
+
     /// Whether every node keeps a disk's `left_behind` when it writes the
     /// disk (spec/24-storage.md S54): agents too, not only the servers the
     /// cluster's feature level counts.
@@ -1614,7 +1643,7 @@ impl VmManager {
             .filter(|d| {
                 d.left_behind
                     .iter()
-                    .any(|l| l.datastore == ds && l.purge && !d.lives_at(l))
+                    .any(|l| l.datastore == ds && l.purge && !self.images.lives_at(d, l))
             })
             .map(|d| volume_id(&d))
             .filter(|v| attached.contains(v));

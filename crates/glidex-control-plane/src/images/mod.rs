@@ -1818,6 +1818,37 @@ impl ImageManager {
         self.node_id.store(Arc::new(id.to_string()));
     }
 
+    /// Whether datastores `a` and `b` (ids) name a disk's volume the same: the
+    /// same datastore, or two pools of one hyperstor cluster, where a
+    /// volume's id, the disk's, is the whole cluster's. Two hyperstor
+    /// datastores that can't be told apart count as one.
+    pub fn same_volume_ids(&self, a: &str, b: &str) -> bool {
+        use crate::datastore::{hyperstor::cluster_of, record};
+        if a == b {
+            return true;
+        }
+        let hs = |id: &str| {
+            let ds = record::find(&self.db, id).ok().flatten()?;
+            ds.driver.is_hyperstor().then(|| cluster_of(&ds.driver))
+        };
+        match (hs(a), hs(b)) {
+            (Some(Some(a)), Some(Some(b))) => a == b,
+            (Some(_), Some(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// [`Disk::lives_at`], and for an old copy on hyperstor, whether the
+    /// disk is, or is moving, anywhere in that cluster: its volume there has
+    /// the old copy's id, so removing the one would remove the other.
+    pub fn lives_at(&self, d: &Disk, l: &LeftBehind) -> bool {
+        d.lives_at(l)
+            || (l.node.is_none()
+                && std::iter::once(&d.datastore)
+                    .chain(d.moving.as_ref().map(|m| &m.datastore))
+                    .any(|at| *at != l.datastore && self.same_volume_ids(at, &l.datastore)))
+    }
+
     /// Whether `d`'s volume is a file: on `local`, or a directory datastore.
     fn on_files(&self, d: &Disk) -> bool {
         use crate::datastore::record::DriverSpec;
@@ -2022,6 +2053,35 @@ impl ImageManager {
         txn.commit().map_err(storage)?;
         self.cache_disk(d);
         Ok(())
+    }
+
+    /// Changes disk `id` as the store has it, in one write, or leaves it when
+    /// `f` answers `None`: the disk as written.
+    pub(crate) fn update_stored_disk(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut Disk) -> Option<()>,
+    ) -> Result<Option<Disk>, ImageError> {
+        let txn = self
+            .db
+            .begin(crate::store::Origin::Images)
+            .map_err(storage)?;
+        let found: Option<Disk> = txn
+            .open_table(DISKS_TABLE)
+            .map_err(storage)?
+            .get(id)
+            .map_err(storage)?
+            .and_then(|v| serde_json::from_slice(v.value()).ok());
+        let Some(mut d) = found else {
+            return Ok(None);
+        };
+        if f(&mut d).is_none() {
+            return Ok(None);
+        }
+        write_disk(&txn, &d)?;
+        txn.commit().map_err(storage)?;
+        self.cache_disk(&d);
+        Ok(Some(d))
     }
 
     /// After a transaction that wrote `d` (see `persistence::VmStore::commit`).

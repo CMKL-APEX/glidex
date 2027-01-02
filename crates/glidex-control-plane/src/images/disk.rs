@@ -480,12 +480,12 @@ impl ImageManager {
         &self,
         disk: &Disk,
         l: &super::LeftBehind,
-        still: impl FnOnce() -> bool,
+        still: impl FnOnce() -> Result<bool, ImageError>,
     ) -> Result<(), ImageError> {
         let old = disk.at_left_behind(l);
         let driver = self.driver(&old)?;
         let _lock = driver.lock(&old)?;
-        if !still() {
+        if !still()? {
             return Err(ImageError::Busy("the disk changed meanwhile".into()));
         }
         if old.purge {
