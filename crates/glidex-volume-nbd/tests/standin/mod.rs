@@ -251,6 +251,16 @@ impl VhostUserBackendMut for Disk {
                 _ => {}
             }
             for chain in chains.into_iter().rev() {
+                // Due part way through what was found together, too.
+                let fault = *self.control.fault.lock().unwrap();
+                match fault {
+                    Some((0, Fault::Hold)) => break,
+                    Some((0, Fault::Leave)) => {
+                        self.control.hang_up();
+                        return Ok(());
+                    }
+                    _ => {}
+                }
                 let head = chain.head_index();
                 let n = self.serve(chain);
                 vrings[0].add_used(head, n).unwrap();
