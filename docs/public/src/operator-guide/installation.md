@@ -340,6 +340,17 @@ restarts `glidex-pylond`.
   `pylon` to checkpoint them. A Pylon VM still running an older `pylon`
   is never paused for a checkpoint: the checkpoint fails, saying so.
 
+- **Forks and the guest agent** ([Checkpoints and forks](../user-guide/checkpoints.md)).
+  The guest agent goes on a VM's seed when the VM is created. Only VMs
+  created, without `--no-guest-agent`, after their host was upgraded to
+  a release whose agent freezes and runs the post-fork hook get
+  filesystem-consistent checkpoints and forks that make themselves
+  their own and bring their NICs up. Older VMs keep working, but their
+  checkpoints are crash-consistent and their forks' NICs stay held until
+  someone fixes the guest by hand and runs `gxctl nic-up`. The agent
+  talks only to `glidex-metad` on the VM's own vsock port, which the
+  host runs already; it needs nothing opened.
+
 - **What it needs.** The release is built on Ubuntu 24.04: it needs
   glibc 2.38 or later, and `pylond` needs `libelf`, `zlib` and `zstd`
   (`libelf1t64`, `zlib1g` and `libzstd1`), which the installer adds. On

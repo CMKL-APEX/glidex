@@ -634,7 +634,7 @@ fn help_text() -> String {
     );
     line!(
         "  {} - A running VM's checkpoints: take one (waits until it is ready), list, show or delete them",
-        "checkpoint take <name|id> [--no-wait] | list <name|id> | show <checkpoint> | rm <checkpoint>".cyan()
+        "checkpoint take <name|id> [--token-ttl 5m..1h] [--no-wait] | list <name|id> | show <checkpoint> | rm <checkpoint>".cyan()
     );
     line!(
         "  {} - New VMs restored from a ready checkpoint, next to it, their NICs held down",
