@@ -6347,6 +6347,51 @@ async fn a_vm_on_shared_disks_is_placed_again_when_stopped_or_lost() {
     let d = server.manager.images().get_disk(&disk_id).unwrap();
     assert_eq!(d.worker.as_deref(), Some(server_id.as_str()), "{d:?}");
 
+    // With no node to go to it waits, and an event says why.
+    for n in [server_name.as_str(), "agent1"] {
+        let (s, v) = call(&server, "POST", &format!("/nodes/{n}/drain"), None, &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{id}/place"),
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(vm_of(&v)["node"].is_null(), "{v}");
+    let (_, ev) = call(&server, "GET", &format!("/vms/{id}/events"), None, &[]).await;
+    let waits: Vec<&Value> = ev["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["reason"] == "Unschedulable")
+        .collect();
+    assert_eq!(waits.len(), 1, "{ev}");
+    assert!(
+        waits[0]["message"].as_str().unwrap().contains("draining"),
+        "{ev}"
+    );
+    // The server first, so that it goes back there.
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/nodes/{server_name}/undrain"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the VM back on the server", || async {
+        let (_, v) = call(&server, "GET", &format!("/vms/{id}"), None, &[]).await;
+        vm_of(&v)["node"] == server_id.as_str()
+    })
+    .await;
+    let (s, v) = call(&server, "POST", "/nodes/agent1/undrain", None, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
     // A node-local disk can't go with its VM.
     let (s, d) = call(&server, "POST", "/disks", Some(disk("stuck", "local")), &[]).await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
@@ -6766,6 +6811,26 @@ async fn the_scheduler_spreads_vms_honours_pins_and_disks_and_explains_itself() 
         "{waiting}"
     );
     let id = vm["id"].as_str().unwrap().to_string();
+    let waits = async |id: &str| -> Vec<String> {
+        let (s, ev) = call(&server, "GET", &format!("/vms/{id}/events"), None, &[]).await;
+        assert_eq!(s, StatusCode::OK, "{ev}");
+        ev["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["reason"] == "Unschedulable")
+            .map(|e| e["message"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let ev = waits(&id).await;
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert!(ev[0].contains("draining"), "{ev:?}");
+    // One no node has the memory for, whatever is drained.
+    let mut big = vm_unpinned("too-big");
+    big["mem_size_mib"] = json!(64 * 1024 * 1024);
+    let (s, big) = call(&server, "POST", "/vms", Some(big), &[]).await;
+    assert_eq!(s, StatusCode::CREATED, "{big}");
+    let big = vm_of(&big)["id"].as_str().unwrap().to_string();
     // A node is named by its id or its name, here and in a get.
     let agent1 = agents[0].manager.local_node_id();
     let (s, one) = call(&server, "GET", "/nodes/agent1", None, &[]).await;
@@ -6779,6 +6844,17 @@ async fn the_scheduler_spreads_vms_honours_pins_and_disks_and_explains_itself() 
         vm_of(&v)["node"].as_str() == Some(agent1.as_str())
     })
     .await;
+
+    // The reason follows the nodes; the event is written once per wait.
+    wait_for("the big VM's reason to change", || async {
+        let (_, v) = call(&server, "GET", &format!("/vms/{big}"), None, &[]).await;
+        vm_of(&v)["conditions"].as_array().unwrap().iter().any(|c| {
+            c["kind"] == "Scheduled" && c["message"].as_str().unwrap().contains("not enough memory")
+        })
+    })
+    .await;
+    let ev = waits(&big).await;
+    assert_eq!(ev.len(), 1, "{ev:?}");
 }
 
 /// Three identical hosts with a GPU at the same address, a second function

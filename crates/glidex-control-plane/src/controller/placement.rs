@@ -94,12 +94,22 @@ impl VmManager {
                 }
                 Err(refused) => {
                     let msg = crate::scheduler::explain(&refused);
-                    let same = vm.status.conditions.iter().any(|c| {
-                        c.kind == "Scheduled" && c.status == Tristate::False && c.message == msg
-                    });
-                    if same {
+                    let before = vm
+                        .status
+                        .conditions
+                        .iter()
+                        .find(|c| c.kind == "Scheduled" && c.status == Tristate::False);
+                    if before.is_some_and(|c| c.message == msg) {
                         continue;
                     }
+                    // Once per wait: the reasons change with every node's load.
+                    let events = match before {
+                        Some(_) => Vec::new(),
+                        None => vec![(
+                            event_key("vm", &vm.id),
+                            crate::scheduler::waiting_event(&msg),
+                        )],
+                    };
                     crate::controller::vm::set_cond(
                         &mut vm.status.conditions,
                         "Scheduled",
@@ -111,6 +121,7 @@ impl VmManager {
                     if let Ok(written) = self.store.commit_vm(Commit {
                         put_vm: Some(&vm),
                         vm_read: vms.get(&vm.id),
+                        events,
                         ..Default::default()
                     }) {
                         let vm = written.unwrap_or(vm);

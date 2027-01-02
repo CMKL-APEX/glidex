@@ -3441,6 +3441,7 @@ impl VmManager {
         }
 
         // Where it runs, decided once (D6). A standalone host is its own node.
+        let mut waiting = None;
         if self.cluster().is_none() {
             let node = vm.spec.node.clone().unwrap_or_else(|| self.local_node_id());
             if node != self.local_node_id() {
@@ -3486,13 +3487,17 @@ impl VmManager {
                     );
                 }
                 // Created without a placement; the leader keeps trying.
-                Err(refused) => crate::controller::vm::set_cond(
-                    &mut vm.status.conditions,
-                    "Scheduled",
-                    crate::models::Tristate::False,
-                    "Unschedulable",
-                    crate::scheduler::explain(&refused),
-                ),
+                Err(refused) => {
+                    let why = crate::scheduler::explain(&refused);
+                    waiting = Some(crate::scheduler::waiting_event(&why));
+                    crate::controller::vm::set_cond(
+                        &mut vm.status.conditions,
+                        "Scheduled",
+                        crate::models::Tristate::False,
+                        "Unschedulable",
+                        why,
+                    );
+                }
             }
         }
         if let Some(p) = &vm.status.placement {
@@ -3506,13 +3511,17 @@ impl VmManager {
             }
         }
 
-        // The VM, its disks' claims and its first event in one transaction.
+        // The VM, its disks' claims and its first events in one transaction.
         let ev = Event::new(
             actor,
             EventKind::Normal,
             "Created",
             format!("desired state {}", power_name(power)),
         );
+        let events = std::iter::once(ev)
+            .chain(waiting)
+            .map(|e| (event_key("vm", &vm.id), e))
+            .collect();
         let reserve_ips = if vm.status.placement.is_some() {
             self.cluster_nics(&vm)
         } else {
@@ -3521,7 +3530,7 @@ impl VmManager {
         let commit = Commit {
             put_vm: Some(&vm),
             put_disks: disks.iter().collect(),
-            events: vec![(event_key("vm", &vm.id), ev)],
+            events,
             reserve_ips,
             ..Default::default()
         };

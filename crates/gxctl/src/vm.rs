@@ -267,6 +267,24 @@ fn not_ready_reason(vm: &Vm) -> Option<String> {
     ))
 }
 
+/// Why no node has taken the VM (the `Scheduled` condition), if it is
+/// waiting for one.
+fn no_node_reason(vm: &Vm) -> Option<String> {
+    let c = vm.conditions.iter().find(|c| {
+        c.kind == "Scheduled"
+            && c.status.as_known() == Some(ConditionStatus::CONDITION_STATUS_FALSE)
+    })?;
+    Some(format!("waiting for a node: {}", c.message))
+}
+
+/// What keeps a VM from the state just asked for. One that is where it
+/// should be (stopped, say) needs no node for that.
+fn lifecycle_reason(vm: &Vm) -> Option<String> {
+    no_node_reason(vm)
+        .filter(|_| !settled(&state_word(vm), &desired_word(vm)))
+        .or_else(|| not_ready_reason(vm))
+}
+
 fn print_lifecycle_result(vm: Option<&Vm>, name: &str) {
     let Some(vm) = vm else {
         return println!("{} VM {} is gone", "Success:".green(), name);
@@ -277,7 +295,7 @@ fn print_lifecycle_result(vm: Option<&Vm>, name: &str) {
         vm.name,
         format_vm_state(vm)
     );
-    if let Some(r) = not_ready_reason(vm) {
+    if let Some(r) = lifecycle_reason(vm) {
         println!("  {} {}", "Not there yet:".yellow(), r);
     }
 }
@@ -346,7 +364,7 @@ pub async fn get(client: &ApiClient, args: &[&str]) {
             .unwrap_or(vm.project.clone())
     );
     println!("  State:      {}", format_vm_state(&vm));
-    if let Some(r) = not_ready_reason(&vm) {
+    if let Some(r) = no_node_reason(&vm).or_else(|| not_ready_reason(&vm)) {
         println!("  Waiting:    {}", r);
     }
     if let Some(e) = vm.last_exit.as_option() {
@@ -2924,6 +2942,40 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_vm_without_a_node_says_why() {
+        use glidex_api::proto::glidex::common::v1::Condition;
+        let cond = |kind: &str, status: ConditionStatus, message: &str| Condition {
+            kind: kind.into(),
+            status: status.into(),
+            reason: "Because".into(),
+            message: message.into(),
+            ..Default::default()
+        };
+        let mut vm = Vm {
+            state: VmState::VM_STATE_CREATED.into(),
+            desired_state: PowerState::POWER_STATE_RUNNING.into(),
+            conditions: vec![
+                cond("Ready", ConditionStatus::CONDITION_STATUS_FALSE, "not yet"),
+                cond(
+                    "Scheduled",
+                    ConditionStatus::CONDITION_STATUS_FALSE,
+                    "node-a: not enough memory",
+                ),
+            ],
+            ..Default::default()
+        };
+        let why = "waiting for a node: node-a: not enough memory";
+        assert_eq!(no_node_reason(&vm).as_deref(), Some(why));
+        assert_eq!(lifecycle_reason(&vm).as_deref(), Some(why));
+        // Stopped as asked: having no node is not in the way.
+        vm.desired_state = PowerState::POWER_STATE_STOPPED.into();
+        assert_eq!(lifecycle_reason(&vm).as_deref(), Some("Because: not yet"));
+        // Placed: what the controller says.
+        vm.conditions[1].status = ConditionStatus::CONDITION_STATUS_TRUE.into();
+        assert_eq!(no_node_reason(&vm), None);
+    }
 
     #[test]
     fn a_cancel_says_what_it_left_and_through_which_operation() {

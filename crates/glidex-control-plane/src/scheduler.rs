@@ -1232,6 +1232,17 @@ pub fn explain(refused: &[(String, String)]) -> String {
     }
 }
 
+/// The event for a VM that starts waiting for a node. Its `Scheduled`
+/// condition follows the reasons as they change; the event doesn't.
+pub fn waiting_event(why: &str) -> crate::store::Event {
+    crate::store::Event::new(
+        "scheduler",
+        crate::store::EventKind::Warning,
+        "Unschedulable",
+        format!("waiting for a node: {why}"),
+    )
+}
+
 /// Load per node from every placed VM.
 pub fn loads(placed: impl IntoIterator<Item = Placed>) -> HashMap<String, Load> {
     let mut m: HashMap<String, Load> = HashMap::new();
