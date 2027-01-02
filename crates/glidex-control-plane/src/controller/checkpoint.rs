@@ -608,6 +608,7 @@ impl VmManager {
             // A standalone host runs it where the checkpoint is anyway.
             node: self.cluster().is_some().then(|| c.node.clone()),
             device_nodes: parent.spec.device_nodes.clone(),
+            seed: None,
             fork: Some(NewFork {
                 of: ForkOf {
                     checkpoint: c.id.clone(),

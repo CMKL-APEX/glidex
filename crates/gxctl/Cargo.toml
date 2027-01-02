@@ -25,6 +25,7 @@ clap = { version = "4", features = ["derive", "env"] }
 colored = "3"
 connectrpc = { version = "=0.10.0", default-features = false, features = ["json", "gzip", "client", "client-tls"] }
 dirs = "7"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 futures-util = "0.3"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "http2"] }

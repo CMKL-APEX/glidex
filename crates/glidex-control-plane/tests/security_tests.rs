@@ -387,6 +387,60 @@ async fn project_members_are_listed_with_names() {
     );
 }
 
+/// Who may create a VM may give it a seed of their own, uploaded, without
+/// the host paths' grant (spec/39-vm-folders.md D14). On a standalone host
+/// with no home for VM folders it is kept next to the database.
+#[tokio::test]
+async fn a_seed_is_uploaded_without_the_host_paths_grant() {
+    use base64::Engine;
+    let h = harness();
+    let pa = h.project("pa");
+    let alice = h.user("alice");
+    h.link(
+        "role.owner",
+        Ent::User(alice.clone()),
+        Ent::Project(pa.clone()),
+    );
+    let a = As::Bearer(h.token(&alice));
+    // A kernel image and a disk: nothing here names a host path.
+    let m = &h.app.manager;
+    let kernel = m.images().kernel_path("k0");
+    std::fs::create_dir_all(kernel.parent().unwrap()).unwrap();
+    std::fs::write(&kernel, "k").unwrap();
+    let sha = "0".repeat(64);
+    let img = json!({
+        "id": "k0", "name": "k0", "kind": "kernel",
+        "source": { "kind": "url", "url": "http://example.invalid/k", "expected_sha256": sha },
+        "status": { "state": "ready" }, "format": "raw", "virtual_size_bytes": 1,
+        "file_size_bytes": 1, "sha256": sha, "arch": std::env::consts::ARCH, "created_at": 1,
+    });
+    m.__put_image_for_tests(&serde_json::from_value(img).unwrap());
+    let disk = json!({"name": "d", "project": "pa", "size_gib": 1});
+    let (s, v, _) = h.call("POST", "/disks", Some(disk), &a).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let body = |seed: &[u8]| {
+        json!({ "name": "v", "project": "pa", "vcpu_count": 1, "mem_size_mib": 128,
+                "kernel": "k0", "root_disk": "d", "cloud_init_seed": b64(seed) })
+    };
+    let mut both = body(b"seed");
+    both["cloud_init_path"] = json!("/srv/seed.img");
+    let (s, v, _) = h.call("POST", "/vms", Some(both), &a).await;
+    assert!(s.is_client_error(), "{s} {v}");
+    let (s, v, _) = h.call("POST", "/vms", Some(body(b"")), &a).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    let (s, v, _) = h.call("POST", "/vms", Some(body(b"my seed")), &a).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["vm"]["own_seed"], true, "{v}");
+    let vm = m.get_vm(v["vm"]["id"].as_str().unwrap()).await.unwrap();
+    let seed = vm.spec.config.cloud_init_path.clone().unwrap();
+    assert_eq!(std::fs::read(&seed).unwrap(), b"my seed");
+    assert!(!vm.spec.config.generates_seed());
+    assert_eq!(vm.spec.folder.unwrap().datastore, "local");
+}
+
 #[tokio::test]
 async fn host_paths_need_a_grant() {
     let h = harness();

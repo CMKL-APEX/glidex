@@ -1568,9 +1568,15 @@ pub async fn create(client: &ApiClient, args: &[&str]) {
             .unwrap_or_default();
 
     let cloud_init_path = if seeded {
-        prompt_path_optional("cloud-init seed image (optional, default: auto-generated): ")
+        prompt_path_optional(
+            "cloud-init seed image on this machine (optional, default: auto-generated): ",
+        )
     } else {
         None
+    };
+    let cloud_init_seed = match seed_file(cloud_init_path.as_deref()) {
+        Ok(s) => s,
+        Err(e) => return err(e),
     };
 
     // A stored credential is provisioned through the generated seed only.
@@ -1684,7 +1690,7 @@ pub async fn create(client: &ApiClient, args: &[&str]) {
         kernel_from_disk,
         firmware,
         firmware_path,
-        cloud_init_path,
+        cloud_init_seed,
         credential,
         rootfs_path,
         image,
@@ -1701,7 +1707,41 @@ pub async fn create(client: &ApiClient, args: &[&str]) {
     send_create(client, request).await;
 }
 
+/// A cloud-init seed image of this machine, packed for the request: seeds
+/// are mostly empty, and a request is at most 4 MiB.
+fn seed_file(path: Option<&str>) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    const SEED_MAX: u64 = 16 << 20;
+    const PACKED_MAX: usize = 3 << 20;
+    let Some(path) = path else { return Ok(None) };
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut image = Vec::new();
+        std::fs::File::open(path)?
+            .take(SEED_MAX + 1)
+            .read_to_end(&mut image)?;
+        Ok(image)
+    };
+    let image = read().map_err(|e| format!("cloud-init seed {path}: {e}"))?;
+    if image.len() as u64 > SEED_MAX {
+        return Err(format!(
+            "cloud-init seed {path} is over the limit of 16 MiB"
+        ));
+    }
+    let mut packed = Vec::new();
+    flate2::read::GzEncoder::new(image.as_slice(), flate2::Compression::best())
+        .read_to_end(&mut packed)
+        .map_err(|e| format!("cloud-init seed {path}: {e}"))?;
+    if packed.len() > PACKED_MAX {
+        return Err(format!(
+            "cloud-init seed {path} is too large to send: {} MiB compressed, of at most 3",
+            packed.len().div_ceil(1 << 20)
+        ));
+    }
+    Ok(Some(packed))
+}
+
 async fn send_create(client: &ApiClient, request: CreateVmRequest) {
+    let seeded = request.cloud_init_seed.is_some();
     let svc = match rpc(client).await {
         Ok(s) => s,
         Err(e) => return err(e),
@@ -1714,6 +1754,12 @@ async fn send_create(client: &ApiClient, request: CreateVmRequest) {
             println!("  Name: {}", vm.name);
             println!("  State: {}", state_word(&vm));
             println!("  Hypervisor: {}", storage::hypervisor_name(&vm.hypervisor));
+            // A release before seeds could be uploaded skips the field.
+            if seeded && !vm.own_seed {
+                err(
+                    "the server is too old to take a cloud-init seed: the VM was created without yours",
+                );
+            }
         }
         Err(e) => err(rpc_err(e)),
     }
@@ -1857,7 +1903,7 @@ struct CreateFlags {
     no_guest_agent: bool,
 }
 
-const CREATE_USAGE: &str = "Usage: create <name> (--image I [--disk-size GiB] | --root-disk D | --rootfs PATH) [--vcpus N] [--memory MiB|NG] [--hypervisor ch|qemu|pylon] [--firmware F|PATH|none] [--kernel K|PATH] [--initrd PATH] [--follow-kernel] [--kernel-args A] [--network N|none]... [--credential C|none] [--data-disk D]... [--cloud-init PATH] [--gpus N[:pool][:nvlink]] [--devices pool[:n],...] [--vfio PATH]... [--min-vcpus N] [--max-vcpus N] [--cpu-weight N] [--service-account SA] [--no-metadata-helper] [--no-guest-agent] [--node N] [--start]";
+const CREATE_USAGE: &str = "Usage: create <name> (--image I [--disk-size GiB] | --root-disk D | --rootfs PATH) [--vcpus N] [--memory MiB|NG] [--hypervisor ch|qemu|pylon] [--firmware F|PATH|none] [--kernel K|PATH] [--initrd PATH] [--follow-kernel] [--kernel-args A] [--network N|none]... [--credential C|none] [--data-disk D]... [--cloud-init FILE] [--gpus N[:pool][:nvlink]] [--devices pool[:n],...] [--vfio PATH]... [--min-vcpus N] [--max-vcpus N] [--cpu-weight N] [--service-account SA] [--no-metadata-helper] [--no-guest-agent] [--node N] [--start]";
 
 const CREATE_VALUE_FLAGS: &[&str] = &[
     "--image",
@@ -2142,6 +2188,10 @@ async fn create_unprompted(client: &ApiClient, args: &[&str]) {
             .collect(),
     };
 
+    let cloud_init_seed = match seed_file(f.cloud_init.as_deref()) {
+        Ok(s) => s,
+        Err(e) => return err(e),
+    };
     let request = CreateVmRequest {
         gpus: f.gpus.into(),
         name: f.name,
@@ -2157,7 +2207,7 @@ async fn create_unprompted(client: &ApiClient, args: &[&str]) {
         kernel_from_disk,
         firmware,
         firmware_path,
-        cloud_init_path: f.cloud_init,
+        cloud_init_seed,
         credential,
         service_account: f.service_account,
         rootfs_path,
@@ -2828,6 +2878,23 @@ pub async fn network(client: &ApiClient, attach: bool, args: &[&str]) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_seed_is_packed_from_this_machine() {
+        use super::seed_file;
+        let t = tempfile::tempdir().unwrap();
+        let file = |name: &str, len: u64| {
+            let p = t.path().join(name);
+            std::fs::File::create(&p).unwrap().set_len(len).unwrap();
+            p.to_str().unwrap().to_string()
+        };
+        assert_eq!(seed_file(None), Ok(None));
+        let packed = seed_file(Some(&file("ok", 16 << 20))).unwrap().unwrap();
+        assert!(packed.starts_with(&[0x1f, 0x8b]) && packed.len() < 1 << 20);
+        let e = seed_file(Some(&file("big", (16 << 20) + 1))).unwrap_err();
+        assert!(e.contains("16 MiB"), "{e}");
+        assert!(seed_file(Some("/none")).unwrap_err().contains("/none"));
+    }
 
     #[test]
     fn a_checkpoint_line_says_how_long_the_vm_paused_or_why_it_failed() {

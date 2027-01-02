@@ -8,6 +8,7 @@ use crate::state::{VmManager, VmManagerError, invalid};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The feature level a VM's folder needs (spec/39-vm-folders.md §8): a node
 /// below it would drop the folder from the record, and start the VM from
@@ -28,9 +29,27 @@ const INITRD: &str = "boot/initrd";
 const FIRMWARE: &str = "boot/firmware";
 const RECORD: &str = "vm.json";
 
-/// `node`'s path to VM `vm_id`'s folder on `ds`.
-fn folder_in(ds: &Datastore, node: &str, vm_id: &str) -> PathBuf {
-    Path::new(ds.path_for(node)).join("vms").join(vm_id)
+/// An uploaded seed: the image, or the image in gzip, which most seeds are
+/// much smaller in (they are mostly empty).
+pub(crate) fn unpack_seed(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let over = || format!("the seed is over the limit of {} MiB", SEED_MAX / MIB);
+    let image = if bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(bytes.as_slice())
+            .take(SEED_MAX + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("the seed's gzip doesn't read: {e}"))?;
+        out
+    } else {
+        bytes
+    };
+    if image.is_empty() {
+        return Err("the seed is empty".into());
+    }
+    if image.len() as u64 > SEED_MAX {
+        return Err(over());
+    }
+    Ok(image)
 }
 
 fn utf8(p: PathBuf) -> String {
@@ -84,9 +103,23 @@ fn copy_in(src: &str, dst: &Path, max: u64) -> std::io::Result<u64> {
 }
 
 /// Copies the seed and boot files `config` names into `dir`, and has
-/// `config` name the copies. Blocks.
-fn copy_files(config: &mut VmConfig, dir: &Path, folder: &mut VmFolder) -> Result<(), String> {
+/// `config` name the copies. `seed`: an uploaded one. Without `boot`, the
+/// boot files stay where they are (Q8). Blocks.
+fn copy_files(
+    config: &mut VmConfig,
+    dir: &Path,
+    folder: &mut VmFolder,
+    seed: Option<&[u8]>,
+    boot: bool,
+) -> Result<(), String> {
     private_dir(&dir.join("boot")).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if let Some(bytes) = seed {
+        let dst = dir.join(SEED);
+        write_file(bytes, &dst, SEED_MAX)
+            .map_err(|e| format!("writing the seed to the VM's folder: {e}"))?;
+        config.cloud_init_path = Some(utf8(dst));
+        folder.seed = true;
+    }
     let mut room = BOOT_MAX;
     let mut take = |what: &str, path: &mut String, name: &str, max: Option<u64>| {
         let dst = dir.join(name);
@@ -98,9 +131,14 @@ fn copy_files(config: &mut VmConfig, dir: &Path, folder: &mut VmFolder) -> Resul
         *path = utf8(dst);
         Ok::<(), String>(())
     };
-    if let Some(p) = &mut config.cloud_init_path {
+    if seed.is_none()
+        && let Some(p) = &mut config.cloud_init_path
+    {
         take("cloud-init seed", p, SEED, Some(SEED_MAX))?;
         folder.seed = true;
+    }
+    if !boot {
+        return Ok(());
     }
     // An image's file reaches every node by itself (a fork's config names
     // its parent's).
@@ -177,12 +215,27 @@ impl VmManager {
                 vm.name, ds.name
             ))
         })?;
-        Ok(Some(folder_in(&ds, &self.local_node_id(), &vm.id)))
+        Ok(Some(self.folder_path(&ds, &vm.id)))
+    }
+
+    /// This node's path to VM `vm_id`'s folder on `ds`. A standalone host
+    /// without a home has the folders of uploaded seeds on `local`, next to
+    /// its database (D17).
+    fn folder_path(&self, ds: &Datastore, vm_id: &str) -> PathBuf {
+        if ds.is_builtin() {
+            return self.data_dir.join("vm-folders").join(vm_id);
+        }
+        Path::new(ds.path_for(&self.local_node_id()))
+            .join("vms")
+            .join(vm_id)
     }
 
     /// Looked at now, not as last reported: an unmounted filesystem leaves
     /// an empty directory, which a folder must not be written in.
     fn home_reached(&self, ds: &Datastore) -> Result<(), String> {
+        if ds.is_builtin() {
+            return Ok(());
+        }
         let cluster = self
             .cluster()
             .map(|c| c.identity.cluster_id.clone())
@@ -211,6 +264,7 @@ impl VmManager {
         vm_id: &str,
         config: &mut VmConfig,
         fork_of: Option<&str>,
+        seed: Option<Arc<Vec<u8>>>,
     ) -> Result<Option<VmFolder>, VmManagerError> {
         let db = self.database();
         let parents = match fork_of {
@@ -222,11 +276,29 @@ impl VmManager {
             }),
             None => None,
         };
-        let Some(ds) = record::default_for_vms(&db)?.or(parents) else {
-            return Ok(None);
+        let clustered = self.cluster().is_some();
+        let home = record::default_for_vms(&db)?
+            .or(parents)
+            // Set on a standalone host that became a cluster's server since.
+            .filter(|ds| !clustered || ds.is_shared());
+        let ds = match home {
+            Some(ds) if self.vm_folders_supported() => ds,
+            // An upload has nowhere to go without a folder (D17).
+            Some(_) if seed.is_some() => {
+                return Err(invalid(
+                    "a seed can be uploaded once every node of the cluster runs a release that has VM folders",
+                ));
+            }
+            None if seed.is_some() && clustered => {
+                return Err(invalid(
+                    "a seed can't be uploaded: no datastore is set as the home of VM folders (an administrator sets one: gxctl datastore set <datastore> --vm-folders)",
+                ));
+            }
+            None if seed.is_some() => Datastore::local(),
+            _ => return Ok(None),
         };
-        // Set on a standalone host that became a cluster's server since.
-        if self.cluster().is_some() && !ds.is_shared() || !self.vm_folders_supported() {
+        // A fork of a VM with no seed of its own needs none there.
+        if ds.is_builtin() && seed.is_none() && config.cloud_init_path.is_none() {
             return Ok(None);
         }
         let mut folder = VmFolder {
@@ -241,8 +313,9 @@ impl VmManager {
                     ds.name
                 )
             })?;
-            let dir = folder_in(&ds, &me.local_node_id(), &id);
-            let r = copy_files(&mut c, &dir, &mut folder);
+            let dir = me.folder_path(&ds, &id);
+            let seed = seed.as_ref().map(|s| s.as_slice());
+            let r = copy_files(&mut c, &dir, &mut folder, seed, !ds.is_builtin());
             if r.is_err() {
                 let _ = std::fs::remove_dir_all(&dir);
             }
@@ -260,7 +333,7 @@ impl VmManager {
         let Ok(Some(ds)) = record::find(&self.database(), &folder.datastore) else {
             return;
         };
-        let dir = folder_in(&ds, &self.local_node_id(), vm_id);
+        let dir = self.folder_path(&ds, vm_id);
         if let Err(e) = remove(dir.clone()).await {
             tracing::warn!(dir = %dir.display(), "removing the folder of a VM that wasn't created: {e}");
         }
@@ -420,6 +493,24 @@ mod tests {
     }
 
     #[test]
+    fn a_seed_is_unpacked_to_its_limit() {
+        let gz = |n: u64| {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::copy(&mut std::io::repeat(0).take(n), &mut e).unwrap();
+            e.finish().unwrap()
+        };
+        assert_eq!(unpack_seed(b"raw".to_vec()).unwrap(), b"raw");
+        assert_eq!(unpack_seed(gz(SEED_MAX)).unwrap().len() as u64, SEED_MAX);
+        for over in [gz(SEED_MAX + 1), gz(2 * SEED_MAX)] {
+            assert!(unpack_seed(over).unwrap_err().contains("16 MiB"));
+        }
+        let mut cut = gz(1000);
+        cut.truncate(12);
+        assert!(unpack_seed(cut).is_err());
+        assert!(unpack_seed(Vec::new()).is_err());
+    }
+
+    #[test]
     fn a_folder_takes_the_users_files_and_no_images() {
         let t = tempfile::tempdir().unwrap();
         let src = |n: &str| {
@@ -433,7 +524,7 @@ mod tests {
             "cloud_init_path": src("seed"), "firmware_path": src("OVMF_CODE_4M.secboot.fd") }));
         src("OVMF_VARS_4M.secboot.fd");
         let mut f = VmFolder::default();
-        copy_files(&mut c, &dir, &mut f).unwrap();
+        copy_files(&mut c, &dir, &mut f, None, true).unwrap();
         assert!(f.seed && !f.kernel && !f.initrd, "{f:?}");
         assert_eq!(f.firmware.as_deref(), Some("OVMF_CODE_4M.secboot.fd"));
         assert_eq!(c.cloud_init_path, Some(utf8(dir.join(SEED))));
@@ -446,12 +537,12 @@ mod tests {
         let mut c = config(serde_json::json!({
             "kernel_image": "k", "kernel_image_path": "/none/k", "initrd_path": "/none/i" }));
         let mut f = VmFolder::default();
-        copy_files(&mut c, &t.path().join("vms/v2"), &mut f).unwrap();
+        copy_files(&mut c, &t.path().join("vms/v2"), &mut f, None, true).unwrap();
         assert_eq!(f, VmFolder::default());
         assert_eq!(c.kernel_image_path, "/none/k");
 
         let mut c = config(serde_json::json!({ "kernel_image_path": "/none/k" }));
-        let e = copy_files(&mut c, &t.path().join("vms/v3"), &mut f).unwrap_err();
+        let e = copy_files(&mut c, &t.path().join("vms/v3"), &mut f, None, true).unwrap_err();
         assert!(e.contains("its kernel /none/k"), "{e}");
     }
 }
