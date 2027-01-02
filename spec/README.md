@@ -106,6 +106,7 @@ glidex/
     ├── gxctl/                       # the CLI
     ├── glidex-vm-shim/              # per-VM supervisor: hypervisor parent, console, vsock relay, exit record
     ├── glidex-hv-client/            # CH HTTP and QMP clients, CPU identity, VMM record (shim + control plane)
+    ├── glidex-volume-nbd/           # a vhost-user-blk volume as an NBD export for qemu-img (24-storage.md S58)
     ├── glidex-ovs/                  # host networking library (OVS, NAT, VM ports)
     ├── glidex-ovn/                  # OVN northbound management for cluster networks (14-clustering.md)
     ├── glidex-netd/                 # root networking helper daemon + protocol client

@@ -12,6 +12,7 @@ members = [
     "crates/glidex-stord",
     "crates/glidex-ui",
     "crates/glidex-hv-client",
+    "crates/glidex-volume-nbd",
     "crates/glidex-vm-shim",
     "crates/glidex-e2e",
     "crates/glidex-metad",
