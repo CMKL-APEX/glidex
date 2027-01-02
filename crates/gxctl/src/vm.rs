@@ -377,6 +377,9 @@ pub async fn get(client: &ApiClient, args: &[&str]) {
             "pending: its first start restores its checkpoint".yellow()
         );
     }
+    if let Some(p) = vm.post_fork.as_deref() {
+        println!("  {}", post_fork_line(p));
+    }
     if let Some(c) = vm.conditions.iter().find(|c| {
         c.kind == "PylonManaged"
             && c.status.as_known() == Some(ConditionStatus::CONDITION_STATUS_FALSE)
@@ -716,7 +719,7 @@ fn migration_line(m: &VmMigration) -> String {
 /// D23), its VMs by name where `name` knows them.
 fn fork_of_line(f: &ForkOf, name: impl Fn(&str) -> String) -> String {
     let vm = name(&f.vm);
-    if f.root == f.vm {
+    let mut line = if f.root == f.vm {
         format!("Fork of:    {vm}, checkpoint {}", f.checkpoint)
     } else {
         format!(
@@ -724,6 +727,49 @@ fn fork_of_line(f: &ForkOf, name: impl Fn(&str) -> String) -> String {
             f.checkpoint,
             name(&f.root)
         )
+    };
+    if f.token_ttl > 0 {
+        line.push_str(&format!(", tokens at most {} s", f.token_ttl));
+    }
+    line
+}
+
+/// `Post-fork:` in `get`: how a fork's post-fork hook went
+/// (spec/33-agent-sandboxes.md D27, D28), and what to do when its NICs
+/// stay held.
+fn post_fork_line(p: &str) -> String {
+    let what = match p {
+        "done" => "done: the guest agent made it its own; its NICs are up"
+            .green()
+            .to_string(),
+        "pending" => "pending: waiting for the guest agent".yellow().to_string(),
+        "timed_out" => {
+            "timed out: no report from the guest agent in 60 s; its NICs stay held (nic-up)"
+                .red()
+                .to_string()
+        }
+        "none" => "none: its checkpoint's VM had no guest agent; its NICs stay held (nic-up)"
+            .yellow()
+            .to_string(),
+        other => other.to_string(),
+    };
+    format!("Post-fork:  {what}")
+}
+
+/// `--token-ttl` as seconds: `300`, `300s`, `5m` or `1h`.
+fn parse_token_ttl(v: &str) -> Result<u64, String> {
+    let bad = || format!("--token-ttl {v}: seconds, or minutes with m, or hours with h (5m to 1h)");
+    let (n, unit) = match v.char_indices().last() {
+        Some((i, 's')) => (&v[..i], 1),
+        Some((i, 'm')) => (&v[..i], 60),
+        Some((i, 'h')) => (&v[..i], 3_600),
+        _ => (v, 1),
+    };
+    let secs = n.parse::<u64>().map_err(|_| bad())? * unit;
+    if (300..=3_600).contains(&secs) {
+        Ok(secs)
+    } else {
+        Err(bad())
     }
 }
 
@@ -751,21 +797,28 @@ fn checkpoint_line(c: &Checkpoint) -> String {
     }
     match c.phase.as_known() {
         Some(CheckpointPhase::CHECKPOINT_PHASE_READY) => {
-            line.push_str(&format!(", paused {} ms", c.stall_ms))
+            line.push_str(&format!(", paused {} ms", c.stall_ms));
+            if !c.consistency.is_empty() {
+                line.push_str(&format!(", {}-consistent", c.consistency));
+            }
         }
         Some(CheckpointPhase::CHECKPOINT_PHASE_FAILED) if !c.message.is_empty() => {
             line.push_str(&format!(": {}", c.message))
         }
         _ => {}
     }
+    if c.token_ttl > 0 {
+        line.push_str(&format!(", forks' tokens at most {} s", c.token_ttl));
+    }
     line
 }
 
-/// `checkpoint take <name|id> [--no-wait] | list <name|id> | show <id> |
-/// rm <id>`: a running VM's checkpoints (spec/33-agent-sandboxes.md SB1).
-/// `take` waits until the checkpoint is ready or has failed.
+/// `checkpoint take <name|id> [--token-ttl T] [--no-wait] | list <name|id> |
+/// show <id> | rm <id>`: a running VM's checkpoints
+/// (spec/33-agent-sandboxes.md SB1). `take` waits until the checkpoint is
+/// ready or has failed; `--token-ttl` caps its forks' tokens (D30).
 pub async fn checkpoint(client: &ApiClient, args: &[&str]) {
-    const USAGE: &str = "Usage: checkpoint take <name|id> [--no-wait] | list <name|id> | show <checkpoint> | rm <checkpoint>";
+    const USAGE: &str = "Usage: checkpoint take <name|id> [--token-ttl 5m..1h] [--no-wait] | list <name|id> | show <checkpoint> | rm <checkpoint>";
     let (Some(&sub), Some(&target)) = (args.first(), args.get(1)) else {
         return usage(USAGE);
     };
@@ -794,12 +847,18 @@ pub async fn checkpoint(client: &ApiClient, args: &[&str]) {
             }
         }
         "take" => {
+            let token_ttl = match flag_value(args, "--token-ttl").map(parse_token_ttl) {
+                None => 0,
+                Some(Ok(t)) => t,
+                Some(Err(e)) => return err(e),
+            };
             let Some(id) = resolve(client, &args[1..], USAGE).await else {
                 return;
             };
             let mut c = match t
                 .create_checkpoint(CreateCheckpointRequest {
                     id,
+                    token_ttl,
                     ..Default::default()
                 })
                 .await
@@ -2774,8 +2833,39 @@ mod tests {
             checkpoint_line(&c),
             "c1  failed    sandbox on node-a: no hyperstor"
         );
+        c.phase = CheckpointPhase::CHECKPOINT_PHASE_READY.into();
+        c.consistency = "filesystem".into();
+        c.token_ttl = 300;
+        assert_eq!(
+            checkpoint_line(&c),
+            "c1  ready     sandbox on node-a, paused 480 ms, filesystem-consistent, forks' tokens at most 300 s"
+        );
         c.deleting = true;
         assert!(checkpoint_line(&c).contains("deleting"));
+    }
+
+    #[test]
+    fn a_token_ttl_is_five_minutes_to_an_hour() {
+        use super::*;
+        assert_eq!(parse_token_ttl("5m"), Ok(300));
+        assert_eq!(parse_token_ttl("300"), Ok(300));
+        assert_eq!(parse_token_ttl("600s"), Ok(600));
+        assert_eq!(parse_token_ttl("1h"), Ok(3_600));
+        for bad in ["4m", "2h", "5x", "", "m"] {
+            assert!(parse_token_ttl(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_forks_post_fork_says_what_to_do_when_its_nics_stay_held() {
+        use super::*;
+        colored::control::set_override(false);
+        assert_eq!(
+            post_fork_line("done"),
+            "Post-fork:  done: the guest agent made it its own; its NICs are up"
+        );
+        assert!(post_fork_line("timed_out").contains("nic-up"));
+        assert!(post_fork_line("none").contains("nic-up"));
     }
 
     #[test]
@@ -2798,6 +2888,8 @@ mod tests {
             fork_of_line(&f, name),
             "Fork of:    sandbox-fork-1, checkpoint c1 (family of sandbox)"
         );
+        f.token_ttl = 300;
+        assert!(fork_of_line(&f, name).ends_with(", tokens at most 300 s"));
     }
 
     #[test]

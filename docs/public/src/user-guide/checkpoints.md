@@ -36,7 +36,7 @@ see the VM can see its checkpoints.
 
 ```bash
 gxctl checkpoint take sandbox
-# Checkpoint: 3f2c…  ready     sandbox on node-a, 2026-12-13 09:12 UTC, paused 480 ms
+# Checkpoint: 3f2c…  ready     sandbox on node-a, 2026-12-13 09:12 UTC, paused 480 ms, filesystem-consistent
 ```
 
 The VM's node pauses the VM, saves its memory, snapshots its disks, and
@@ -56,8 +56,9 @@ the guest's disks are never left stuck.
 
 Without the agent, or without its answer in time, the checkpoint is
 **crash** consistent: the disks are as they would be after a power cut
-at that instant, and the memory matches them. The API's `consistency` on
-the checkpoint says which it got. The guest's journal
+at that instant, and the memory matches them. The checkpoint's line in
+gxctl (`filesystem-consistent` or `crash-consistent`), and the API's
+`consistency`, say which it got. The guest's journal
 (`journalctl -u glidex-agent`) shows each freeze and thaw.
 
 `gxctl checkpoint list sandbox` lists a VM's checkpoints,
@@ -95,7 +96,10 @@ ordinary VM in the same project:
 
 ```text
   Fork of:    sandbox, checkpoint 3f2c…
+  Post-fork:  done: the guest agent made it its own; its NICs are up
 ```
+
+`Post-fork:` is described under [The fork's network](#the-forks-network).
 
 A fork can be checkpointed and forked in turn; its forks are in the same
 family, named under the same root.
@@ -140,9 +144,10 @@ gets the agent in its seed unless it was created with
 
 It then tells glidex, which brings the fork's NICs up, and the fork asks
 for its own addresses. The API's `post_fork` on the fork says how it
-went: `pending` while glidex waits, `done` once its NICs are up, or
-`timed_out` if the agent hasn't reported within 60 s, and then its NICs
-stay held; bring them up by hand as below. Each change is also an event
+went (`gxctl get` shows it as `Post-fork:`): `pending` while glidex
+waits, `done` once its NICs are up, or `timed_out` if the agent hasn't
+reported within 60 s, and then its NICs stay held; bring them up by
+hand as below. Each change is also an event
 on the VM.
 
 Programs in the fork that seeded their own random generator, or hold
@@ -155,26 +160,27 @@ A fork asks `glidex-metad` for its own identity and glidex tokens, as
 any VM does (see [VMs](vms.md)). The tokens its parent held are in its
 memory too, and stay valid until they expire. To make that window and
 the fork's own tokens short, give the checkpoint a token lifetime,
-300 to 3600 seconds:
+5 minutes to an hour:
 
 ```bash
-# $api is the API's address, $auth an Authorization header.
-curl -H "$auth" -H 'Content-Type: application/json' -X POST \
-  -d '{"token_ttl": 300}' $api/vms/sandbox/checkpoints
+gxctl checkpoint take sandbox --token-ttl 5m
+# Checkpoint: 7a01…  ready     sandbox on node-a, …, forks' tokens at most 300 s
 ```
 
-`gxctl checkpoint take --token-ttl` is not there yet.
+In the API it is `{"token_ttl": 300}`, in seconds, on
+`POST /vms/{id}/checkpoints`.
 
 Its forks, and their forks in turn, then get tokens of at most that
 lifetime, and may ask for identity tokens from 5 minutes
-(`?ttl=300`), which other VMs can't. A fork's `fork_of.token_ttl` in the
-API says what it got. The parent's own tokens keep their usual lifetime.
+(`?ttl=300`), which other VMs can't. `gxctl get` on a fork shows it on
+the `Fork of:` line (`tokens at most 300 s`), the API as
+`fork_of.token_ttl`. The parent's own tokens keep their usual lifetime.
 
 ### Without it
 
 A fork of a VM whose agent wasn't running (one created before the agent,
 or with `--no-guest-agent`) keeps its NICs held, and its `post_fork` is
-`none`. Before you bring a NIC up, make the guest itself, from its
+`none` (`Post-fork:  none` in `gxctl get`). Before you bring a NIC up, make the guest itself, from its
 [console](console.md):
 
 - set the interface's MAC address to the fork's (`gxctl get` shows it on
@@ -212,9 +218,6 @@ good, as they hold its snapshots.
 
 ## Not yet
 
-- `gxctl get` showing a fork's `post_fork` and a checkpoint's
-  `consistency`, and `gxctl checkpoint take --token-ttl` (SB2's last
-  task).
 - Families with a lifetime and their own quota, and keeping a fork
   (SB3).
 - Forks on another node (SB4).
