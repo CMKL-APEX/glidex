@@ -269,8 +269,12 @@ given in step 2 is removed in step 5):
 2. With a sign-in older than ten minutes, giving the second account
    `directory-auditor` from the card asks the operator to sign in
    again; after that sign-in it is given. `gxctl directory bind` with
-   an old login answers `reauth_required`, and works after `gxctl auth
-   login` again.
+   an old login answers `reauth_required`, and works after the operator
+   signs in to the web UI again and approves a new `gxctl auth login
+   --directory`. Log gxctl in with `--directory` for this: it counts
+   from the web sign-in that approved it. A `--pam-user` or `--oidc`
+   login is a personal token, which never counts as recent, and gxctl on
+   the host's own socket always does.
 3. The second account signs in: it sees the directory's tenants and
    users, and the card lists the roles with no **Add role** or
    **Remove**.
@@ -284,6 +288,7 @@ given in step 2 is removed in step 5):
 
 | Date | Build | Check | Result |
 |---|---|---|---|
+| 2027-01-02 | glidex `1fe5347a` (main, 0.0.11-dev) on the two-server aarch64 test cluster | Directory roles after install (T12), steps 1–5 above, with PAM sign-ins at one server and a throwaway second account | pass. In the cluster's audit: `not_owner_member` from the card and from gxctl; with a sign-in more than 16 minutes old, `reauth_required` from gxctl (`--directory`) and from the card, then given from each after signing in again; `last_admin`; every role given and removed. As reported by the operator: what the second account saw with and without `directory-auditor`. A first run signed in again too early to test step 2's refusals, so that step was run again, giving the role to the operator's own account |
 | 2026-12-23 | glidex `375e2525` (main), built in the check's worktree and installed in a VM; k3s v1.37.4+k3s1 | Kubernetes workload federation, steps 1–4 above, from a host of the three-server test cluster | pass, 190 s: refused as *not a public address*, then *can't reach* (the CA not trusted); taken with both set; the pod's exchange answered as the service account (`role.viewer`); the token again and another service account's were `invalid_grant` |
 | 2026-12-03 | glidex `5d20bd71` on the three-server test cluster (glidex-commons v0.2.2); gxctl from #744 for the last run | Google Workspace step 6: `gxctl auth login --profile P --url … --pin … --oidc --connector <id>` through the connector's device client, at a follower | pass at #744: the code was approved within two minutes, the profile was written (0600, bound to the cluster, one pin) and `auth status` and `project list` worked with its token, `gxctl@P`; the token was then revoked (`auth logout --revoke`). Found by it and fixed first: Google names the link `verification_url`, so every device start failed to decode (glidex-commons#13, v0.2.2, #738); gxctl read the proto JSON's string `expires_in` as a number and gave up after 10 minutes instead of the IdP's 30 (#744) |
 | 2026-11-18 | glidex `3c86dd7` at the directory, `2d50a128` (T11 task 4) on the standalone host | Trusting a directory as a whole, steps 3–5 above, with a host taken out of the test cluster for the check | pass: pending on both sides after the opt-in, admitted at approval with the feed pulled within a minute and the host's report (one project) at the directory; after `untrust` neither side listed the other. Rejoining the host afterwards met an installer race (#567) |
