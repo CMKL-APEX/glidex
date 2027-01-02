@@ -63,6 +63,8 @@ pub enum VmManagerError {
     Network(NetError),
     Image(ImageError),
     Datastore(crate::datastore::record::DatastoreError),
+    /// A VM's folder can't be used here now (spec/39-vm-folders.md §3).
+    FolderUnreachable(String),
     /// The request would go over these project quotas.
     QuotaExceeded(Vec<QuotaOverrun>),
     /// The request would go over the tenant's cap on this cluster
@@ -147,6 +149,7 @@ impl std::fmt::Display for VmManagerError {
             VmManagerError::Network(e) => write!(f, "{}", e),
             VmManagerError::Image(e) => write!(f, "{}", e),
             VmManagerError::Datastore(e) => write!(f, "{}", e),
+            VmManagerError::FolderUnreachable(m) => write!(f, "{}", m),
             VmManagerError::QuotaExceeded(o) => {
                 write!(
                     f,
@@ -485,6 +488,11 @@ pub struct VmManager {
     pub(crate) migration_sends: std::sync::Mutex<crate::controller::migration_source::Sends>,
     /// `(vm id, pid)` pairs with an exit watch running.
     pub(crate) watched: std::sync::Mutex<std::collections::HashSet<(String, u32)>>,
+    /// VM id → the generation its folder's `vm.json` has, as written here
+    /// (spec/39-vm-folders.md D3).
+    pub(crate) folders_written: std::sync::Mutex<HashMap<String, u64>>,
+    /// Held while a `vm.json` is written.
+    pub(crate) folder_writes: tokio::sync::Mutex<()>,
     pub(crate) orphans: std::sync::Mutex<Vec<Orphan>>,
     /// netd's socket identity at the last port sync (restart detection).
     pub(crate) netd_seen: std::sync::Mutex<Option<(u64, u64)>>,
@@ -733,6 +741,8 @@ impl VmManager {
             ports_lock: tokio::sync::Mutex::new(()),
             migration_sends: Default::default(),
             watched: std::sync::Mutex::new(Default::default()),
+            folders_written: std::sync::Mutex::new(Default::default()),
+            folder_writes: Default::default(),
             orphans: std::sync::Mutex::new(Vec::new()),
             netd_seen: std::sync::Mutex::new(None),
             roce_sent: Default::default(),
@@ -1339,6 +1349,11 @@ impl VmManager {
     fn sched_request(&self, vm: &Vm, disks: &[Disk]) -> crate::scheduler::Request {
         let mut r = self.sched_request_for(vm.config(), vm.spec.node.clone(), disks);
         r.device_nodes = vm.spec.device_nodes.clone();
+        // Only nodes that reach its folder, as for a disk
+        // (spec/39-vm-folders.md §4).
+        if let Some(f) = &vm.spec.folder {
+            r.disk_reach.push(self.datastore_reach(&f.datastore));
+        }
         r
     }
 
@@ -1438,24 +1453,29 @@ impl VmManager {
     /// make it: on the datastore's nodes and reaching it now (spec/24-storage.md
     /// §5.2).
     fn disk_reach(&self, disks: &[Disk]) -> Vec<(String, Vec<String>)> {
-        use crate::datastore::record;
-        let db = self.store.database();
         disks
             .iter()
             .filter(|d| d.node.is_none() && d.datastore != crate::datastore::LOCAL)
-            .map(|d| match record::find(&db, &d.datastore).ok().flatten() {
-                Some(ds) => {
-                    let nodes = record::rows(&db, &ds.id)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|(n, r)| r.reachable && ds.on_node(n))
-                        .map(|(n, _)| n)
-                        .collect();
-                    (ds.name, nodes)
-                }
-                None => (d.datastore.clone(), Vec::new()),
-            })
+            .map(|d| self.datastore_reach(&d.datastore))
             .collect()
+    }
+
+    /// Datastore `id`'s name, and the nodes that reach it.
+    fn datastore_reach(&self, id: &str) -> (String, Vec<String>) {
+        use crate::datastore::record;
+        let db = self.store.database();
+        match record::find(&db, id).ok().flatten() {
+            Some(ds) => {
+                let nodes = record::rows(&db, &ds.id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(n, r)| r.reachable && ds.on_node(n))
+                    .map(|(n, _)| n)
+                    .collect();
+                (ds.name, nodes)
+            }
+            None => (id.to_string(), Vec::new()),
+        }
     }
 
     /// A VM's architecture (spec/14-clustering.md §9.2.1): that of the image a
@@ -3031,6 +3051,41 @@ impl VmManager {
         quota: QuotaMode,
         actor: &str,
     ) -> Result<(Vm, Vec<String>, Vec<QuotaOverrun>), VmManagerError> {
+        // Its folder first: the copies may be large, and the VM is recorded
+        // under the lock every VM write takes.
+        let id = uuid::Uuid::new_v4().to_string();
+        let parent = opts.fork.as_ref().map(|f| f.of.vm.clone());
+        let folder = self.new_folder(&id, &mut config, parent.as_deref()).await?;
+        let made = self
+            .create_vm_recorded(
+                project,
+                name,
+                config,
+                sel,
+                opts,
+                quota,
+                actor,
+                (id.clone(), folder.clone()),
+            )
+            .await;
+        if let (Err(_), Some(f)) = (&made, &folder) {
+            self.drop_folder(&id, f).await;
+        }
+        made
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn create_vm_recorded(
+        &self,
+        project: &str,
+        name: String,
+        mut config: VmConfig,
+        sel: DiskSelection,
+        opts: VmOptions,
+        quota: QuotaMode,
+        actor: &str,
+        (id, folder): (String, Option<crate::models::VmFolder>),
+    ) -> Result<(Vm, Vec<String>, Vec<QuotaOverrun>), VmManagerError> {
         let project_rec = self
             .projects
             .get(project)?
@@ -3273,6 +3328,8 @@ impl VmManager {
         self.apply_quotas(&project_rec, &usage, &delta, quota, &mut bypassed, &vms)?;
 
         let mut vm = Vm::new(name, config);
+        vm.id = id;
+        vm.spec.folder = folder;
         vm.project = project.to_string();
         // `spec.node`: an optional pin, by id or name.
         if let Some(want) = &opts.node {

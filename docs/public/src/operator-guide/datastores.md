@@ -125,6 +125,38 @@ with `name`, `driver` (`DATASTORE_DRIVER_DIR` or
 only once every server runs a release that has them; until then the
 request is refused with `409 conflict`.
 
+### VM folders
+
+A VM may be given files by their path on a server: a cloud-init seed, a
+kernel, an initramfs or a firmware. Without more, they stay where they are,
+are read again at each start, and the VM works only on a node that has
+them. Set a datastore as the home of VM folders, and each new VM gets a
+folder there, with its own copies:
+
+```bash
+gxctl datastore set nfs1 --vm-folders
+```
+
+- One datastore is the home. In a cluster it is a `shared-dir` one; on a
+  standalone host, a `dir` one will do too.
+- The files are copied when the VM is created, from the server that takes
+  the request. Changing or deleting the originals afterwards doesn't change
+  the VM. A seed is at most 16 MiB, the boot files together 1 GiB.
+- The folder is `vms/<vm id>/` in the datastore. It also has `vm.json`, a
+  copy of the VM's settings, for you to read if the database is lost.
+  Glidex never reads it: editing it changes nothing.
+- The VM runs only on nodes that reach the datastore. If it is away when
+  the VM starts, the VM waits, with the reason `FolderUnreachable`.
+- Deleting the VM deletes the folder. If the datastore is away, the VM stays
+  in deletion until it is back. A datastore with folders on it can't be
+  deleted.
+- VMs made before you set a home have no folder, and setting another home
+  moves none.
+- In a cluster, folders are made once every node, agents too, runs a
+  release that has them. Until then VMs are made without.
+
+`gxctl datastore set nfs1 --no-vm-folders` stops making folders for new VMs.
+
 ### Registering at install time
 
 The installer can register datastores too, once:

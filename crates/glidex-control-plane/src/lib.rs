@@ -41,4 +41,5 @@ pub mod tenants;
 pub(crate) mod test_script;
 pub mod topology;
 pub mod trust;
+pub mod vm_folder;
 pub mod vsock;

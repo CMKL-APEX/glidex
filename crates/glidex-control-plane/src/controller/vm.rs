@@ -564,6 +564,9 @@ impl VmManager {
         }) {
             return Ok(Some(Duration::from_secs(2)));
         }
+        if vm.deletion_requested_at.is_none() {
+            self.write_folder_record(&vm);
+        }
         let generation = vm.generation;
         let mut st = vm.status.clone();
         let mut events: Vec<Event> = Vec::new();
@@ -1288,6 +1291,7 @@ impl VmManager {
                 let reason = match &e {
                     VmManagerError::Network(NetError::Unavailable(_)) => "NetdUnavailable",
                     VmManagerError::Credential(_) => "CredentialError",
+                    VmManagerError::FolderUnreachable(_) => "FolderUnreachable",
                     VmManagerError::Image(ImageError::ToolMissing { .. }) => "ToolUnavailable",
                     VmManagerError::HypervisorError(HypervisorError::CloudInit(m))
                         if m.contains("not installed") || m.contains("not found") =>
@@ -1428,6 +1432,9 @@ impl VmManager {
         crate::paths::ensure_vm_dir(&vm.id)
             .map_err(|e| before_intent(HypervisorError::ProcessStart(e)))?;
         let mut config = vm.config().clone();
+        self.launch_folder(vm, &mut config, &paths.cloud_init)
+            .await
+            .map_err(before_intent)?;
         config.root_disk_binding = root.as_ref().map(|(b, _)| b.clone());
         config.data_disk_bindings = data;
         if firmware.is_some() {
@@ -2729,6 +2736,11 @@ impl VmManager {
                 .into());
             }
         }
+        // Its folder, before the record that names it (spec/39-vm-folders.md
+        // §3): not there now, this is tried again.
+        if has(FINALIZER_RUNTIME) {
+            self.remove_folder(vm).await?;
+        }
         let mut detach = Vec::new();
         let mut owned = Vec::new();
         if has(FINALIZER_DISKS) {
@@ -2834,6 +2846,7 @@ impl VmManager {
         if has(FINALIZER_RUNTIME) {
             let _ = std::fs::remove_file(self.firmware_vars_path(&vm.id));
             crate::paths::remove_vm_dir(&vm.id);
+            self.folders_written.lock().unwrap().remove(&vm.id);
             // Its unit's block devices (S18); under /run, so a stord that is
             // away only leaves one until the next boot.
             let id = vm.id.clone();

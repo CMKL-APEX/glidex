@@ -572,6 +572,8 @@ impl VmManager {
             disks.push((d, cd.clone()));
         }
         let mut config = pc.clone();
+        // Its seed and boot files are copied from its parent's folder.
+        self.localize_folder(&parent, &mut config)?;
         config.rootfs_path.clear();
         config.root_disk = None;
         config.data_disks.clear();

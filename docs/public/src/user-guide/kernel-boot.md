@@ -438,7 +438,9 @@ changed.
   cluster, on any ready node of it. Where there is none, add kernel
   images from a URL or host files.
 - With a host-path kernel, the file must exist on the VM's node; Glidex
-  doesn't copy it.
+  doesn't copy it, unless the administrator has set a home for
+  [VM folders](../operator-guide/datastores.md#vm-folders): it is then
+  copied from the server when the VM is created.
 
 ## API
 
