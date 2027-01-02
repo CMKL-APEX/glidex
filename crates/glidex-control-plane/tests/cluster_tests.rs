@@ -4319,7 +4319,8 @@ async fn a_migration_check_says_why_not_and_moves_nothing() {
             "/vms",
             Some(json!({ "name": "migrant", "vcpu_count": 1, "mem_size_mib": 256,
                          "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR",
-                         "kernel_image_path": "/path/to/vmlinux", "root_disk": "mig", "node": "agent1" })),
+                         "kernel_image_path": "/path/to/vmlinux", "root_disk": "mig", "node": "agent1",
+                         "cloud_init_path": "/path/to/seed.img" })),
             &[],
         )
         .await;
@@ -4370,6 +4371,10 @@ async fn a_migration_check_says_why_not_and_moves_nothing() {
     }
     assert!(
         has("disk mig is on datastore nfs-mig; only hyperstor disks migrate"),
+        "{reasons:?}"
+    );
+    assert!(
+        has("its cloud-init seed is a host path, /path/to/seed.img"),
         "{reasons:?}"
     );
     let targets = v["check"]["targets"].as_array().unwrap();

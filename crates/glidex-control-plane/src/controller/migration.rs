@@ -95,6 +95,13 @@ impl VmManager {
                 c.rootfs_path
             ));
         }
+        // The guest has the seed open, so the target would need the very
+        // same file at this path (§5).
+        if let Some(p) = &c.cloud_init_path {
+            no(format!(
+                "its cloud-init seed is a host path, {p}, on its node"
+            ));
+        }
         if !c.vfio_devices.is_empty() || !c.devices.is_empty() || c.gpus.is_some() {
             no("it passes through PCI devices".into());
         }
