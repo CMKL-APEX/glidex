@@ -255,7 +255,7 @@ CodeQL analysis runs on them too.
 
 | Job | Checks |
 |---|---|
-| `build` | `scripts/lint-store-writes.sh`; `cargo build`; `GLIDEX_CHECK_WRITE_SETS=1 cargo test`. Runs on the project's self-hosted runner, except for pull requests from forks, which run on GitHub's runners (a fork's code must not run on the runner's host). Times out after 45 minutes. |
+| `build` | `scripts/lint-store-writes.sh`; `cargo build`; `GLIDEX_CHECK_WRITE_SETS=1 cargo test`. Times out after 60 minutes. |
 | `build-aarch64` | The same build and tests on GitHub's aarch64 runner, so an x86_64 assumption in code or a test shows up. Times out after 60 minutes. |
 | `fmt` | `cargo fmt --all --check` |
 | `audit` | `cargo audit`: `Cargo.lock` against the RustSec advisories. The ones accepted are in `.cargo/audit.toml`, each with its reason. A new advisory fails it on any pull request. |
