@@ -447,13 +447,45 @@ impl ImageManager {
     /// Remove a disk's file or volume, under its lock, and purge it from the
     /// driver's trash when its deletion asks (spec/24-storage.md S46). One
     /// that is gone already counts as removed.
+    ///
+    /// Refused while a move's old copy is still to be removed: the record,
+    /// which goes next, is all that names it (S54).
     pub fn remove_disk_storage(&self, disk: &Disk) -> Result<(), ImageError> {
+        if let Some(l) = disk.left_behind.first() {
+            return Err(ImageError::Busy(format!(
+                "its old copy on datastore {} is still to be removed",
+                l.datastore
+            )));
+        }
         let driver = self.driver(disk)?;
         let _lock = driver.lock(disk)?;
         if disk.purge {
             driver.purge_volume(disk)
         } else {
             driver.delete_volume(disk)
+        }
+    }
+
+    /// Remove what a move of `disk` left at `l` (spec/24-storage.md S54).
+    /// `still` is asked once the volume's lock is held, right before: what
+    /// is there is removed only if that says it is still this node's to
+    /// remove.
+    pub fn remove_left_behind(
+        &self,
+        disk: &Disk,
+        l: &super::LeftBehind,
+        still: impl FnOnce() -> bool,
+    ) -> Result<(), ImageError> {
+        let old = disk.at_left_behind(l);
+        let driver = self.driver(&old)?;
+        let _lock = driver.lock(&old)?;
+        if !still() {
+            return Err(ImageError::Busy("the disk changed meanwhile".into()));
+        }
+        if old.purge {
+            driver.purge_volume(&old)
+        } else {
+            driver.delete_volume(&old)
         }
     }
 
@@ -704,13 +736,17 @@ impl ImageManager {
 impl ImageManager {
     /// The record a disk has once moved as `spec` says (spec/24-storage.md
     /// §8.3): on its new datastore, bound or worked by the mover, standalone
-    /// when flattened.
+    /// when flattened, and naming what it left (S54).
     pub fn moved_record(&self, disk: &Disk, spec: &super::MoveSpec) -> Disk {
         let mut d = disk.clone();
         d.datastore = spec.datastore.clone();
         d.node = spec.node.clone();
         d.worker = spec.node.is_none().then(|| spec.mover.clone());
         d.end_move();
+        if spec.records_source {
+            d.left_behind
+                .push(super::LeftBehind::at_source(disk, &spec.mover));
+        }
         if spec.flatten
             && let DiskOrigin::Image { mode, .. } = &mut d.origin
         {

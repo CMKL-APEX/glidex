@@ -246,6 +246,17 @@ fn resolve(db: &Db, rows: &[Row], m: &ImportMappings) -> Resolved {
         .filter_map(|x| x.as_str().map(String::from))
         .collect();
 
+    // What a move left at its source is on datastores this cluster may not
+    // know (spec/24-storage.md S54); it is gone in a moment.
+    for (k, d) in table_rows(rows, TableId::Disks) {
+        if d["left_behind"].as_array().is_some_and(|l| !l.is_empty()) {
+            r.problems.push(format!(
+                "disk {}'s old copy is still being removed since its move; try again once it is gone",
+                d["name"].as_str().unwrap_or(&k)
+            ));
+        }
+    }
+
     // Ids are kept (D19): a clash is refused unless it is the same resource coming back.
     for (t, what) in [
         (TableId::Vms, "VM"),

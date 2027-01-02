@@ -1514,6 +1514,25 @@ impl VmManager {
         }
     }
 
+    /// Whether every node keeps a disk's `left_behind` when it writes the
+    /// disk (spec/24-storage.md S54): agents too, not only the servers the
+    /// cluster's feature level counts.
+    pub fn left_behind_supported(&self) -> bool {
+        let level = crate::images::LEFT_BEHIND_FEATURE_LEVEL;
+        match self.cluster() {
+            None => true,
+            Some(c) => {
+                c.feature_level() >= level
+                    && self.nodes().list().is_ok_and(|nodes| {
+                        nodes
+                            .iter()
+                            .filter(|n| !n.status.phase.is_tombstone())
+                            .all(|n| n.status.features.feature_level >= level)
+                    })
+            }
+        }
+    }
+
     /// Whether every server keeps checkpoints (spec/33-agent-sandboxes.md
     /// SB1; spec/14-clustering.md §6.6).
     pub fn checkpoints_supported(&self) -> bool {
@@ -4766,6 +4785,8 @@ impl VmManager {
                 )
             });
             let settled = d.deletion_requested_at.is_none()
+                // A move's old copy is removed right after it, or says why.
+                && d.left_behind.iter().all(|l| l.failed.is_some())
                 && match d.phase {
                     images::DiskPhase::Failed | images::DiskPhase::Missing => true,
                     images::DiskPhase::Ready => {
@@ -5746,7 +5767,15 @@ impl VmManager {
             })
             .into());
         }
-        let left = self.images.storage_name(&disk);
+        let mut left = self.images.storage_name(&disk);
+        // And what its moves left, which nothing names once it is gone.
+        for l in &disk.left_behind {
+            left.push_str(&format!(
+                "; on datastore {}: {}",
+                self.datastore_name(&l.datastore),
+                self.images.storage_name(&disk.at_left_behind(l))
+            ));
+        }
         self.store.commit(Commit {
             delete_disks: vec![disk.id.as_str()],
             ..Default::default()

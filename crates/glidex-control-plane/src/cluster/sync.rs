@@ -194,6 +194,14 @@ fn disk_is_nodes(d: &Value, node: &str) -> bool {
     d["node"] == node || (d["node"].is_null() && d["worker"] == node)
 }
 
+/// Whether `node` is to remove what a move of disk `d` left behind
+/// (spec/24-storage.md S54), whether it acts on the disk or not.
+fn disk_left_to(d: &Value, node: &str) -> bool {
+    d["left_behind"]
+        .as_array()
+        .is_some_and(|l| l.iter().any(|l| l["by"] == node))
+}
+
 /// The feature level `node` reports (1 when it says nothing).
 fn node_level(db: &Db, node: &str) -> u32 {
     get_json(db, TableId::Nodes, node)
@@ -239,7 +247,9 @@ pub fn filter_for(db: &Db, node: &str, ws: &WriteSet) -> WriteSet {
                 // worker, the old one must hear it is no longer (S6).
                 (TableId::Disks, Op::Put { value, .. }) => serde_json::from_slice::<Value>(value)
                     .map(|v| {
-                        disk_is_nodes(&v, node) || (v["node"].is_null() && !v["worker"].is_null())
+                        disk_is_nodes(&v, node)
+                            || disk_left_to(&v, node)
+                            || (v["node"].is_null() && !v["worker"].is_null())
                     })
                     .unwrap_or(false),
                 (TableId::Disks, Op::Delete { .. }) => true,
@@ -265,7 +275,7 @@ pub fn filter_for(db: &Db, node: &str, ws: &WriteSet) -> WriteSet {
                     match key.split_once('/') {
                         Some(("vm", id)) => m.contains(id) || ids.contains(id),
                         Some(("disk", id)) => get_json(db, TableId::Disks, id)
-                            .is_some_and(|d| disk_is_nodes(&d, node)),
+                            .is_some_and(|d| disk_is_nodes(&d, node) || disk_left_to(&d, node)),
                         _ => false,
                     }
                 }
@@ -290,6 +300,17 @@ pub fn filter_for(db: &Db, node: &str, ws: &WriteSet) -> WriteSet {
         };
         if keep {
             ops.push(op.clone());
+        } else if let (TableId::Disks, Op::Put { key, value, .. }) = (t, op)
+            && serde_json::from_slice::<Value>(value).is_ok_and(|v| v["node"].is_string())
+        {
+            // Another node's now: a copy of its record from when it was this
+            // node's would go on telling this one what to do with it, such as
+            // to remove an old copy from where the disk has since come back
+            // (spec/24-storage.md S54).
+            ops.push(Op::Delete {
+                table: t,
+                key: key.clone(),
+            });
         }
     }
     // A VM placed here brings the credential it names: written before
@@ -378,7 +399,10 @@ pub fn snapshot_for(db: &Db, node: &str) -> Result<WriteSet, StoreError> {
             });
         }
     }
-    Ok(filter_for(db, node, &all))
+    let mut ws = filter_for(db, node, &all);
+    // A list replaces what the node had: nothing in it to forget.
+    ws.ops.retain(|o| matches!(o, Op::Put { .. }));
+    Ok(ws)
 }
 
 /// Liveness (§7.2), kept in the leader's memory.
@@ -488,6 +512,16 @@ pub fn check_status_write(
                         continue;
                     }
                 }
+                // Another node's, which left something here (S54).
+                if !disk_is_nodes(&cur, node)
+                    && disk_left_to(&cur, node)
+                    && let Op::Put { value, .. } = op
+                {
+                    let new: Value = serde_json::from_slice(value).map_err(|e| e.to_string())?;
+                    same_except(&cur, &new, &["left_behind"])?;
+                    check_left_behind(&cur, &new, node)?;
+                    continue;
+                }
                 if !disk_is_nodes(&cur, node) {
                     return Err(format!("disk {key} is not bound to this node"));
                 }
@@ -545,7 +579,7 @@ pub fn check_status_write(
                         }
                         Ok(false)
                     };
-                    if !disk_is_nodes(&d, node) && !released_here()? {
+                    if !disk_is_nodes(&d, node) && !disk_left_to(&d, node) && !released_here()? {
                         return Err(format!("disk {id} is not bound to this node"));
                     }
                 }
@@ -864,8 +898,7 @@ fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> 
     {
         return Err("a node may only clear a move's operation as the move ends".into());
     }
-    // A disk on `local` leaves `datastore` out (images::Disk).
-    let datastore = |v: &Value| v["datastore"].as_str().unwrap_or("local").to_string();
+    let datastore = datastore_of;
     if datastore(new) == datastore(cur) {
         if new["node"] != cur["node"]
             || new["worker"] != cur["worker"]
@@ -887,6 +920,23 @@ fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> 
     if new["worker"] != worker {
         return Err("a moved disk's worker is its mover, on a shared datastore".into());
     }
+    // What it leaves, exactly where the disk was, when the move was to
+    // record it (spec/24-storage.md S54).
+    let mut left = cur["left_behind"].as_array().cloned().unwrap_or_default();
+    if m["records_source"] == true {
+        let mut l = serde_json::json!({
+            "datastore": datastore(cur),
+            "by": node,
+            "format": cur["format"],
+        });
+        if !cur["node"].is_null() {
+            l["node"] = cur["node"].clone();
+        }
+        left.push(l);
+    }
+    if new["left_behind"].as_array().cloned().unwrap_or_default() != left {
+        return Err("a moved disk names what it left where it was, and nothing else".into());
+    }
     if new["origin"] != cur["origin"] {
         let mut full = cur["origin"].clone();
         full["mode"] = "full".into();
@@ -900,6 +950,12 @@ fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> 
         return Err("only a move onto block volumes makes a disk raw".into());
     }
     Ok(())
+}
+
+/// Disk record `v`'s datastore: one on `local` leaves it out
+/// (images::Disk).
+fn datastore_of(v: &Value) -> String {
+    v["datastore"].as_str().unwrap_or("local").to_string()
 }
 
 /// Whether `new` is the mover's record of its progress on move `cur`
@@ -987,6 +1043,36 @@ fn vms_node_disk_write(
     Ok(owner_ok && asked_ok && purge_ok)
 }
 
+/// What `node` may change of a disk's `left_behind` (spec/24-storage.md
+/// S54), but for the mover's addition as its move is done
+/// ([`check_move_write`]): of what it removes itself, take off what is gone,
+/// or say why it isn't.
+fn check_left_behind(cur: &Value, new: &Value, node: &str) -> Result<(), String> {
+    let list = |v: &Value| v["left_behind"].as_array().cloned().unwrap_or_default();
+    let without_why = |l: &Value| {
+        let mut l = l.clone();
+        if let Some(o) = l.as_object_mut() {
+            o.remove("failed");
+        }
+        l
+    };
+    let mut new = list(new).into_iter().peekable();
+    for c in list(cur) {
+        let same = new
+            .peek()
+            .is_some_and(|n| *n == c || (c["by"] == node && without_why(n) == without_why(&c)));
+        if same {
+            new.next();
+        } else if c["by"] != node {
+            return Err("a node may only remove what was left to it".into());
+        }
+    }
+    match new.next() {
+        Some(_) => Err("a node may not add to what a disk left behind".into()),
+        None => Ok(()),
+    }
+}
+
 fn check_disk_status_only(cur: &Value, new: &Value, node: &str) -> Result<(), String> {
     let mut allowed = vec![
         "size_bytes",
@@ -998,6 +1084,7 @@ fn check_disk_status_only(cur: &Value, new: &Value, node: &str) -> Result<(), St
         "create",
         "resize",
         "extend_root",
+        "left_behind",
     ];
     // A move's mover records it, or ends it (spec/24-storage.md §8.3).
     let m = &cur["moving"];
@@ -1016,6 +1103,11 @@ fn check_disk_status_only(cur: &Value, new: &Value, node: &str) -> Result<(), St
     same_except(cur, new, &allowed)?;
     if mover {
         check_move_write(cur, new, node)?;
+    }
+    // A move done was checked with the move: it adds what it left.
+    let moved = mover && new["moving"].is_null() && datastore_of(new) != datastore_of(cur);
+    if !moved {
+        check_left_behind(cur, new, node)?;
     }
     // Requests are the API's to make, the node's to complete.
     for f in ["create", "resize", "extend_root"] {
@@ -1143,6 +1235,94 @@ mod tests {
         home["node"] = "n1".into();
         home["moving"] = Value::Null;
         assert_eq!(check_disk_status_only(&shared, &home, "n1"), Ok(()));
+    }
+
+    /// What a move leaves is named by its mover as the move is done, exactly
+    /// where the disk was, and taken off by the node it was left to, which
+    /// may change nothing else of a disk that isn't its own (S54).
+    #[test]
+    fn what_a_move_leaves_is_named_and_cleared_by_its_nodes() {
+        let left = serde_json::json!({
+            "datastore": "local", "node": "n1", "by": "n1", "format": "qcow2",
+        });
+        let cur = serde_json::json!({
+            "name": "d", "format": "qcow2", "node": "n1", "origin": {"kind": "blank"},
+            "moving": {"datastore": "nfs", "mover": "n1", "records_source": true},
+        });
+        let mut done = cur.clone();
+        done["datastore"] = "nfs".into();
+        done["node"] = Value::Null;
+        done["worker"] = "n1".into();
+        done["moving"] = Value::Null;
+        // Not without it, nor naming another place.
+        assert!(check_disk_status_only(&cur, &done, "n1").is_err());
+        let with = |v: &Value, l: Vec<Value>| {
+            let mut v = v.clone();
+            v["left_behind"] = l.into();
+            v
+        };
+        let mut other = left.clone();
+        other["datastore"] = "ssd".into();
+        assert!(check_disk_status_only(&cur, &with(&done, vec![other.clone()]), "n1").is_err());
+        let done = with(&done, vec![left.clone()]);
+        assert_eq!(check_disk_status_only(&cur, &done, "n1"), Ok(()));
+        // A move that wasn't to record it doesn't.
+        let mut unasked = cur.clone();
+        unasked["moving"]["records_source"] = false.into();
+        assert!(check_disk_status_only(&unasked, &done, "n1").is_err());
+        // Nor does one that didn't happen.
+        let mut ended = with(&cur, vec![left.clone()]);
+        ended["moving"] = Value::Null;
+        assert!(check_disk_status_only(&cur, &ended, "n1").is_err());
+
+        // Later the disk is another node's: this one may still say why it
+        // couldn't remove it, and take it off, but no more.
+        let mut away = done.clone();
+        away["datastore"] = "ssd".into();
+        away["node"] = "n2".into();
+        away["worker"] = Value::Null;
+        assert!(!disk_is_nodes(&away, "n1") && disk_left_to(&away, "n1"));
+        assert!(!disk_left_to(&away, "n2"));
+        let mut why = left.clone();
+        why["failed"] = "no".into();
+        let (why, none) = (with(&away, vec![why]), with(&away, vec![]));
+        assert_eq!(check_left_behind(&away, &why, "n1"), Ok(()));
+        assert_eq!(check_left_behind(&away, &none, "n1"), Ok(()));
+        assert_eq!(check_left_behind(&why, &none, "n1"), Ok(()));
+        for new in [&why, &none, &with(&away, vec![left.clone(), other.clone()])] {
+            assert!(check_left_behind(&away, new, "n2").is_err());
+        }
+        assert!(check_left_behind(&away, &with(&away, vec![left.clone(), other]), "n1").is_err());
+        assert!(check_left_behind(&none, &away, "n1").is_err());
+    }
+
+    /// A node hears of a disk that left something to it, and is told to
+    /// forget one that is another node's now (S54).
+    #[test]
+    fn a_node_forgets_a_disk_that_left_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::create(dir.path().join("t.db")).unwrap();
+        let mut d = serde_json::json!({
+            "name": "d", "datastore": "ssd", "node": "n2",
+            "left_behind": [{"datastore": "nfs", "by": "n1", "format": "raw"}],
+        });
+        let seen = |d: &Value, node: &str| {
+            let ws = WriteSet {
+                format: WRITE_SET_FORMAT,
+                origin: Origin::System,
+                ops: vec![put(TableId::Disks, "d1", d)],
+            };
+            filter_for(&db, node, &ws).ops
+        };
+        assert!(matches!(seen(&d, "n1")[..], [Op::Put { .. }]));
+        assert!(matches!(seen(&d, "n2")[..], [Op::Put { .. }]));
+        assert!(matches!(seen(&d, "n3")[..], [Op::Delete { .. }]));
+        d["left_behind"] = Value::Null;
+        assert!(matches!(seen(&d, "n1")[..], [Op::Delete { .. }]));
+        assert!(matches!(seen(&d, "n2")[..], [Op::Put { .. }]));
+        // Bound to none: nobody's to forget.
+        d["node"] = Value::Null;
+        assert!(seen(&d, "n1").is_empty());
     }
 
     /// A move that an operation follows (spec/34-operations.md D24, D30):

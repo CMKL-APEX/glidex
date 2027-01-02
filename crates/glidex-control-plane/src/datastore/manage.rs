@@ -924,6 +924,24 @@ impl VmManager {
             )));
         }
         let dest_node = (!dst.is_shared()).then(|| mover.clone());
+        // What an earlier move left there is under this disk's name, and is
+        // about to be removed (S54).
+        if let Some(l) = disk
+            .left_behind
+            .iter()
+            .find(|l| l.is_at(&dst.id, dest_node.as_deref()))
+        {
+            return Err(ImageError::InUse(format!(
+                "disk {}'s old copy on datastore {} is still to be removed{}; try again once it is gone",
+                disk.name,
+                dst.name,
+                l.failed
+                    .as_ref()
+                    .map(|w| format!(" ({w})"))
+                    .unwrap_or_default()
+            ))
+            .into());
+        }
         if let Some(want) = node {
             let want = self.resolve_node(want)?;
             if dest_node.as_ref() != Some(&want) {
@@ -993,6 +1011,8 @@ impl VmManager {
             operation: None,
             cancel_asked: false,
             bytes: 0,
+            // hyperstor removes what its own move leaves (S41).
+            records_source: !hyperstor_move && self.left_behind_supported(),
         };
         // Under the lock, so a second start sees this one's write.
         let r = self.record_move_start(disk, spec, work, actor);

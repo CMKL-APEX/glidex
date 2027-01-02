@@ -417,7 +417,10 @@ attaching, extracting a kernel from or moving the disk elsewhere is
 `409 conflict`, with the operation in `details.operation`, and a VM
 using it waits to start (reason `DiskMoving`). A move onto or off an LVM-thin datastore always makes a
 full copy, raw on LVM-thin. On a shared datastore it has no `node`; `worker` and
-`worker_name` name the node that works on its file.
+`worker_name` name the node that works on its file. `left_behind` lists old
+copies that its moves left on other datastores and that aren't removed yet:
+`datastore`, `node` on a node-local one, and `reason` once a try has failed.
+While one is there, moving the disk back to that datastore is `409 conflict`.
 
 ### Datastores
 

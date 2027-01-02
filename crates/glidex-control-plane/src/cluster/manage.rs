@@ -103,9 +103,42 @@ pub fn rekey_node(
             }
             false
         })?;
+        let shared: Vec<String> = tx
+            .open_table(TableId::Datastores.definition())
+            .map_err(other)?
+            .iter()
+            .map_err(other)?
+            .flatten()
+            .filter_map(|(_, v)| {
+                serde_json::from_slice::<crate::datastore::record::Datastore>(v.value()).ok()
+            })
+            .filter(|d| d.is_shared())
+            .map(|d| d.id)
+            .collect();
         // A checkpoint is its VM's node's (spec/33-agent-sandboxes.md D15).
         for t in [TableId::Disks, TableId::Networks, TableId::Checkpoints] {
             fix(t, &|j| {
+                // What its moves left here is this node's to remove still.
+                let mut left = false;
+                if t == TableId::Disks
+                    && let Some(l) = j.get_mut("left_behind").and_then(|l| l.as_array_mut())
+                {
+                    for l in l {
+                        // Without a node, a standalone host's own.
+                        let here = l["node"] == from
+                            || (l["node"].is_null()
+                                && from == crate::node::LOCAL_NODE
+                                && !shared.iter().any(|s| l["datastore"] == s.as_str()));
+                        if here {
+                            l["node"] = to.into();
+                            left = true;
+                        }
+                        if l["by"] == from || (here && from == crate::node::LOCAL_NODE) {
+                            l["by"] = to.into();
+                            left = true;
+                        }
+                    }
+                }
                 // A standalone host's disk with no node is its own.
                 if j["node"] == from
                     || (t == TableId::Disks
@@ -115,7 +148,7 @@ pub fn rekey_node(
                     j["node"] = to.into();
                     return true;
                 }
-                false
+                left
             })?;
         }
         // What the node found about each datastore, under its new id: the
@@ -1541,5 +1574,48 @@ mod tests {
         let rows = record::rows(&db, "ds1").unwrap();
         assert_eq!(rows.keys().collect::<Vec<_>>(), ["n1", "other"]);
         assert_eq!(rows["n1"].free_bytes, 7);
+    }
+
+    /// An old copy a move left on a standalone host (spec/24-storage.md S54)
+    /// is the same node's to remove once it has an id of its own.
+    #[test]
+    fn rekeying_a_node_takes_along_what_it_is_to_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::create(dir.path().join("g.db")).unwrap();
+        let ds = serde_json::json!({
+            "id": "nfs", "name": "nfs", "driver": {"kind": "shared-dir", "path": "/srv/glidex/nfs"},
+            "created_at": 1,
+        });
+        let _: record::Datastore = serde_json::from_value(ds.clone()).unwrap();
+        let disk = serde_json::json!({
+            "node": "local", "left_behind": [
+                {"datastore": "local", "by": "local", "format": "raw"},
+                {"datastore": "nfs", "by": "local", "format": "raw"},
+            ],
+        });
+        db.write(
+            Origin::Migration,
+            |tx| -> Result<(), crate::store::StoreError> {
+                tx.open_table(TableId::Datastores.definition())?
+                    .insert("nfs", ds.to_string().as_bytes())?;
+                tx.open_table(TableId::Disks.definition())?
+                    .insert("d", disk.to_string().as_bytes())?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        rekey_node(&db, crate::node::LOCAL_NODE, "n1", None).unwrap();
+        let txn = db.begin_read().unwrap();
+        let t = txn.open_table(TableId::Disks.definition()).unwrap();
+        let d: Value = serde_json::from_slice(t.get("d").unwrap().unwrap().value()).unwrap();
+        assert_eq!(d["node"], "n1");
+        assert_eq!(
+            d["left_behind"],
+            serde_json::json!([
+                {"datastore": "local", "node": "n1", "by": "n1", "format": "raw"},
+                // A shared datastore's file is on no node.
+                {"datastore": "nfs", "by": "n1", "format": "raw"},
+            ])
+        );
     }
 }

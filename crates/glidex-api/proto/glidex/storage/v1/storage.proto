@@ -818,6 +818,20 @@ message Disk {
   // (spec/34-operations.md D7, D24): set while a move that an operation
   // follows runs.
   optional string operation = 28;
+  // Old copies its moves left on other datastores, until they are removed
+  // (spec/24-storage.md S54).
+  repeated LeftBehind left_behind = 29 [json_name = "left_behind"];
+}
+
+// What a disk's move left where it was: removed right after the move, and
+// tried again for as long as that fails.
+message LeftBehind {
+  // An id, `local` for the built-in one.
+  string datastore = 1;
+  // On a node-local datastore, the node it is on.
+  optional string node = 2;
+  // Why the last try didn't remove it.
+  optional string reason = 3;
 }
 
 message ListDisksRequest {

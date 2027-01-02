@@ -481,11 +481,18 @@ pub fn delete(
         }
         drop(meta);
         let mut on = Vec::new();
+        let mut left = Vec::new();
         for r in tx.open_table(TableId::Disks.definition())?.iter()? {
             let (_, v) = r?;
             let d: serde_json::Value = serde_json::from_slice(v.value())?;
+            let name = || d["name"].as_str().unwrap_or_default().to_string();
             if d["datastore"] == id {
-                on.push(d["name"].as_str().unwrap_or_default().to_string());
+                on.push(name());
+            } else if d["left_behind"]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|l| l["datastore"] == id))
+            {
+                left.push(name());
             }
         }
         if !on.is_empty() {
@@ -493,6 +500,15 @@ pub fn delete(
             return Err(DatastoreError::Conflict(format!(
                 "disks are on it: {}; move or delete them first",
                 on.join(", ")
+            )));
+        }
+        // What a move left there is removed by the disk's record naming it
+        // (spec/24-storage.md S54).
+        if !left.is_empty() {
+            left.sort();
+            return Err(DatastoreError::Conflict(format!(
+                "old copies of disks that moved are still to be removed from it: {}; `gxctl disk show` says why one is still there",
+                left.join(", ")
             )));
         }
         let mut rows = tx.open_table(TableId::DatastoreNodes.definition())?;
@@ -598,5 +614,28 @@ mod tests {
         assert_eq!(stale_row_nodes(&rows, &members), ["gone", "local"]);
         // Not the leader, or no node list: nothing is dropped.
         assert!(stale_row_nodes(&rows, &Default::default()).is_empty());
+    }
+
+    /// A datastore with a disk's old copy still to be removed stays: the
+    /// copy is found through it (spec/24-storage.md S54).
+    #[test]
+    fn a_datastore_with_an_old_copy_on_it_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::create(dir.path().join("t.db")).unwrap();
+        let put = |left: serde_json::Value| {
+            let d = serde_json::json!({"name": "moved", "datastore": "ds2", "left_behind": left});
+            db.write(Origin::Api, |tx| -> Result<(), DatastoreError> {
+                tx.open_table(TableId::Disks.definition())?
+                    .insert("d", d.to_string().as_bytes())?;
+                Ok(())
+            })
+            .unwrap();
+        };
+        let name = |s: &str| s.to_string();
+        put(serde_json::json!([{"datastore": "ds1", "by": "n1", "format": "raw"}]));
+        let e = delete(&db, "ds1", &name, &name).unwrap_err().to_string();
+        assert!(e.contains("old copies") && e.contains("moved"), "{e}");
+        put(serde_json::json!([]));
+        delete(&db, "ds1", &name, &name).unwrap();
     }
 }

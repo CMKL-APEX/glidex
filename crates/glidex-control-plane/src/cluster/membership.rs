@@ -184,6 +184,14 @@ impl VmManager {
                 .filter(|d| d.node.as_deref() == Some(id))
                 .map(|d| format!("disk {}", d.name)),
         );
+        // What a disk left here when it moved away (spec/24-storage.md S54).
+        out.extend(
+            self.images
+                .list_disks()
+                .into_iter()
+                .filter(|d| d.left_behind.iter().any(|l| l.node.as_deref() == Some(id)))
+                .map(|d| format!("the old copy of disk {}, being removed", d.name)),
+        );
         out.extend(
             self.networks
                 .list()

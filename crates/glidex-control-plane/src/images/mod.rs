@@ -639,6 +639,64 @@ pub struct Disk {
     /// (D30), which keeps it when it writes the disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
+    /// What its moves left at their sources and isn't removed yet
+    /// (spec/24-storage.md S54).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_behind: Vec<LeftBehind>,
+}
+
+/// The feature level from which a move records what it leaves at its source
+/// ([`Disk::left_behind`], spec/24-storage.md S54): every node of the
+/// cluster must have it, since one below drops the field from a disk it
+/// writes.
+pub const LEFT_BEHIND_FEATURE_LEVEL: u32 = 9;
+
+/// The file or volume a move left where the disk was, until it is removed
+/// (spec/24-storage.md S54).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LeftBehind {
+    pub datastore: String,
+    /// The node a node-local datastore's file is on; `None` on a shared one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// The node that removes it: `node`, or for a shared datastore the
+    /// move's mover, until the leader names another.
+    pub by: String,
+    /// The disk's format there, which names its file.
+    pub format: DiskFormat,
+    /// Why the last try didn't remove it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
+impl LeftBehind {
+    /// What `disk`, moved by `mover`, leaves where it is now.
+    pub fn at_source(disk: &Disk, mover: &str) -> Self {
+        LeftBehind {
+            datastore: disk.datastore.clone(),
+            node: disk.node.clone(),
+            by: mover.to_string(),
+            format: disk.format,
+            failed: None,
+        }
+    }
+
+    /// Whether `other` is about the same file or volume, whoever removes it.
+    pub fn same_place(&self, other: &LeftBehind) -> bool {
+        self.is_at(&other.datastore, other.node.as_deref())
+    }
+
+    /// Whether it is on `datastore`, and for a node-local one on `node`. A
+    /// standalone host names its node on some local disks and not on
+    /// others: without a name on either side, it is the same place, so that
+    /// what may be the disk's own is never taken for an old copy.
+    pub fn is_at(&self, datastore: &str, node: Option<&str>) -> bool {
+        self.datastore == datastore
+            && match (self.node.as_deref(), node) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+    }
 }
 
 /// `POST /disks/{id}/move` (spec/24-storage.md §8.3).
@@ -678,6 +736,11 @@ pub struct MoveSpec {
     /// operation, whose mover has feature level 5 (D30).
     #[serde(default, skip_serializing_if = "is_zero_bytes")]
     pub bytes: u64,
+    /// The write that ends the move records what it leaves at the source
+    /// ([`Disk::left_behind`]). Decided at the start: only when every node
+    /// keeps the field, and never for a move that leaves nothing (S41).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub records_source: bool,
 }
 
 fn is_zero_bytes(n: &u64) -> bool {
@@ -738,7 +801,33 @@ impl Disk {
             worker: None,
             moving: None,
             operation: None,
+            left_behind: Vec::new(),
         }
+    }
+
+    /// The disk as it was where a move left `l`: what its driver there needs
+    /// to remove it.
+    pub fn at_left_behind(&self, l: &LeftBehind) -> Disk {
+        let mut d = self.clone();
+        d.datastore = l.datastore.clone();
+        d.node = l.node.clone();
+        d.worker = l.node.is_none().then(|| l.by.clone());
+        d.format = l.format;
+        d.attached_to = None;
+        d.moving = None;
+        d.operation = None;
+        d.left_behind = Vec::new();
+        d
+    }
+
+    /// Whether `l` is where the disk is now, or where it is moving to: then
+    /// what is there is the disk's, and is never to be removed.
+    pub fn lives_at(&self, l: &LeftBehind) -> bool {
+        l.is_at(&self.datastore, self.node.as_deref())
+            || self
+                .moving
+                .as_ref()
+                .is_some_and(|m| l.is_at(&m.datastore, m.node.as_deref()))
     }
 
     /// Ends its move, done or not: clears `moving`, and the disk's
@@ -1061,6 +1150,10 @@ pub struct DiskResponse {
     pub worker: Option<String>,
     pub worker_name: Option<String>,
     pub moving_to: Option<String>,
+    /// Old copies its moves left and haven't been removed yet
+    /// (spec/24-storage.md S54).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_behind: Vec<LeftBehind>,
     /// The running long operation on it, a move's (spec/34-operations.md
     /// D7, D24).
     pub operation: Option<String>,
@@ -2186,6 +2279,7 @@ impl ImageManager {
                 })
                 .map(|n| n.spec.name),
             moving_to: d.moving.as_ref().map(|m| m.datastore.clone()),
+            left_behind: d.left_behind.clone(),
             operation: d
                 .operation
                 .clone()

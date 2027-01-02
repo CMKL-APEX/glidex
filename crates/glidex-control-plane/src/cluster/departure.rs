@@ -867,6 +867,26 @@ impl VmManager {
                 held.join(", ")
             )));
         }
+        // A standalone host can't reach what its disks left elsewhere, nor
+        // would it know what others left here (spec/24-storage.md S54).
+        let mut unfinished: Vec<String> = self
+            .images
+            .list_disks()
+            .into_iter()
+            .filter(|d| {
+                let here = |x: &Option<String>| x.as_deref() == Some(n.meta.id.as_str());
+                (here(&d.node) && !d.left_behind.is_empty())
+                    || d.left_behind.iter().any(|l| here(&l.node))
+            })
+            .map(|d| d.name)
+            .collect();
+        if !unfinished.is_empty() {
+            unfinished.sort();
+            return Err(DepartureError::Conflict(format!(
+                "old copies of disks that moved are still being removed: {}; try again once they are gone",
+                unfinished.join(", ")
+            )));
+        }
         // The other cluster has no record of a registered datastore
         // (spec/24-storage.md §14).
         let mut elsewhere: Vec<String> = self

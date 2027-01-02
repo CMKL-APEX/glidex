@@ -895,6 +895,116 @@ async fn a_disk_moves_cancel_stops_the_movers_copy() {
     assert!(left.is_empty(), "the copy's files left: {left:?}");
 }
 
+/// What a move leaves and can't be removed at once (spec/24-storage.md
+/// S54): the agent's old file is swapped for a directory while it is
+/// copied, so its removal fails. The move ends done all the same; the disk
+/// names the old copy and why it is there, and can't move back onto it.
+/// Once the disk is the server's to act on, the agent still removes what
+/// was left to it, and then the disk moves back, its data whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn an_old_copy_is_its_nodes_to_remove_until_it_is_gone() {
+    let _one = serial().await;
+    let (server, agent, disk_id, old, _) = disk_to_move().await;
+    let (server_id, agent_id) = (
+        server.manager.local_node_id(),
+        agent.manager.local_node_id(),
+    );
+    wait_for("every node at the level", || async {
+        server.manager.left_behind_supported()
+    })
+    .await;
+    let slow = slow_copies(1024 * 1024, 0.25);
+    let op = start_move(&server, &disk_id).await;
+    wait_for("the copy's progress", || async {
+        operation(&server, &op).status.done > 0
+    })
+    .await;
+    // The copy reads on from the file it has open.
+    let aside = old.with_extension("aside");
+    std::fs::rename(&old, &aside).unwrap();
+    std::fs::create_dir(&old).unwrap();
+    let o = ended(&server, &op).await;
+    drop(slow);
+    assert_eq!(o.status.state, State::Done, "{o:?}");
+    let disk = || server.manager.images().get_disk(&disk_id).unwrap();
+    wait_for("why the old copy is still there", || async {
+        disk().left_behind.iter().any(|l| l.failed.is_some())
+    })
+    .await;
+    let d = disk();
+    assert_eq!(d.left_behind.len(), 1, "{d:?}");
+    let l = &d.left_behind[0];
+    assert_eq!(l.datastore, "local", "{l:?}");
+    assert_eq!(l.node.as_deref(), Some(agent_id.as_str()), "{l:?}");
+    assert_eq!(l.by, agent_id, "{l:?}");
+    let (_, v) = call(&server, "GET", "/disks/mv", None).await;
+    assert_eq!(v["disk"]["status"], "ready", "{v}");
+    assert_eq!(v["disk"]["left_behind"][0]["datastore"], "local", "{v}");
+    assert!(v["disk"]["left_behind"][0]["reason"].is_string(), "{v}");
+    let back = json!({ "datastore": "local", "wait_secs": 60 });
+    let (s, v) = call(&server, "POST", "/disks/mv/move", Some(back.clone())).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+
+    // Its VM placed on the server: the agent no longer acts on the disk.
+    let (_, n) = call(&server, "GET", "/vms", None).await;
+    let vm = n["vms"][0]["id"].as_str().unwrap_or_else(|| {
+        n["vms"][0]["meta"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{n}"))
+    });
+    let place = |node: String| json!({ "node": node });
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{vm}/place"),
+        Some(place(server_id.clone())),
+    )
+    .await;
+    assert!(s.is_success(), "{v}");
+    wait_for("the server acting on the disk", || async {
+        disk().worker.as_deref() == Some(server_id.as_str())
+    })
+    .await;
+    assert_eq!(disk().left_behind.len(), 1);
+
+    // A file there again: the agent removes it, and the record forgets it.
+    std::fs::remove_dir(&old).unwrap();
+    std::fs::rename(&aside, &old).unwrap();
+    wait_for("the old copy removed", || async {
+        disk().left_behind.is_empty()
+    })
+    .await;
+    assert!(!old.exists());
+
+    // And back: what is there now is the disk's, and stays.
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{vm}/place"),
+        Some(place(agent_id.clone())),
+    )
+    .await;
+    assert!(s.is_success(), "{v}");
+    wait_for("the agent acting on the disk", || async {
+        disk().worker.as_deref() == Some(agent_id.as_str())
+    })
+    .await;
+    let (s, v) = call(&server, "POST", "/disks/mv/move", Some(back)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("nothing left behind", || async {
+        let d = disk();
+        d.moving.is_none() && d.left_behind.is_empty()
+    })
+    .await;
+    assert_eq!(disk().node.as_deref(), Some(agent_id.as_str()));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let out = qemu_io(&old, &["read", "-P", "0xab", "0", "8M"], true);
+    assert!(
+        out.contains("read 8388608/8388608 bytes") && !out.contains("failed"),
+        "{out}"
+    );
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
