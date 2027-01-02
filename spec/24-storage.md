@@ -23,8 +23,9 @@ host checks H8–H9 are open for the owner's review. Implemented:
 - S41, a disk moved between two pools of one hyperstor cluster through
   hyperstor's `MoveVolume` (§8.3; 34-operations.md OP3 task 6, #740).
 
-Design, built only as far as S12's task 1 (S54, a move's old copy named
-until it is removed): S12, moving a disk onto and off hyperstor (§8.6), and
+Design, built only as far as S12's tasks 1 (S54, a move's old copy named
+until it is removed) and 2 (S58, the bridge for `qemu-img`, which nothing
+uses yet): S12, moving a disk onto and off hyperstor (§8.6), and
 S13, copying a disk (§8.7); decisions S49–S58 (glidex#1044).
 
 S31 (this node's own stale hold) and S32 (a driver that can't tell
@@ -1171,11 +1172,46 @@ others need the one their task brings, on every server and on the mover (`409` u
 | Task | Content |
 |---|---|
 | 1 | **Built** (§8.3). `Disk.left_behind` with its clean-up round and the feature level, for the moves there are today (S54). Tests: the source's removal failing and then succeeding; a crash between the switch and the removal; the refusals while it is set; `random_moves_against_a_model` with both |
-| 2 | `glidex-volume-nbd` (S58). Tests against a stand-in vhost-user-blk back end on a file: `qemu-img convert` and `compare` both ways with random contents; short and unaligned requests; the back end going away in the middle is an I/O error, never a hang; only the owner can open the socket. An `#[ignore]`d test against a real `hyperstor-vhost` |
+| 2 | **Built** (below). `glidex-volume-nbd` (S58). Tests against a stand-in vhost-user-blk back end on a file: `qemu-img convert` and `compare` both ways with random contents; short and unaligned requests; the back end going away in the middle is an I/O error, never a hang; only the owner can open the socket. An `#[ignore]`d test against a real `hyperstor-vhost` |
 | 3 | Onto hyperstor: the leader's steps and the mover's, S50 to S53. Tests with the fake hyperstor API and the stand-in back end: a blank, full and linked disk, qcow2 and raw, contents compared; the mover a server and an agent; the mover and the leader each restarted at every step; the lead lost between making the volume and the mark; a block that reads back wrong; a cancel at every step; the service away and back; the refusal on a node without it |
 | 4 | Off hyperstor: files and LVM volumes, the trash, the probe's exemption. Tests as task 3's, and: a volume held by another client waits; no hold is left after any kind of end |
 | 5 | Between two hyperstor clusters |
 | 6 | The user and operator guides, the REST and `gxctl` references, the Disks page's Move form (it lists the datastores that can take the disk, and says why another can't) |
+
+**`glidex-volume-nbd`, as built (task 2):**
+- **Use:** `Bridge::start(<vhost-user socket>, <directory>, options)`, then
+  `image()` for `qemu-img`, `flush()`, `failure()` and `close()`. It runs on
+  its own threads. `image()` is a `json:` name, not an `nbd+unix:` URI:
+  QEMU releases differ in how often they undo a URI's escapes.
+- **The front end is written here**, not taken from rust-vmm's `vhost`:
+  that one takes a socket's timeout for "try again" and waits forever for a
+  back end that doesn't answer. rust-vmm is the tests' back end.
+- **One ring, 16 requests in flight, 1 MiB each at most**, kept to the back
+  end's `size_max` and `seg_max`. A `size_max` of 0 means no limit, as
+  QEMU's own back end has it.
+- **Never a hang:** setting up waits 10 s for each answer. After that, a
+  closed connection, an answer to a request that wasn't made, or a request
+  unanswered for `stall` (120 s by default) ends the volume: every request
+  gets an I/O error, and `failure()` says which it was. One request the
+  back end fails is an error for that request only.
+- **`close()` succeeding means no write can land any more.** It stops the
+  ring and then counts what is unanswered: `hyperstor-vhost` answers the
+  stop after 35 s even with a request still in flight. When `close()`
+  fails, or the bridge was only dropped, the mover has to detach the volume
+  before it copies again (task 3).
+- **NBD:** the fixed newstyle handshake, simple replies, reads, writes,
+  flushes and write-zeroes in whole sectors, 2 MiB at most. No trim and no
+  block status: nothing says which ranges of a volume are holes.
+- **`qemu-img convert` doesn't flush** by default: the mover calls
+  `flush()` before the read back.
+- **Who can connect:** the directory is `0700` and the socket `0600`; a
+  directory that is open to others, someone else's or a link is refused,
+  and so is a client of another user, root excepted.
+- **Half-ended tools** (glidex#835) hit here too: seen in 26 of 9600 runs
+  of `qemu-img` 8.2.2 alone. Task 3 runs it through `run_command`, which
+  kills such a one and runs it again; a copy made twice is the same copy.
+- **Not tested:** a real `hyperstor-vhost` (the `#[ignore]`d
+  `a_real_volume_takes_a_copy_and_gives_it_back`), and the rate.
 
 **Host check:** on the three-server test cluster, a VM with a linked root
 disk on `local`: move it onto hyperstor, start the VM, write a file, move
@@ -1900,7 +1936,7 @@ described below; fix 5 is part of S2.
 | S9 | hyperstor host certificates for VM nodes (§11.2.1, S36–S40, glidex#665 part 1): host tokens from glidex, the node's host name in its status, the warning, the docs. **Implemented:** S36–S39 (tasks 2–4 and 6, glidex#667), S40 (task 5, with hyperstor#440's `identity` in `hello`). | S8, hyperstor D375 (D382 for a realm-bound identity) |
 | S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). **Implemented**; the host check passed on 2026-12-31. | S8 |
 | S11 | A disk's deletion may purge its storage from the driver's trash (S46–S48, §8.5, glidex#1019). Tasks 1–3 **implemented**; the host check not run yet. | S10 |
-| S12 | Moving a disk onto and off hyperstor, and between hyperstor clusters (S49–S54 and S58, §8.6, glidex#1044). Task 1 (S54) **implemented**; the rest is design. | S5, S8, S10 |
+| S12 | Moving a disk onto and off hyperstor, and between hyperstor clusters (S49–S54 and S58, §8.6, glidex#1044). Tasks 1 (S54) and 2 (S58, used by nothing yet) **implemented**; the rest is design. | S5, S8, S10 |
 | S13 | Copying a disk, keeping the original (S55–S57, §8.7, glidex#1044). Design. | S5; S12 for copies onto and off hyperstor |
 | — | Per-datastore quotas (S15): queued, no milestone yet | S2 |
 

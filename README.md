@@ -314,6 +314,7 @@ crates/
   glidex-api/             protos, generated RPC messages and clients
   glidex-vm-shim/         per-VM supervisor: runs the hypervisor, owns its console
   glidex-hv-client/       clients for Cloud Hypervisor's API and QEMU's QMP
+  glidex-volume-nbd/      shows a vhost-user-blk volume to qemu-img over NBD
   glidex-netd/            root helper for host networking
   glidex-ovs/             Open vSwitch, NAT, uplinks and VM ports
   glidex-ovn/             OVN: cluster networks, the edge, routers

@@ -1,0 +1,25 @@
+[package]
+name = "glidex-volume-nbd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+description = "Shows a volume served over vhost-user-blk to qemu-img as an NBD export (spec/24-storage.md S58)"
+
+[dependencies]
+nix = { version = "0.32", features = ["event", "fs", "mman", "poll", "socket", "uio", "user"] }
+serde_json = { workspace = true }
+socket2 = "0.6"
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+# The tests' stand-in back end is rust-vmm's, which hyperstor-vhost uses too.
+[dev-dependencies]
+tempfile = "3"
+vhost = { version = "0.18", features = ["vhost-user-backend"] }
+vhost-user-backend = "0.24"
+virtio-queue = "0.18"
+vm-memory = { version = "0.18", features = ["backend-mmap", "backend-atomic"] }
+vmm-sys-util = "0.15"
