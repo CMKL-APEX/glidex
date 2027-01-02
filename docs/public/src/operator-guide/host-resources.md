@@ -91,6 +91,7 @@ The topology reports what it notices. Glidex never acts on these.
 | `group_shared` | A device shares its IOMMU group with a device of another class. | Passing one through takes the other; move the card to another slot. |
 | `link_degraded` | A device's PCIe link runs slower or narrower than it can. GPUs aren't flagged: they slow their link when idle. | Reseat the card, or check the slot. |
 | `hugepages_unbalanced` | A device sits on a NUMA node with no hugepages while other NUMA nodes have some. | Reserve hugepages on that NUMA node too (see [Hugepages](#hugepages)). |
+| `hugepages_short` | A NUMA node has fewer 1G pages than `glidex-install --vm-hugepages` asked for, such as `NUMA node 5: 1G 20 of 32`. VMs still run there, on smaller pages when the 1G ones run out. | Reboot, if the host hasn't since the reservation was made. If it has, ask for fewer pages, or look in the kernel log (`journalctl -k -g hugetlb`) for why it reserved fewer. |
 | `power_save_on` | A device of a pool with `power_save: false` still allows power saving, or is in D3cold. | Check glidex-netd's log (`journalctl -u glidex-netd`) for why the settings didn't take; the node sets them again within two minutes (see [Keep devices out of power saving](pci-passthrough.md#keep-devices-out-of-power-saving)). |
 | `acs_off` | A device on `vfio-pci` is below a root port or switch port whose ACS (Source Validation, Request Redirect, Completion Redirect or Upstream Forwarding) is off: the devices under that port reach each other without the IOMMU. | Stop whatever turned ACS off, such as NVIDIA's `nvidia-acs-disable` service, and reboot the host; ACS is on again after the reboot (see [Keep ACS on](pci-passthrough.md#keep-acs-on)). |
 
@@ -187,7 +188,9 @@ cargo run -p glidex-install -- --vm-hugepages none
 
 Give the nodes that hold the devices about what their VMs need. Reserved
 pages are memory nothing else can use, so leave each node enough for the
-host and for VMs on ordinary memory. On a host without `update-grub`, add
+host and for VMs on ordinary memory. Until the host has rebooted, or if
+the kernel couldn't reserve them all, the node warns `hugepages_short`
+(see [Warnings](#warnings)). On a host without `update-grub`, add
 `hugepagesz=1G hugepages=5:32,7:32` to the kernel command line yourself.
 
 2M pages can be reserved at run time:
