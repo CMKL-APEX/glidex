@@ -833,7 +833,11 @@ impl Netd {
         let key = store::uplink_key(&spec.bridge, &spec.name);
         if let Some(existing) = self.store.get::<UplinkRecord>(UPLINKS, &key)? {
             if existing.spec == spec {
-                // Idempotent: already there (maybe still pending).
+                // An existing port can outlive the NIC's link state. Leave
+                // pending migrations and uplinks held after rollback alone.
+                if existing.pending.is_none() && existing.boot_rollback.is_none() {
+                    uplink::bring_up(self.ex(), &spec)?;
+                }
                 let mut live = uplink::state(self.ex(), &spec.name)?;
                 let roce = self.roce_report(&existing, &mut live.warnings);
                 return Ok(UplinkResult {
