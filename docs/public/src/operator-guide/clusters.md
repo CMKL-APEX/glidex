@@ -388,7 +388,8 @@ unless you can restart it.
 `gxctl migrate <vm> --check [--node N]` says what would stop
 a migration, without moving anything:
 the VM's own reasons (not running, on QEMU, PCI devices,
-DPU or vhost-user NICs, a node network, disks not on hyperstor, a
+DPU or vhost-user NICs, a node network, a root disk or a cloud-init seed
+given as a host path, disks not on hyperstor, a
 `hyperstor-vhost` on its node too old to hand a disk over), then each
 node's (no room, CPU features it lacks, a DPDK `br-int`, an older
 `hyperstor-vhost`, and for a VM with a vsock device, a release without
