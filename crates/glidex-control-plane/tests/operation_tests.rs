@@ -806,6 +806,9 @@ async fn a_disk_moves_operation_is_named_by_its_refusals() {
         cancel_asked: false,
         bytes: 0,
         records_source: false,
+        volume_made: None,
+        stopped: None,
+        checking: false,
     };
     let (op, _) = m
         .__start_move_for_tests("dm1", spec, "api:starter")
@@ -945,6 +948,9 @@ async fn a_disk_moves_cancel_goes_through_its_operation() {
         cancel_asked: false,
         bytes: 0,
         records_source: false,
+        volume_made: None,
+        stopped: None,
+        checking: false,
     };
     let (op, _) = m
         .__start_move_for_tests("dm2", spec, "api:starter")
@@ -1280,8 +1286,8 @@ fn connect_error(v: &Value) -> (Option<String>, Value) {
 }
 
 /// spec/24-storage.md S41, OP3 task 6's finding 1, through the router: a
-/// move onto or off hyperstor from another datastore, or between two
-/// hyperstor clusters, is refused at the start, `400 invalid_disk` over
+/// move off hyperstor to another datastore, onto it on a node that doesn't
+/// reach it, or between two hyperstor clusters, is refused at the start, `400 invalid_disk` over
 /// REST and `invalid_argument` (reason `invalid_disk`) over Connect, with
 /// no operation made and nothing recorded on the disk.
 #[tokio::test(flavor = "multi_thread")]
@@ -1351,11 +1357,7 @@ async fn moves_onto_off_or_between_hyperstor_clusters_are_refused_at_the_start()
             "local",
             "can't be moved off a hyperstor datastore yet",
         ),
-        (
-            "dl1",
-            "hs-a",
-            "can't be moved onto a hyperstor datastore yet",
-        ),
+        ("dl1", "hs-a", "doesn't reach datastore hs-a"),
         (
             "dh1",
             "hs-x",

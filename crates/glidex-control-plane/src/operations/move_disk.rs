@@ -97,13 +97,36 @@ pub fn step(op: &Op, disk: Option<&Disk>, failure: Option<&str>, names: &Names, 
         .conditions
         .iter()
         .find(|c| c.kind == "Ready" && c.reason == "MovePending");
+    // Onto hyperstor, the leader makes the volume first, and removes it if
+    // the move won't happen (spec/24-storage.md §8.6).
+    let to_make = m.volume_made == Some(false);
     let (phase, message) = match pending {
+        _ if m.stopped.is_some() => (
+            if cancel_asked {
+                "cancelling"
+            } else {
+                "stopping"
+            },
+            format!("the copy has stopped: removing what it left on datastore {dst}"),
+        ),
         // The leader has asked the mover to stop (D26).
         _ if cancel_asked && m.cancel_asked => (
             "cancelling",
             format!(
                 "cancel asked: node {mover} stops the copy to datastore {dst}, unless it is in place"
             ),
+        ),
+        Some(c) if to_make => (
+            "pending",
+            format!(
+                "waiting to make the volume on datastore {dst}: {}",
+                c.message
+            ),
+        ),
+        None if to_make => ("preparing", format!("making the volume on datastore {dst}")),
+        None if m.checking => (
+            "checking",
+            format!("reading the copy on datastore {dst} back on node {mover}"),
         ),
         Some(c) => (
             "pending",
@@ -190,6 +213,9 @@ mod tests {
             cancel_asked: false,
             bytes: 0,
             records_source: false,
+            volume_made: None,
+            stopped: None,
+            checking: false,
         });
         d
     }
@@ -200,6 +226,38 @@ mod tests {
             current: Some("local".into()),
             mover: Some("node-a".into()),
         }
+    }
+
+    /// A move onto hyperstor shows whose turn it is (spec/24-storage.md
+    /// §8.6).
+    #[test]
+    fn a_move_onto_hyperstor_shows_its_phases() {
+        use crate::images::MoveStopped;
+        let (o, mut d) = (op(), disk(Some("op1")));
+        let phase = |o: &Op, d: &Disk| match step(o, Some(d), None, &names(), T0) {
+            Step::Progress { phase, message, .. } => (phase, message),
+            s => panic!("{s:?}"),
+        };
+        d.moving.as_mut().unwrap().volume_made = Some(false);
+        let (p, m) = phase(&o, &d);
+        assert_eq!(
+            (p.as_str(), m.as_str()),
+            ("preparing", "making the volume on datastore nfs")
+        );
+        d.moving.as_mut().unwrap().volume_made = Some(true);
+        assert_eq!(phase(&o, &d).0, "copying");
+        d.moving.as_mut().unwrap().checking = true;
+        let (p, m) = phase(&o, &d);
+        assert_eq!(p, "checking");
+        assert_eq!(m, "reading the copy on datastore nfs back on node node-a");
+        d.moving.as_mut().unwrap().stopped = Some(MoveStopped::default());
+        assert_eq!(phase(&o, &d).0, "stopping");
+        let mut c = op();
+        c.spec.cancel = Some(glidex_ops::Cancel {
+            by: "api:u2".into(),
+            at_ms: T0,
+        });
+        assert_eq!(phase(&c, &d).0, "cancelling");
     }
 
     /// Each end: on the destination, done; elsewhere, failed with the

@@ -9,6 +9,7 @@
 //! test.
 
 mod common;
+mod fake_vhost;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -1003,6 +1004,131 @@ async fn an_old_copy_is_its_nodes_to_remove_until_it_is_gone() {
         out.contains("read 8388608/8388608 bytes") && !out.contains("failed"),
         "{out}"
     );
+}
+
+/// A disk of an agent's moves onto hyperstor (spec/24-storage.md §8.6), its
+/// VM staying on the agent: the server makes the volume with glidex's
+/// identity, the agent, which has none, copies through its own
+/// `hyperstor-vhost`, and no data passes through the server's. First
+/// cancelled part way, which leaves nothing, then whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn an_agents_disk_moves_onto_hyperstor_past_the_server() {
+    use fake_vhost::{FakeVhost, Trouble};
+    use glidex_control_plane::cluster::runtime::SecretsKey as _;
+    use glidex_control_plane::datastore::hyperstor::volume_id;
+    use glidex_control_plane::datastore::hyperstor_fake::{CLUSTER, FakeHyperstor, FakeSecrets};
+    use glidex_control_plane::datastore::record;
+    let _one = serial().await;
+    let (server, agent, disk_id, old, _) = disk_to_move().await;
+    let hs = FakeHyperstor::start().await;
+    hs.state.lock().unwrap().trash = Some(Default::default());
+    let volumes = hs.state.lock().unwrap().made.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let node = |name: &str| {
+        FakeVhost::start(
+            &dir.path().join(name),
+            &dir.path().join("data"),
+            volumes.clone(),
+        )
+    };
+    let (on_server, on_agent) = (node("s"), node("a"));
+    for (cp, v) in [(&server, &on_server), (&agent, &on_agent)] {
+        cp.manager.images().__set_vhost_dir_for_tests(v.dir.clone());
+    }
+    let secrets = Arc::new(FakeSecrets::default());
+    let owner = record::hyperstor_secret_owner("hs");
+    secrets.seal_value(&owner, "key", &hs.identity.key).unwrap();
+    server.manager.set_secrets_key(secrets);
+    let ds = record::Datastore {
+        id: "hs".into(),
+        name: "hs".into(),
+        driver: hs.driver(1, CLUSTER),
+        nodes: Vec::new(),
+        default_for_disks: false,
+        overcommit: true,
+        created_at: 1,
+    };
+    record::put(&server.manager.database(), &ds, &record::root()).unwrap();
+    wait_for("both nodes reaching hs", || async {
+        for cp in [&server, &agent] {
+            let m = cp.manager.clone();
+            tokio::task::spawn_blocking(move || m.probe_datastores())
+                .await
+                .unwrap();
+        }
+        let rows = record::rows(&server.manager.database(), "hs").unwrap();
+        rows.len() == 2 && rows.values().all(|r| r.reachable)
+    })
+    .await;
+    let start = async || {
+        let body = json!({ "datastore": "hs" });
+        let mut r = (StatusCode::CONFLICT, Value::Null);
+        // Until the server knows every node runs this release.
+        for _ in 0..100 {
+            r = call(&server, "POST", "/disks/mv/move", Some(body.clone())).await;
+            if r.0 != StatusCode::CONFLICT {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(r.0, StatusCode::ACCEPTED, "{}", r.1);
+        r.1["operation"]["id"].as_str().unwrap().to_string()
+    };
+    let disk = || server.manager.images().get_disk(&disk_id).unwrap();
+    let volume = volume_id(&disk());
+
+    on_agent.trouble(Trouble {
+        pace: Duration::from_millis(500),
+        ..Default::default()
+    });
+    let op = start().await;
+    wait_for("the copy under way", || async {
+        on_agent.served(&volume) > 2
+    })
+    .await;
+    let (s, v) = call(&server, "POST", &format!("/operations/{op}/cancel"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let o = ended(&server, &op).await;
+    assert_eq!(o.status.state, State::Cancelled, "{o:?}");
+    let d = disk();
+    assert!(d.moving.is_none() && d.left_behind.is_empty(), "{d:?}");
+    assert_eq!(d.datastore, "local");
+    assert!(old.exists() && on_agent.attached().is_empty());
+    assert!(hs.pool_of(&volume).is_none());
+    assert!(hs.state.lock().unwrap().trash.as_ref().unwrap().is_empty());
+
+    let op = start().await;
+    let o = ended(&server, &op).await;
+    assert_eq!(o.status.state, State::Done, "{o:?}");
+    assert_eq!(o.status.message, "moved to datastore hs");
+    assert_eq!(o.status.done, 1 << 30, "{o:?}");
+    wait_for("the source gone, and a server its worker", || async {
+        let d = disk();
+        d.left_behind.is_empty() && d.worker == Some(server.manager.local_node_id())
+    })
+    .await;
+    let d = disk();
+    assert_eq!(
+        (d.datastore.as_str(), d.node.as_deref()),
+        ("hs", None),
+        "{d:?}"
+    );
+    assert!(!old.exists() && on_agent.attached().is_empty());
+    assert!(
+        !on_server
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a == "attach")
+    );
+    let f = std::fs::File::open(on_agent.file(&volume)).unwrap();
+    assert_eq!(f.metadata().unwrap().len(), 1 << 30);
+    use std::os::unix::fs::FileExt;
+    let mut data = vec![0u8; 9 << 20];
+    f.read_exact_at(&mut data, 0).unwrap();
+    assert!(data[..8 << 20].iter().all(|b| *b == 0xab));
+    assert!(data[8 << 20..].iter().all(|b| *b == 0));
 }
 
 /// Every file under `dir`.

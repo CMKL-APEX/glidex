@@ -898,8 +898,14 @@ fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> 
     {
         return Err("a node may only clear a move's operation as the move ends".into());
     }
+    // A move onto hyperstor is the leader's to end, since the volume it
+    // made goes first, unless it is done (spec/24-storage.md §8.6).
+    let onto_volume = !m["volume_made"].is_null();
     let datastore = datastore_of;
     if datastore(new) == datastore(cur) {
+        if onto_volume && new["moving"].is_null() {
+            return Err("the leader ends a move onto hyperstor that didn't happen".into());
+        }
         if new["node"] != cur["node"]
             || new["worker"] != cur["worker"]
             || new["origin"] != cur["origin"]
@@ -912,7 +918,17 @@ fn check_move_write(cur: &Value, new: &Value, node: &str) -> Result<(), String> 
     if !new["moving"].is_null() || datastore(new) != datastore(m) || new["node"] != m["node"] {
         return Err("not the move that was asked for".into());
     }
-    let worker = if m["node"].is_null() {
+    // Done only if nothing stopped it: a cancel, or the disk's deletion,
+    // recorded first wins.
+    if onto_volume
+        && (m["volume_made"] != true
+            || !m["stopped"].is_null()
+            || m["cancel_asked"] == true
+            || !cur["deletion_requested_at"].is_null())
+    {
+        return Err("a move onto hyperstor ends done only while it goes on".into());
+    }
+    let worker = if m["node"].is_null() && !onto_volume {
         Value::from(node)
     } else {
         Value::Null
@@ -960,12 +976,19 @@ fn datastore_of(v: &Value) -> String {
 
 /// Whether `new` is the mover's record of its progress on move `cur`
 /// (spec/34-operations.md D27): only `bytes` changed, forwards, on a move
-/// with an operation.
+/// with an operation. On a move onto hyperstor whose volume is made, also
+/// whether it reads the copy back, and, once, that it has stopped
+/// (spec/24-storage.md §8.6).
 fn check_move_progress(cur: &Value, new: &Value) -> Result<(), String> {
+    let onto_volume = cur["volume_made"] == true && cur["stopped"].is_null();
     let without = |v: &Value| {
         let mut v = v.clone();
         if let Some(o) = v.as_object_mut() {
             o.remove("bytes");
+            if onto_volume {
+                o.remove("checking");
+                o.remove("stopped");
+            }
         }
         v
     };
@@ -981,6 +1004,8 @@ fn check_move_progress(cur: &Value, new: &Value) -> Result<(), String> {
             Err("only a move with an operation records its progress".into())
         }
         (Some(c), Some(n)) if n > c => Ok(()),
+        // Something else of it changed, which the above lets a mover do.
+        (Some(c), Some(n)) if n == c && onto_volume => Ok(()),
         _ => Err("a move's progress only goes forwards".into()),
     }
 }
@@ -1073,7 +1098,7 @@ fn check_left_behind(cur: &Value, new: &Value, node: &str) -> Result<(), String>
     }
 }
 
-fn check_disk_status_only(cur: &Value, new: &Value, node: &str) -> Result<(), String> {
+pub(crate) fn check_disk_status_only(cur: &Value, new: &Value, node: &str) -> Result<(), String> {
     let mut allowed = vec![
         "size_bytes",
         "phase",
@@ -1294,6 +1319,84 @@ mod tests {
         }
         assert!(check_left_behind(&away, &with(&away, vec![left.clone(), other]), "n1").is_err());
         assert!(check_left_behind(&none, &away, "n1").is_err());
+    }
+
+    /// What the mover of a move onto hyperstor may write (§8.6): how far it
+    /// is and that it stopped, once the volume is made; the move done, unless
+    /// a cancel, its own stop or the disk's deletion came first; and never
+    /// that the move has ended otherwise, or what is the leader's to say.
+    #[test]
+    fn a_move_onto_hyperstor_is_done_by_its_mover_and_ended_by_the_leader() {
+        let cur = serde_json::json!({
+            "node": "n1", "worker": null, "format": "qcow2", "size_bytes": 10,
+            "origin": {"type": "image", "image_id": "i", "mode": "linked"}, "operation": "op1",
+            "moving": {"datastore": "hs", "mover": "n1", "flatten": true, "raw": true,
+                       "operation": "op1", "records_source": true, "volume_made": true},
+        });
+        let set = |v: &Value, at: &str, to: Value| {
+            let mut v = v.clone();
+            match at.split_once('/') {
+                Some((a, b)) => v[a][b] = to,
+                None => v[at] = to,
+            }
+            v
+        };
+        let ok = |c: &Value, n: &Value| check_disk_status_only(c, n, "n1").is_ok();
+        let t = Value::from(true);
+        let stopped = set(&cur, "moving/stopped", serde_json::json!({}));
+        for new in [
+            set(&cur, "moving/bytes", 5.into()),
+            set(&cur, "moving/checking", t.clone()),
+            set(
+                &set(&cur, "moving/bytes", 9.into()),
+                "moving/checking",
+                t.clone(),
+            ),
+            stopped.clone(),
+            set(&cur, "moving/stopped", serde_json::json!({"failed": "why"})),
+        ] {
+            assert!(ok(&cur, &new), "{new}");
+            let early = set(&cur, "moving/volume_made", false.into());
+            let new = set(&new, "moving/volume_made", false.into());
+            let only_bytes =
+                new["moving"]["checking"].is_null() && new["moving"]["stopped"].is_null();
+            assert_eq!(
+                ok(&early, &new),
+                only_bytes,
+                "before the volume is made: {new}"
+            );
+        }
+        let early = set(&cur, "moving/volume_made", false.into());
+        assert!(!ok(&early, &cur), "the leader's to say");
+        assert!(!ok(&stopped, &cur), "a stop isn't taken back");
+        assert!(!ok(&stopped, &set(&stopped, "moving/checking", t.clone())));
+        assert!(!ok(&cur, &set(&cur, "moving/cancel_asked", t.clone())));
+
+        let mut ended = cur.clone();
+        ended["moving"] = Value::Null;
+        ended["operation"] = Value::Null;
+        assert!(!ok(&cur, &ended), "its volume would be left");
+        let mut done = ended.clone();
+        done["datastore"] = "hs".into();
+        done["node"] = Value::Null;
+        done["format"] = "raw".into();
+        done["size_bytes"] = 4096.into();
+        done["origin"]["mode"] = "full".into();
+        done["left_behind"] = serde_json::json!([
+            {"datastore": "local", "node": "n1", "by": "n1", "format": "qcow2"}
+        ]);
+        assert_eq!(check_disk_status_only(&cur, &done, "n1"), Ok(()));
+        assert!(!ok(&cur, &set(&done, "worker", "n1".into())), "a server's");
+        assert!(!ok(&cur, &set(&done, "left_behind", serde_json::json!([]))));
+        assert!(check_disk_status_only(&cur, &done, "n2").is_err());
+        assert!(!ok(&early, &done));
+        assert!(!ok(&stopped, &done));
+        assert!(!ok(&set(&cur, "moving/cancel_asked", t), &done));
+        let deleting = set(&cur, "deletion_requested_at", 1.into());
+        assert!(!ok(
+            &deleting,
+            &set(&done, "deletion_requested_at", 1.into())
+        ));
     }
 
     /// A node hears of a disk that left something to it, and is told to

@@ -234,22 +234,30 @@ const RERUN_PAUSE: Duration = Duration::from_millis(100);
 /// end of its output, would block for ever. Every tool run here can be run
 /// again with the same result.
 fn run(tool: &Tool, mut cmd: Command) -> Result<Output, ImageError> {
-    run_named(tool.name, &mut cmd)
+    run_named(tool.name, &mut cmd, None)
 }
+
+/// Told how far a tool is, as a share of its work from 0 to 1. A run that
+/// is made again starts again from 0.
+pub type Progress = Arc<dyn Fn(f64) + Send + Sync>;
 
 /// [`run`], for a command line built elsewhere (the tests' own `qemu-img`
 /// and `sgdisk` calls), named by its program.
 pub fn run_command(cmd: &mut Command) -> Result<Output, ImageError> {
     let name = cmd.get_program().to_string_lossy().into_owned();
-    run_named(&name, cmd)
+    run_named(&name, cmd, None)
 }
 
-fn run_named(name: &str, cmd: &mut Command) -> Result<Output, ImageError> {
+fn run_named(
+    name: &str,
+    cmd: &mut Command,
+    progress: Option<&Progress>,
+) -> Result<Output, ImageError> {
     let stop = STOP.with(|s| s.borrow().clone()).unwrap_or_default();
     let mut pause = RERUN_PAUSE;
     let mut attempt = 1;
     let out = loop {
-        if let Some(out) = run_once(name, cmd, &stop)? {
+        if let Some(out) = run_once(name, cmd, &stop, progress)? {
             break out;
         }
         tracing::warn!(
@@ -285,7 +293,12 @@ fn run_named(name: &str, cmd: &mut Command) -> Result<Output, ImageError> {
 /// (`ImageError::Stopped`), or when it half-ends (`None`, see [`run`]).
 /// Its output is read on threads of their own, so a child that writes much
 /// never blocks on a full pipe.
-fn run_once(name: &str, cmd: &mut Command, stop: &Stop) -> Result<Option<Output>, ImageError> {
+fn run_once(
+    name: &str,
+    cmd: &mut Command,
+    stop: &Stop,
+    progress: Option<&Progress>,
+) -> Result<Option<Output>, ImageError> {
     let stopped = || ImageError::Stopped(format!("{name} was stopped"));
     if stop.asked() {
         return Err(stopped());
@@ -297,17 +310,35 @@ fn run_once(name: &str, cmd: &mut Command, stop: &Stop) -> Result<Option<Output>
         .stderr(Stdio::piped())
         .spawn()
         .map_err(io)?;
-    let drain = |p: Option<Box<dyn Read + Send>>| {
+    let drain = |p: Option<Box<dyn Read + Send>>, progress: Option<Progress>| {
         std::thread::spawn(move || {
             let mut b = Vec::new();
-            if let Some(mut p) = p {
+            let Some(mut p) = p else { return b };
+            let Some(progress) = progress else {
                 let _ = p.read_to_end(&mut b);
+                return b;
+            };
+            let mut part = [0u8; 4096];
+            while let Ok(n) = p.read(&mut part)
+                && n > 0
+            {
+                b.extend_from_slice(&part[..n]);
+                if let Some(share) = last_progress(&b) {
+                    progress(share);
+                }
+                // What it has said of its progress is done with.
+                if let Some(i) = b.iter().rposition(|c| *c == b'\r') {
+                    b.drain(..=i);
+                }
             }
             b
         })
     };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let out = drain(
+        child.stdout.take().map(|p| Box::new(p) as _),
+        progress.cloned(),
+    );
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as _), None);
     // Short naps first: most tools end in milliseconds.
     let mut nap = Duration::from_millis(1);
     let mut half_ended_at = None;
@@ -331,6 +362,17 @@ fn run_once(name: &str, cmd: &mut Command, stop: &Stop) -> Result<Option<Output>
         stdout: out.join().unwrap_or_default(),
         stderr: err.join().unwrap_or_default(),
     }))
+}
+
+/// The last whole `(12.34/100%)` of what `qemu-img -p` has written, as a
+/// share from 0 to 1: it ends each with a carriage return.
+fn last_progress(out: &[u8]) -> Option<f64> {
+    let end = out.iter().rposition(|c| *c == b'\r')?;
+    let line = std::str::from_utf8(&out[..end]).ok()?;
+    let line = line.rsplit('\r').next()?;
+    let (_, rest) = line.rsplit_once('(')?;
+    let share: f64 = rest.strip_suffix("/100%)")?.parse().ok()?;
+    (0.0..=100.0).contains(&share).then_some(share / 100.0)
 }
 
 /// Whether child `pid`'s main thread has ended (it is a zombie) though the
@@ -467,6 +509,39 @@ pub fn convert_to_device(
         cmd.arg("-f").arg(f.as_str());
     }
     cmd.arg("-O").arg("raw").arg(src).arg(dev);
+    run(&QEMU_IMG, cmd).map(|_| ())
+}
+
+/// `qemu-img convert` into the volume `image` names, which is made and
+/// empty: an attached hyperstor volume's [`glidex_volume_nbd::Bridge::image`].
+/// Through `src`'s backing file, if it has one. What it writes isn't on
+/// stable storage until the bridge flushes.
+pub fn convert_onto_volume(
+    src: &Path,
+    src_format: DiskFormat,
+    image: &str,
+    progress: &Progress,
+) -> Result<(), ImageError> {
+    let mut cmd = QEMU_IMG.command()?;
+    cmd.args(["convert", "-p", "-n", "--target-is-zero", "-f"])
+        .arg(src_format.as_str())
+        .args(["-O", "raw"])
+        .arg(src)
+        .arg(image);
+    run_named(QEMU_IMG.name, &mut cmd, Some(progress)).map(|_| ())
+}
+
+/// `qemu-img compare`: an error when what a guest would read of `src`, or of
+/// its backing file, differs anywhere from the volume `image` names.
+pub fn compare_with_volume(
+    src: &Path,
+    src_format: DiskFormat,
+    image: &str,
+) -> Result<(), ImageError> {
+    let mut cmd = QEMU_IMG.command()?;
+    cmd.args(["compare", "-f", src_format.as_str(), "-F", "raw"])
+        .arg(src)
+        .arg(image);
     run(&QEMU_IMG, cmd).map(|_| ())
 }
 
@@ -642,6 +717,35 @@ mod tests {
     use super::*;
 
     const PYTHON: &str = "/usr/bin/python3";
+
+    /// What `qemu-img -p` says of its progress, however it is cut up.
+    #[test]
+    fn progress_is_read_as_it_comes() {
+        for (out, share) in [
+            ("", None),
+            ("    (0.00/100%)", None),
+            ("    (0.00/100%)\r", Some(0.0)),
+            ("    (0.00/100%)\r    (50.00/100%)\r    (51.0", Some(0.5)),
+            ("    (100.00/100%)\r", Some(1.0)),
+            ("    (nan/100%)\r", None),
+            ("    (250.00/100%)\r", None),
+            ("something else\r", None),
+        ] {
+            assert_eq!(last_progress(out.as_bytes()), share, "{out:?}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&a, vec![7u8; 8 << 20]).unwrap();
+        std::fs::write(&b, vec![0u8; 8 << 20]).unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let told: Progress = Arc::new(move |x| s.lock().unwrap().push(x));
+        convert_onto_volume(&a, DiskFormat::Raw, b.to_str().unwrap(), &told).unwrap();
+        assert_eq!(seen.lock().unwrap().last(), Some(&1.0));
+        compare_with_volume(&a, DiskFormat::Raw, b.to_str().unwrap()).unwrap();
+        std::fs::write(&b, vec![7u8; (8 << 20) - 1]).unwrap();
+        assert!(compare_with_volume(&a, DiskFormat::Raw, b.to_str().unwrap()).is_err());
+    }
 
     /// This crate's own `qemu-img` and `qemu-io` command lines, in its
     /// tests too, run through [`run_command`] (or a test's `run_ok`, which

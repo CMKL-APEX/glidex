@@ -869,9 +869,19 @@ impl VmManager {
         let src = record::find(&db, &disk.datastore)?
             .ok_or_else(|| DatastoreError::NotFound(disk.datastore.clone()))?;
         // Between two pools of one hyperstor cluster, hyperstor moves the
-        // volume (S41); onto or off hyperstor otherwise there is no copy
-        // yet, so the move is refused here, before it is recorded.
-        let hyperstor_move = hyperstor_move(&disk.name, &src, &dst).map_err(invalid)?;
+        // volume (S41); onto it, the node with the file copies it there
+        // (§8.6); off it, or between clusters, there is no copy yet, so the
+        // move is refused here, before it is recorded.
+        let kind = move_kind(&disk.name, &src, &dst).map_err(invalid)?;
+        let hyperstor_move = kind == MoveKind::Pools;
+        let onto_volume = kind == MoveKind::OntoHyperstor;
+        if onto_volume && let Some(n) = self.below_level(crate::images::VOLUME_MOVE_FEATURE_LEVEL) {
+            return Err(DatastoreError::Conflict(format!(
+                "disk {} can't be moved onto a hyperstor datastore until every node runs this release; {n} doesn't yet",
+                disk.name
+            ))
+            .into());
+        }
         let me = self.local_node_id();
         let rows = |ds: &str| record::rows(&db, ds).unwrap_or_default();
         let reaches = |ds: &Datastore, n: &str| {
@@ -918,10 +928,24 @@ impl VmManager {
         };
         // A hyperstor move's mover only calls the cluster's API.
         if !hyperstor_move && !reaches(&dst, &mover) {
+            let why = rows(&dst.id)
+                .get(&mover)
+                .map(|r| r.message.clone())
+                .filter(|m| !m.is_empty())
+                .map(|m| format!(": {m}"))
+                .unwrap_or_default();
             return Err(invalid(format!(
-                "node {mover}, which has disk {}, doesn't reach datastore {}",
+                "node {mover}, which has disk {}, doesn't reach datastore {}{why}",
                 disk.name, dst.name
             )));
+        }
+        // A full pool takes no new volume (S30).
+        if onto_volume && let Some(r) = rows(&dst.id).values().find(|r| r.reachable && r.full) {
+            return Err(ImageError::InsufficientStorage {
+                message: format!("datastore {} is full: {}", dst.name, r.warnings.join("; ")),
+                details: serde_json::json!({ "full": true }),
+            }
+            .into());
         }
         let dest_node = (!dst.is_shared()).then(|| mover.clone());
         // What an earlier move left there is under this disk's name, and is
@@ -967,7 +991,7 @@ impl VmManager {
         if !dst.overcommit {
             let need = self.images.estimated_size(&disk);
             // A pool's space is the same from every node that reports it.
-            let free = if hyperstor_move {
+            let free = if hyperstor_move || onto_volume {
                 rows(&dst.id)
                     .values()
                     .filter(|r| r.reachable)
@@ -1013,6 +1037,9 @@ impl VmManager {
             bytes: 0,
             // hyperstor removes what its own move leaves (S41).
             records_source: !hyperstor_move && self.left_behind_supported(),
+            volume_made: onto_volume.then_some(false),
+            stopped: None,
+            checking: false,
         };
         // Under the lock, so a second start sees this one's write.
         let r = self.record_move_start(disk, spec, work, actor);
@@ -1021,25 +1048,32 @@ impl VmManager {
     }
 }
 
-/// Whether a move of disk `disk` from `src` to `dst` is hyperstor's
-/// `MoveVolume`, between two pools of one hyperstor cluster
-/// (spec/24-storage.md S41): `Err` with why for a move onto or off
-/// hyperstor from another driver, or between two hyperstor clusters, which
+/// How a disk gets from one datastore to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveKind {
+    /// Its mover copies the file or LVM volume (spec/24-storage.md §8.3).
+    Copy,
+    /// Hyperstor's `MoveVolume`, between two pools of one cluster (S41).
+    Pools,
+    /// From a file or LVM volume onto hyperstor: the leader makes the volume
+    /// and the mover copies through its `hyperstor-vhost` (§8.6).
+    OntoHyperstor,
+}
+
+/// How disk `disk` moves from `src` to `dst`: `Err` with why for a move off
+/// hyperstor to another driver, or between two hyperstor clusters, which
 /// have no copy yet and are refused before they start.
-pub(crate) fn hyperstor_move(disk: &str, src: &Datastore, dst: &Datastore) -> Result<bool, String> {
+pub(crate) fn move_kind(disk: &str, src: &Datastore, dst: &Datastore) -> Result<MoveKind, String> {
     use super::hyperstor::cluster_of;
     match (src.driver.is_hyperstor(), dst.driver.is_hyperstor()) {
-        (false, false) => Ok(false),
+        (false, false) => Ok(MoveKind::Copy),
+        (false, true) => Ok(MoveKind::OntoHyperstor),
         (true, false) => Err(format!(
             "disk {disk} can't be moved off a hyperstor datastore yet: only to another pool of its hyperstor cluster, and datastore {} isn't one",
             dst.name
         )),
-        (false, true) => Err(format!(
-            "disk {disk} can't be moved onto a hyperstor datastore yet: only between pools of one hyperstor cluster, and datastore {} isn't one",
-            src.name
-        )),
         (true, true) => match (cluster_of(&src.driver), cluster_of(&dst.driver)) {
-            (Some(a), Some(b)) if a == b => Ok(true),
+            (Some(a), Some(b)) if a == b => Ok(MoveKind::Pools),
             (Some(a), Some(b)) => Err(format!(
                 "disk {disk} can't be moved between hyperstor clusters yet: datastore {} is a pool of hyperstor cluster {a}, and datastore {} of {b}",
                 src.name, dst.name

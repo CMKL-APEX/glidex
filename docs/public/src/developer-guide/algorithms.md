@@ -938,10 +938,10 @@ Moving a node-local disk to another node goes through a shared datastore.
 ### Moving a disk between hyperstor pools
 
 Between two hyperstor datastores whose identities name the same hyperstor
-cluster (`datastore/manage.rs` `hyperstor_move()`), hyperstor moves the
-volume, keeping its id. `move_disk()` refuses any other move onto or off
-hyperstor (another driver, another hyperstor cluster) with
-`400 invalid_disk` before it records anything. The mover is the leader
+cluster (`datastore/manage.rs` `move_kind()`), hyperstor moves the
+volume, keeping its id. `move_disk()` refuses a move off hyperstor to
+another driver, or to another hyperstor cluster, with `400 invalid_disk`
+before it records anything. The mover is the leader
 when the move starts, which holds the hyperstor identity; it skips the
 reach check (it only calls the API). Its round is
 `hyperstor_move_round()` (`controller/disk.rs`):
@@ -974,6 +974,38 @@ disk (`flatten` is set, the source being block volumes); the format is
 already `raw`. No record field and no feature level are new: a restarted
 mover finds hyperstor's operation by the volume instead of keeping its
 id. One that restarted after hyperstor's move failed starts it again.
+
+### Moving a disk onto hyperstor
+
+From a file or LVM-thin volume onto hyperstor
+(`controller/disk_volume.rs`, spec/24-storage.md §8.6), the leader, which
+holds the hyperstor identity, and the mover, the node with the file, take
+turns on the disk's record:
+
+```text
+leader, volume_made false:
+    free the disk's volume id, CreateVolume, write volume_made true
+mover, volume_made true:
+    lock the source; detach what an earlier run left; attach the volume
+    bridge (glidex-volume-nbd): qemu-img convert, flush
+    checking: qemu-img compare, source with volume
+    close the bridge (no write can land after it)
+    still attached here? one write: datastore, raw, full, left_behind
+        (the source), clear moving and the disk's operation; event Moved
+    detach the volume, remove the source, clear left_behind
+    service or volume away, or held by someone else -> detach, MovePending,
+        from the beginning every 5 s (fails after an hour)
+    cancel, deletion, or anything else -> detach, write stopped
+leader, stopped (or cancelled before volume_made):
+    delete and purge the volume; can't now -> name it in left_behind
+    clear moving; event MoveCancelled or MoveFailed
+```
+
+A volume found under the disk's id is never a finished copy: unlike a
+file, it has no rename that says so. The leader asks again whether it
+still leads, and the move is still at the same step, right before each
+delete and purge (`leads_move()`), since the volume may be the disk by
+then.
 
 **Tests.**
 - `datastore/file.rs`: `a_shared_volume_is_locked_once`,

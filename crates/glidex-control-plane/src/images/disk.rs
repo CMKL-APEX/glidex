@@ -457,6 +457,12 @@ impl ImageManager {
                 l.datastore
             )));
         }
+        // Nor is its volume on hyperstor, if it is moving there (§8.6).
+        if disk.moves_onto_volume() {
+            return Err(ImageError::Busy(
+                "its move onto hyperstor has to end first".into(),
+            ));
+        }
         let driver = self.driver(disk)?;
         let _lock = driver.lock(disk)?;
         if disk.purge {
@@ -741,7 +747,8 @@ impl ImageManager {
         let mut d = disk.clone();
         d.datastore = spec.datastore.clone();
         d.node = spec.node.clone();
-        d.worker = spec.node.is_none().then(|| spec.mover.clone());
+        // Onto hyperstor the worker is a server, which the leader picks (S22).
+        d.worker = (spec.node.is_none() && spec.volume_made.is_none()).then(|| spec.mover.clone());
         d.end_move();
         if spec.records_source {
             d.left_behind

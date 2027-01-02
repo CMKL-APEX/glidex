@@ -45,6 +45,9 @@ pub struct FakeOp {
     pub cancel_asked: bool,
 }
 
+/// A volume `CreateVolume` made: see [`State::made`].
+pub type Made = (u64, u64, Option<String>);
+
 #[derive(Debug, Default)]
 pub struct State {
     /// Volume id → its pool.
@@ -67,6 +70,14 @@ pub struct State {
     pub trash: Option<BTreeMap<String, u32>>,
     /// `PurgeFromTrash` answers `unavailable`.
     pub refuse_purge: bool,
+    /// Every call answers `unavailable`.
+    pub away: bool,
+    /// The volumes `CreateVolume` made, as the nodes' `hyperstor-vhost`s
+    /// see them (`tests/fake_vhost`): each one's size, how many were made
+    /// before it, and who holds it, which keeps it from being deleted.
+    pub made: Arc<Mutex<BTreeMap<String, Made>>>,
+    /// How many volumes `CreateVolume` has made.
+    pub creates: u64,
 }
 
 pub struct FakeHyperstor {
@@ -124,6 +135,9 @@ fn answer(state: &Mutex<State>, method: &str, body: &[u8]) -> (u16, &'static str
     let mut s = state.lock().unwrap();
     s.calls.push(method.to_string());
     let bad = |e: buffa::DecodeError| error("invalid_argument", &e.to_string());
+    if s.away {
+        return error("unavailable", "the cluster can't be reached");
+    }
     match method {
         "ListVolumes" => {
             let req = match pb::ListVolumesRequest::decode_from_slice(body) {
@@ -222,6 +236,9 @@ fn answer(state: &Mutex<State>, method: &str, body: &[u8]) -> (u16, &'static str
             }
             s.volumes.insert(req.id.clone(), req.pool);
             s.names.insert(req.id.clone(), req.name.clone());
+            s.creates += 1;
+            let made = (req.size, s.creates, None);
+            s.made.lock().unwrap().insert(req.id.clone(), made);
             ok(&pb::CreateVolumeResponse::default())
         }
         "DeleteVolume" => {
@@ -235,6 +252,19 @@ fn answer(state: &Mutex<State>, method: &str, body: &[u8]) -> (u16, &'static str
                     "the snapshot at epoch 1 has clones (or a rollback) that depend on it",
                 );
             }
+            let holder = s
+                .made
+                .lock()
+                .unwrap()
+                .get(&req.id)
+                .and_then(|v| v.2.clone());
+            if let Some(h) = holder {
+                return error(
+                    "failed_precondition",
+                    &format!("volume {} is attached: held by {h}", req.id),
+                );
+            }
+            s.made.lock().unwrap().remove(&req.id);
             let Some(pool) = s.volumes.remove(&req.id) else {
                 return error("not_found", &format!("no volume {}", req.id));
             };

@@ -1537,19 +1537,24 @@ impl VmManager {
     /// disk (spec/24-storage.md S54): agents too, not only the servers the
     /// cluster's feature level counts.
     pub fn left_behind_supported(&self) -> bool {
-        let level = crate::images::LEFT_BEHIND_FEATURE_LEVEL;
-        match self.cluster() {
-            None => true,
-            Some(c) => {
-                c.feature_level() >= level
-                    && self.nodes().list().is_ok_and(|nodes| {
-                        nodes
-                            .iter()
-                            .filter(|n| !n.status.phase.is_tombstone())
-                            .all(|n| n.status.features.feature_level >= level)
-                    })
-            }
-        }
+        self.below_level(crate::images::LEFT_BEHIND_FEATURE_LEVEL)
+            .is_none()
+    }
+
+    /// A node of the cluster, agents too, whose build is below feature
+    /// level `level`, by name; `None` when there is none.
+    pub(crate) fn below_level(&self, level: u32) -> Option<String> {
+        let c = self.cluster()?;
+        let Ok(nodes) = self.nodes().list() else {
+            return Some("a node".into());
+        };
+        nodes
+            .into_iter()
+            .filter(|n| !n.status.phase.is_tombstone())
+            .find(|n| n.status.features.feature_level < level)
+            .map(|n| format!("node {}", n.spec.name))
+            // A server this one can't tell about yet.
+            .or_else(|| (c.feature_level() < level).then(|| "a server".into()))
     }
 
     /// Whether every server keeps checkpoints (spec/33-agent-sandboxes.md
@@ -1587,7 +1592,7 @@ impl VmManager {
         ds: &str,
         me: &str,
     ) {
-        use crate::datastore::hyperstor::stale_here;
+        use crate::datastore::hyperstor::{stale_here, volume_id};
         // Before the VMs are loaded every VM is unknown: keep every hold.
         let Some(disks) = self.hold_nodes(ds) else {
             return;
@@ -1599,10 +1604,24 @@ impl VmManager {
         if attached.is_empty() {
             return;
         }
-        for v in stale_here(&attached, &disks, me) {
+        // The volume of a move that didn't happen, should its mover have
+        // failed to let go of it (§8.6): it is to be removed, and can't be
+        // while it is held.
+        let dropped = self
+            .images
+            .list_disks()
+            .into_iter()
+            .filter(|d| {
+                d.left_behind
+                    .iter()
+                    .any(|l| l.datastore == ds && l.purge && !d.lives_at(l))
+            })
+            .map(|d| volume_id(&d))
+            .filter(|v| attached.contains(v));
+        for v in stale_here(&attached, &disks, me).into_iter().chain(dropped) {
             match driver.detach_volume(&v) {
                 Ok(()) => {
-                    tracing::info!(volume = %v, "let go of a hold for a VM placed elsewhere (S26)")
+                    tracing::info!(volume = %v, "let go of a hold nothing here needs (S26)")
                 }
                 Err(e) => tracing::warn!(volume = %v, "letting go of a stale hold: {}", e),
             }
@@ -1730,12 +1749,10 @@ impl VmManager {
             } else if let (true, record::DriverSpec::Hyperstor { map, .. }) =
                 (ds.on_node(&me), &ds.driver)
             {
-                let driver = crate::datastore::hyperstor::HyperstorDriver::of(
-                    &ds,
-                    self.images.hyperstor_identity(&ds),
-                )
-                .expect("a hyperstor datastore")
-                .on_node(&me);
+                let driver = self
+                    .images
+                    .hyperstor_driver(&ds)
+                    .expect("a hyperstor datastore");
                 let row = crate::datastore::hyperstor::probe(&driver, &ds.name, map, now);
                 if row.reachable {
                     self.release_stale_holds(&driver, &ds.id, &me);
