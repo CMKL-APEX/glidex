@@ -253,13 +253,18 @@ pub async fn bring_nic_up(
     Ok(Proto(StatusCode::OK, svc::bring_nic_up(&c, req).await?).into_response())
 }
 
-/// `POST /vms/{id}/checkpoints` (spec/33-agent-sandboxes.md §5.1): `202`
-/// with the checkpoint, pending; its node takes it.
-pub async fn create_checkpoint(c: Caller, Path(id): Path<String>) -> Result<Response, ApiErr> {
-    let req = pb::CreateCheckpointRequest {
-        id,
-        ..Default::default()
+/// `POST /vms/{id}/checkpoints [{token_ttl}]` (spec/33-agent-sandboxes.md
+/// §5.1, D30): `202` with the checkpoint, pending; its node takes it.
+pub async fn create_checkpoint(
+    c: Caller,
+    Path(id): Path<String>,
+    body: Option<Json<serde_json::Value>>,
+) -> Result<Response, ApiErr> {
+    let mut req: pb::CreateCheckpointRequest = match body {
+        Some(Json(v)) => proto_body(v)?,
+        None => Default::default(),
     };
+    req.id = id;
     Ok(Proto(StatusCode::ACCEPTED, svc::create_checkpoint(&c, req).await?).into_response())
 }
 

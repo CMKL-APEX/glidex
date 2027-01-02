@@ -287,6 +287,9 @@ curl -s -H "$H" http://169.254.169.254/v1/glidex/token      # needs a service ac
   glidex itself) can verify them against its published keys. For
   Kubernetes, see [Calling Kubernetes](#calling-kubernetes); for Vault
   and OpenBao, [Reading secrets from Vault](#reading-secrets-from-vault).
+- A fork of a checkpoint taken with a token lifetime gets tokens of both
+  kinds of at most that lifetime, and may ask for identity tokens from
+  5 minutes (see [Checkpoints and forks](checkpoints.md#tokens-in-a-fork)).
 - **Glidex tokens** act as the VM's **service account**, for 15 minutes,
   with that account's roles. Give a VM one in the create form, on its
   page, with `gxctl service-account <vm> --set <account>`, or with

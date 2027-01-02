@@ -99,6 +99,10 @@ pub struct Checkpoint {
     /// its node as it takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consistency: Option<Consistency>,
+    /// The longest its forks' tokens from `glidex-metad` live, in seconds
+    /// (D30), as asked for when it was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_ttl: Option<u64>,
 }
 
 impl Checkpoint {
@@ -119,12 +123,13 @@ impl Checkpoint {
             fork_disks: Vec::new(),
             guest_agent: false,
             consistency: None,
+            token_ttl: None,
         }
     }
 
     /// What only its node writes: everything but the request's own fields
     /// (`id`, `vm`, `project`, `node`, `created_at`,
-    /// `deletion_requested_at`, `fork_disks`).
+    /// `deletion_requested_at`, `fork_disks`, `token_ttl`).
     pub fn same_request(&self, other: &Checkpoint) -> bool {
         self.id == other.id
             && self.vm == other.vm
@@ -133,6 +138,7 @@ impl Checkpoint {
             && self.created_at == other.created_at
             && self.deletion_requested_at == other.deletion_requested_at
             && self.fork_disks == other.fork_disks
+            && self.token_ttl == other.token_ttl
     }
 }
 

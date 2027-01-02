@@ -149,6 +149,27 @@ Programs in the fork that seeded their own random generator, or hold
 tokens they were given, still have their parent's: the generation file
 is how they learn to start again.
 
+### Tokens in a fork
+
+A fork asks `glidex-metad` for its own identity and glidex tokens, as
+any VM does (see [VMs](vms.md)). The tokens its parent held are in its
+memory too, and stay valid until they expire. To make that window and
+the fork's own tokens short, give the checkpoint a token lifetime,
+300 to 3600 seconds:
+
+```bash
+# $api is the API's address, $auth an Authorization header.
+curl -H "$auth" -H 'Content-Type: application/json' -X POST \
+  -d '{"token_ttl": 300}' $api/vms/sandbox/checkpoints
+```
+
+`gxctl checkpoint take --token-ttl` is not there yet.
+
+Its forks, and their forks in turn, then get tokens of at most that
+lifetime, and may ask for identity tokens from 5 minutes
+(`?ttl=300`), which other VMs can't. A fork's `fork_of.token_ttl` in the
+API says what it got. The parent's own tokens keep their usual lifetime.
+
 ### Without it
 
 A fork of a VM whose agent wasn't running (one created before the agent,
@@ -192,7 +213,8 @@ good, as they hold its snapshots.
 ## Not yet
 
 - `gxctl get` showing a fork's `post_fork` and a checkpoint's
-  `consistency`; forks' shorter token lifetimes (SB2's remaining tasks).
+  `consistency`, and `gxctl checkpoint take --token-ttl` (SB2's last
+  task).
 - Families with a lifetime and their own quota, and keeping a fork
   (SB3).
 - Forks on another node (SB4).
@@ -209,7 +231,7 @@ each has an RPC twin in `glidex.vm.v1.VmService`
 
 | Call | What |
 |---|---|
-| `POST /vms/{id}/checkpoints` | Take a checkpoint |
+| `POST /vms/{id}/checkpoints [{token_ttl}]` | Take a checkpoint |
 | `GET /vms/{id}/checkpoints` | A VM's checkpoints |
 | `GET /checkpoints/{id}`, `DELETE /checkpoints/{id}` | One checkpoint |
 | `POST /checkpoints/{id}/forks {count}` | Fork it |

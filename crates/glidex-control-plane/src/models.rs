@@ -552,6 +552,11 @@ pub struct ForkOf {
     pub vm: String,
     /// The first VM of its lineage: its parent, or its parent's root.
     pub root: String,
+    /// The longest its tokens from `glidex-metad` live, in seconds: its
+    /// checkpoint's `token_ttl` or its parent's, the shorter
+    /// (spec/33-agent-sandboxes.md D30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_ttl: Option<u64>,
 }
 
 /// Where a fork's post-fork hook is (spec/33-agent-sandboxes.md D27,

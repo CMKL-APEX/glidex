@@ -611,6 +611,10 @@ impl VmManager {
                     checkpoint: c.id.clone(),
                     vm: parent.id.clone(),
                     root,
+                    token_ttl: shorter(
+                        c.token_ttl,
+                        parent.spec.fork_of.as_ref().and_then(|f| f.token_ttl),
+                    ),
                 },
                 disks,
             }),
@@ -687,6 +691,14 @@ impl VmManager {
 }
 
 /// `02:ab:…` as bytes.
+/// The shorter of two optional lifetimes; either when the other is unset.
+fn shorter(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 fn parse_mac(mac: &str) -> Result<[u8; 6], String> {
     let parts: Vec<u8> = mac
         .split(':')
