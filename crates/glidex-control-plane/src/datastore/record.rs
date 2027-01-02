@@ -501,6 +501,20 @@ pub fn delete(
             ));
         }
         drop(meta);
+        let mut folders = Vec::new();
+        for r in tx.open_table(TableId::Vms.definition())?.iter()? {
+            let v: serde_json::Value = serde_json::from_slice(r?.1.value())?;
+            if v["spec"]["folder"]["datastore"] == id {
+                folders.push(v["meta"]["name"].as_str().unwrap_or_default().to_string());
+            }
+        }
+        if !folders.is_empty() {
+            folders.sort();
+            return Err(DatastoreError::Conflict(format!(
+                "VMs' folders are on it: {}; delete the VMs first",
+                folders.join(", ")
+            )));
+        }
         let mut on = Vec::new();
         let mut left = Vec::new();
         for r in tx.open_table(TableId::Disks.definition())?.iter()? {

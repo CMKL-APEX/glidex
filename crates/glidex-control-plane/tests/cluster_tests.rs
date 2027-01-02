@@ -6310,6 +6310,17 @@ async fn a_vm_on_shared_disks_is_placed_again_when_stopped_or_lost() {
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["datastore"]["default_for_vms"], true, "{v}");
+    // Unset again: the VMs here have files that don't exist, which a folder
+    // couldn't copy.
+    let (s, v) = call(
+        &server,
+        "PATCH",
+        "/datastores/nfs-move",
+        Some(json!({ "default_for_vms": false })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
     wait_for("both nodes reaching it", || async {
         let (_, v) = call(&server, "GET", "/datastores/nfs-move", None, &[]).await;
         v["datastore"]["node_status"]
@@ -6542,6 +6553,216 @@ async fn a_vm_on_shared_disks_is_placed_again_when_stopped_or_lost() {
         !ready.iter().any(|c| c["reason"] == "Lost"),
         "no longer Lost: {v}"
     );
+}
+
+/// A VM's folder (spec/39-vm-folders.md, VF1 task 2): made at create with
+/// copies of the files given, used by whichever node runs the VM by that
+/// node's own path, and removed with the VM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_vms_files_follow_it_in_its_folder() {
+    let _one = serial().await;
+    let root = datastore_root();
+    let (server, agent) = server_and_agent().await;
+    let server_id = server.manager.local_node_id();
+    let agent_id = agent.manager.local_node_id();
+    // One directory, which the agent has at a path of its own.
+    let name = format!("nfs-vms-{}", uuid::Uuid::new_v4().simple());
+    let dir = root.join(&name);
+    let alias = root.join(format!("{name}-alias"));
+    std::fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(&dir, &alias).unwrap();
+    let body = json!({ "name": "nfs-vms", "path": dir, "driver": "DATASTORE_DRIVER_SHARED_DIR",
+                       "node_paths": { "agent1": alias }, "default_for_vms": true });
+    // Its disk elsewhere, to take only the folder away below.
+    let disks = root.join(format!("{name}-disks"));
+    std::fs::create_dir(&disks).unwrap();
+    let disks =
+        json!({ "name": "nfs-disks", "path": disks, "driver": "DATASTORE_DRIVER_SHARED_DIR" });
+    for body in [body, disks] {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let (s, v) = call(&server, "POST", "/datastores", Some(body.clone()), &[]).await;
+            if s == StatusCode::CONFLICT && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+            assert_eq!(s, StatusCode::CREATED, "{v}");
+            break;
+        }
+        let path = format!("/datastores/{}", body["name"].as_str().unwrap());
+        wait_for("both nodes reaching it", || async {
+            let (_, v) = call(&server, "GET", &path, None, &[]).await;
+            v["datastore"]["node_status"]
+                .as_array()
+                .is_some_and(|r| r.len() == 2 && r.iter().all(|r| r["reachable"] == true))
+        })
+        .await;
+    }
+    let (_, projects) = call(&server, "GET", "/projects", None, &[]).await;
+    let project = projects["projects"][0]["id"].as_str().unwrap().to_string();
+    let (s, d) = call(
+        &server,
+        "POST",
+        "/disks",
+        Some(json!({ "name": "fd", "project": project, "size_gib": 1, "datastore": "nfs-disks" })),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    disk_created(&server, d["disk"]["id"].as_str().unwrap()).await;
+
+    let src = tempfile::TempDir::new().unwrap();
+    for f in ["seed", "kernel", "initrd"] {
+        std::fs::write(src.path().join(f), f).unwrap();
+    }
+    let req = json!({ "name": "filed", "vcpu_count": 1, "mem_size_mib": 256,
+                      "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR", "root_disk": "fd", "node": "agent1",
+                      "kernel_image_path": src.path().join("kernel"),
+                      "initrd_path": src.path().join("initrd"),
+                      "cloud_init_path": src.path().join("seed") });
+    let vms = dir.join("vms");
+    let folders = || std::fs::read_dir(&vms).map_or(0, |d| d.count());
+
+    // A file that can't be read, or one too large: refused, leaving nothing.
+    let big = src.path().join("big");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len((16 << 20) + 1)
+        .unwrap();
+    for (bad, why) in [
+        (src.path().join("none"), "No such file"),
+        (big, "over the limit of 16 MiB"),
+    ] {
+        let mut b = req.clone();
+        b["cloud_init_path"] = json!(bad);
+        let (s, e) = call(&server, "POST", "/vms", Some(b), &[]).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{e}");
+        assert!(e["message"].as_str().unwrap().contains(why), "{e}");
+        assert_eq!(folders(), 0);
+    }
+    // So does a create refused after the copies.
+    let mut b = req.clone();
+    b["root_disk"] = json!("no-such-disk");
+    let (s, e) = call(&server, "POST", "/vms", Some(b), &[]).await;
+    assert!(s.is_client_error(), "{s} {e}");
+    assert_eq!(folders(), 0);
+
+    let (s, v) = call(&server, "POST", "/vms", Some(req), &[]).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = vm_of(&v)["id"].as_str().unwrap().to_string();
+    let folder = vms.join(&id);
+    for (f, want) in [
+        ("seed.img", "seed"),
+        ("boot/kernel", "kernel"),
+        ("boot/initrd", "initrd"),
+    ] {
+        assert_eq!(std::fs::read_to_string(folder.join(f)).unwrap(), want);
+    }
+    wait_for("the VM placed on the agent", || async {
+        server.manager.get_vm(&id).await.is_ok_and(|vm| {
+            vm.status.placement.as_ref().map(|p| p.node.as_str()) == Some(agent_id.as_str())
+        })
+    })
+    .await;
+    // What was given may go: the VM has its own.
+    drop(src);
+
+    // Started on the agent: the boot files by the agent's path, the seed a
+    // copy of its own.
+    let (s, v) = call(&server, "POST", &format!("/vms/{id}/start"), None, &[]).await;
+    assert!(s.is_success(), "{s} {v}");
+    let launch = wait_for_launch_file(&agent, &id).await;
+    let argv: Vec<String> = serde_json::from_value(launch["argv"].clone()).unwrap();
+    let argv = argv.join(" ");
+    let theirs = alias.join("vms").join(&id);
+    for f in ["boot/kernel", "boot/initrd"] {
+        assert!(argv.contains(theirs.join(f).to_str().unwrap()), "{argv}");
+    }
+    let seed = agent.manager.get_vm(&id).await.unwrap().paths().cloud_init;
+    assert!(argv.contains(&seed) && !argv.contains("seed.img"), "{argv}");
+    assert_eq!(std::fs::read_to_string(&seed).unwrap(), "seed");
+
+    // vm.json follows the settings.
+    let record = || -> Value {
+        std::fs::read(folder.join("vm.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    };
+    wait_for("vm.json", || async { record()["name"] == "filed" }).await;
+    let (s, v) = call(
+        &server,
+        "PATCH",
+        &format!("/vms/{id}"),
+        Some(json!({ "change": { "stop_grace_secs": 7 }, "update_mask": "stop_grace_secs" })),
+        &[],
+    )
+    .await;
+    assert!(s.is_success(), "{s} {v}");
+    wait_for("vm.json with the change", || async {
+        record()["spec"]["stop_grace_secs"] == 7
+    })
+    .await;
+
+    // Stopped, it goes to the server with its files.
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{id}/stop"),
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert!(s.is_success(), "{s} {v}");
+    wait_for("the VM placed on the server", || async {
+        let (s, v) = call(
+            &server,
+            "POST",
+            &format!("/vms/{id}/place"),
+            Some(json!({ "node": server_id })),
+            &[],
+        )
+        .await;
+        s == StatusCode::OK && vm_of(&v)["node"] == server_id.as_str()
+    })
+    .await;
+
+    // With the filesystem away it doesn't start, and says so.
+    let away = root.join(format!("{name}-away"));
+    std::fs::rename(&dir, &away).unwrap();
+    let (s, v) = call(
+        &server,
+        "POST",
+        &format!("/vms/{id}/start?wait=0"),
+        None,
+        &[],
+    )
+    .await;
+    assert!(s.is_success(), "{s} {v}");
+    wait_for("its folder to be missed", || async {
+        let (_, v) = call(&server, "GET", &format!("/vms/{id}"), None, &[]).await;
+        vm_of(&v)["conditions"].as_array().is_some_and(|c| {
+            c.iter().any(|c| {
+                c["reason"] == "FolderUnreachable"
+                    && c["message"].as_str().unwrap().contains("nfs-vms")
+            })
+        })
+    })
+    .await;
+    std::fs::rename(&away, &dir).unwrap();
+
+    // The datastore stays while the folder is on it; the folder goes with
+    // the VM.
+    let (s, e) = call(&server, "DELETE", "/datastores/nfs-vms", None, &[]).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert!(e["message"].as_str().unwrap().contains("filed"), "{e}");
+    let (s, e) = call(&server, "DELETE", &format!("/vms/{id}"), None, &[]).await;
+    assert!(s.is_success(), "{e}");
+    wait_for("the folder to go", || async { !folder.exists() }).await;
+    wait_for("the VM to go", || async {
+        server.manager.get_vm(&id).await.is_err()
+    })
+    .await;
 }
 
 /// The datastore root of this test process (spec/24-storage.md S11), set once.

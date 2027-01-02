@@ -404,6 +404,29 @@ pub struct VmSpec {
     /// the scheduler places it on one of them. `None`: no constraint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_nodes: Option<Vec<String>>,
+    /// The VM's folder, made with it on the datastore that was then the
+    /// home of VM folders (spec/39-vm-folders.md §3). `None`: it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<VmFolder>,
+}
+
+/// A VM's folder: where it is, and which of the VM's files are in it. The
+/// config's paths of those are the creating server's; each node finds them
+/// by its own path to the datastore ([`crate::vm_folder`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmFolder {
+    /// The datastore's id.
+    pub datastore: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kernel: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub initrd: bool,
+    /// The firmware's file name, kept as it was given: QEMU's driver knows
+    /// by it a secure boot build, and the variables shipped beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
 }
 
 /// Where a VM runs (spec/14-clustering.md §9.1): set once, by the scheduler,
@@ -1014,6 +1037,7 @@ impl Vm {
                 stop_grace_secs: 0,
                 node: None,
                 device_nodes: None,
+                folder: None,
             },
             status: VmStatus {
                 never_started: true,

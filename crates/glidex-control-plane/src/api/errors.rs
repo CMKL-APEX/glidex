@@ -283,6 +283,10 @@ pub fn error_to_response(error: VmManagerError) -> (StatusCode, Json<ApiError>) 
             };
             (status, Json(ApiError::new(code, error.to_string())))
         }
+        VmManagerError::FolderUnreachable(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ApiError::new("unavailable", error.to_string())),
+        ),
         VmManagerError::Tenancy(e) => {
             let (status, code) = match e {
                 TenancyError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),

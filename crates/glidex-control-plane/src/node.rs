@@ -259,8 +259,10 @@ pub struct BridgeAddr {
 /// 9: a disk's `left_behind` and a move's `records_source` (S54), which a
 /// node of level 8 drops when it writes the disk. 10: a move onto hyperstor,
 /// whose `volume_made` and `stopped` (and an old copy's `purge`) a node of
-/// level 9 drops (§8.6).
-pub const FEATURE_LEVEL: u32 = 10;
+/// level 9 drops (§8.6). 11: a VM's folder (spec/39-vm-folders.md), which a
+/// node of level 10 drops when it writes the VM, and doesn't look in when it
+/// starts it.
+pub const FEATURE_LEVEL: u32 = 11;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Versions {

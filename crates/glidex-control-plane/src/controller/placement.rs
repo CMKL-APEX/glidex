@@ -194,6 +194,18 @@ impl VmManager {
                     cur.name, c.rootfs_path
                 )));
             }
+            // A folder made on this host's own directory, before it was a
+            // cluster's (spec/39-vm-folders.md §4).
+            if let Some(f) = &cur.spec.folder
+                && (lost || target.is_none() || target != old)
+                && crate::datastore::record::find(&self.database(), &f.datastore)?
+                    .is_some_and(|ds| !ds.is_shared())
+            {
+                return Err(invalid(format!(
+                    "VM {}'s folder is on a datastore of its node's own",
+                    cur.name
+                )));
+            }
             if !c.vfio_devices.is_empty() {
                 return Err(invalid(format!(
                     "VM {} passes through PCI devices of its node",
