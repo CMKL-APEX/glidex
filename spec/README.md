@@ -12,7 +12,7 @@ fresh reader cannot infer just by reading the source.
 ## Contents
 
 Each spec's file name starts with a number, in the order the specs were
-added. A new spec takes the next number (`39-…`); a spec's number never
+added. A new spec takes the next number (`41-…`); a spec's number never
 changes and is never reused. Cite a spec by its file name and section
 or decision, such as `27-gpu-vms.md §10` or `19-tenancy.md D48`.
 `progress.md`, this file and `SUMMARY.md` have no number.
@@ -57,6 +57,7 @@ or decision, such as `27-gpu-vms.md §10` or `19-tenancy.md D48`.
 | [37-metrics.md](37-metrics.md) | Metrics (MX0–MX4 built): `GET /metrics` in Prometheus' text format on each server's API, read with a service account's token holding the new `role.monitoring`; every server exports its own Raft view and queue, the leader adds the cluster-wide gauges (operations, nodes, datastores, VMs, OVN); aggregate labels only, no tenant's names; milestones MX0–MX4 |
 | [38-guest-ssh.md](38-guest-ssh.md) | SSH to guests over vsock (design settled): the guest's own `sshd` on vsock port 22 (systemd ≥ 256's generator, or a seed unit for older guests), opened by the VM's node (Cloud Hypervisor's `CONNECT 22`, QEMU's `AF_VSOCK`) and relayed from any server like the console, `openSsh` in `vm.console`, `gxctl vm ssh` with the user's own `ssh` and per-VM host-key alias; no network, port or key held by glidex |
 | [39-vm-folders.md](39-vm-folders.md) | VM folders and packages (draft): a folder per VM on a shared datastore for its seed, boot files and UEFI variables, so a stopped or lost VM starts on any node; a package to take one VM to another cluster, its disks copied or, on the same hyperstor cluster, named by a snapshot the importer clones; milestones VF0–VF5 |
+| [40-nvme-disks.md](40-nvme-disks.md) | NVMe disks (draft): a `disk_bus` (`virtio` or `nvme`) per VM, which a data disk can override, for guests without virtio drivers; one controller with a namespace per NVMe disk, first on Pylon, with a controller of its own that serves hyperstor volumes and migrates live, then on QEMU for files and LVM volumes; hyperstor volumes on QEMU put off; milestones NV0–NV4 |
 | [20-idp-checks.md](20-idp-checks.md) | Hand checks of the connector presets against real identity providers (Google Workspace and consumer accounts, JumpCloud), with no accounts or secrets in the repository |
 | [18-grpc.md](18-grpc.md) | RPC API (implemented, G0–G5): gRPC, gRPC-Web and Connect via `connectrpc` next to REST on the same listeners, browser on Connect-ES, one transport-neutral service layer under both, proto source of truth in `glidex-api`, per-RPC table (Cedar action, read/write, REST twin), error-code mapping, cluster forwarding, port order G0–G5 |
 
