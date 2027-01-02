@@ -1,7 +1,8 @@
 # NVMe disks
 
-Status: **draft** (2027-01-02); nothing is built. N1–N4 are settled; the
-other decisions are proposals, and §9 has the open questions. Extends
+Status: **draft** (2027-01-02); nothing is built. N1–N4, N12 and
+N13 are settled; the other decisions are proposals, and §9 has the one open
+question. Extends
 [04-hypervisors.md](04-hypervisors.md) (how each backend attaches disks),
 [24-storage.md](24-storage.md) §11.2 (hyperstor volumes) and
 [30-pylon.md](30-pylon.md), and uses
@@ -9,8 +10,8 @@ other decisions are proposals, and §9 has the open questions. Extends
 
 Every disk glidex gives a VM today is a virtio disk. Some guests can't use
 one: an operating system or appliance image without virtio drivers, or
-software that looks for an NVMe device. This spec lets a VM have its disks
-as NVMe namespaces instead, on QEMU first and on Pylon after, with the same
+software that looks for an NVMe device. This spec lets a VM have all or
+some of its disks as NVMe namespaces instead, on QEMU first and on Pylon after, with the same
 glidex disks behind them, hyperstor volumes included.
 
 It is about what the guest sees. Handing a physical NVMe drive to a VM is
@@ -42,7 +43,8 @@ what §8's checks must show first.
 - A VM's disks as NVMe, chosen when the VM is made or while it is stopped,
   on QEMU and on Pylon.
 - The same disks, datastores, images, quotas and metering as now. A disk is
-  the same disk on either bus, and a VM can change bus.
+  the same disk on either bus, and can change bus.
+- A VM can have disks on both buses at once.
 - Hyperstor volumes work, without SPDK.
 - On Pylon, VMs with NVMe disks migrate live.
 
@@ -54,37 +56,45 @@ what §8's checks must show first.
   end-to-end data protection.
 - Live migration and checkpoints of QEMU VMs.
 - Drivers for guests without virtio *network* support. The NIC stays virtio
-  (Q1).
+  (N12).
 
 ## 2. Decisions
 
 | # | Decision | Why |
 |---|---|---|
-| N1 | (Settled 2027-01-02.) **QEMU first, Pylon after.** Pylon's live migration of virtio disks comes before both (spec 32 LM9), and NVMe on Pylon isn't released until its migration is tested. | QEMU has the device, so it shows soon whether the rest is right. |
-| N2 | (Settled 2027-01-02.) **No NVMe on Cloud Hypervisor.** `disk_bus: nvme` with it is refused. | Finding 1. |
+| N1 | (Settled 2027-01-02.) **QEMU first, Pylon after.** Pylon's live migration of virtio disks comes before both (spec 32 LM9), and NVMe on Pylon isn't released until its migration is tested. On QEMU, hyperstor volumes (NV2) come before Pylon (NV3). | QEMU has the device, so it shows soon whether the rest is right. Hyperstor volumes are wanted on QEMU too, though its VMs can't migrate. |
+| N2 | (Settled 2027-01-02.) **No NVMe on Cloud Hypervisor.** A VM with any NVMe disk is refused there. | Finding 1. |
 | N3 | (Settled 2027-01-02.) **No SPDK.** | It wants cores and hugepages of its own on every host, and would be a second data path beside hyperstor's. |
-| N4 | (Settled 2027-01-02.) **The bus is the VM's, not each disk's:** `disk_bus`, `virtio` (the default) or `nvme`. | A guest without virtio drivers can't use any virtio disk. One setting is simple to explain, and the record of a disk doesn't change. |
-| N5 | **One controller, a namespace per disk, in today's order:** the root disk is namespace 1, then the data disks, then the seed. | The root is `/dev/nvme0n1` when the VM has no other NVMe controller. One controller per disk would be numbered in the order the guest finds them. |
+| N4 | (Settled 2027-01-02.) **A VM can mix buses.** `disk_bus`, `virtio` (the default) or `nvme`, is the bus of the root disk, the seed and every data disk that names none; a data disk can name its own. The choice belongs to the VM's use of the disk, not to the disk. | A guest without virtio drivers sets one field. A guest with them can keep its root on virtio and have one NVMe disk for software that looks for it. The root may have no id when the VM is made, so it follows the VM's field. |
+| N5 | **One controller, a namespace per NVMe disk, in today's order:** the root disk, then the data disks, then the seed, numbered from 1 and leaving out the virtio ones. A VM with no NVMe disk has no controller. | An NVMe root is `/dev/nvme0n1` when the VM has no other NVMe controller. One controller per disk would be numbered in the order the guest finds them. |
 | N6 | **A namespace's UUID is the disk's id**, and the controller's serial the first 20 hex digits of the VM's id. | A guest can name a disk in a way that outlives its order: `/dev/disk/by-id/nvme-uuid.<disk id>`. The serial belongs to the controller, so it can't tell disks apart as virtio's does. |
-| N7 | **On a kernel boot with the default arguments, the root is `/dev/nvme0n1`.** Arguments that say `root=/dev/vd…` with `nvme` are refused, and so is the default for a VM that also has PCI devices passed through. Such a VM names its root by label or UUID. | A VM that can't find its root is hard to diagnose. A passed-through NVMe drive may become `nvme0`. |
-| N8 | **`disk_bus` changes only while the VM is stopped** (`409` otherwise), and glidex doesn't look at whether the guest can boot from the new bus. The docs say what to check. | Devices are fixed at launch. What is inside the guest isn't glidex's to know. |
+| N7 | **On a kernel boot with the default arguments, an NVMe root is `/dev/nvme0n1`;** a virtio root stays `/dev/vda`. With an NVMe root, arguments that say `root=/dev/vd…` are refused, and so is the default for a VM that also has PCI devices passed through. Such a VM names its root by label or UUID. | A VM that can't find its root is hard to diagnose. A passed-through NVMe drive may become `nvme0`. |
+| N8 | **A disk's bus changes only while the VM is stopped** (`409` otherwise), and glidex doesn't look at whether the guest can boot from the new bus. The docs say what to check. | Devices are fixed at launch. What is inside the guest isn't glidex's to know. |
 | N9 | **A hyperstor volume reaches QEMU's NVMe controller through a small process per VM, `glidex-vol-bridge`**, built on S58's crate (§5). Proposed; Q2. | No root, kernel module or QEMU of our own. `hyperstor-vhost` stays the one holder of a node's volumes, so S26's and S31's rules stay true. |
-| N10 | **A node says what it can do:** `features.nvme_disks`, the list of hypervisors it can give NVMe disks on. The scheduler places such a VM only there. The field needs a feature level of its own; until every server has it, `disk_bus: nvme` is refused (`409`). | An older server would drop the field and start the VM with virtio disks, which such a guest can't boot from. |
+| N10 | **A node says what it can do:** `features.nvme_disks`, the list of hypervisors it can give NVMe disks on. The scheduler places such a VM only there. The field needs a feature level of its own; until every server has it, an NVMe disk is refused (`409`). | An older server would drop the field and start the VM with virtio disks, which such a guest can't boot from. |
 | N11 | **On Pylon, the controller is Pylon's own**, in its VMM, opening files itself and hyperstor's sockets as a vhost-user front end (§6). | There it can put the guest's own pages in the request, with no copy and no process between. It can also save its state, which a migration needs. |
+| N12 | (Settled 2027-01-02.) **Linux guests first.** Windows is an area of its own, later. | Windows has no virtio network driver either, and glidex offers no other NIC. |
+| N13 | (Settled 2027-01-02.) **QEMU VMs get NVMe disks on hyperstor volumes** (NV2), not only on files and LVM volumes. | Otherwise NVMe and hyperstor together would wait for Pylon. |
 
 ## 3. What the user sees
 
 - **API:** `disk_bus` (`DISK_BUS_VIRTIO`, `DISK_BUS_NVME`; unset is virtio)
-  in `CreateVm`, in the VM and in `VmChange`. Refusals: with Cloud
+  in `CreateVm`, in the VM and in `VmChange`. `data_disk_buses`, a list of
+  a data disk and its bus, in the same three, for those that differ;
+  `AttachDisk` takes an optional bus. Detaching a disk drops its entry, and
+  an entry for a disk the VM doesn't have is refused (`400`). Refusals: with Cloud
   Hypervisor, or with no hypervisor named where the default is Cloud
   Hypervisor (`400`, saying which to choose; glidex doesn't change the
   hypervisor itself); changed while running (`409`); N7's `root=`; N10's.
-- **gxctl:** `gxctl create … --disk-bus nvme`, a flag to change it on a
-  stopped VM, and the bus in the VM's details.
+- **gxctl:** `gxctl create … --disk-bus nvme`, a bus for one data disk when
+  it is given or attached, flags to change either on a stopped VM, and each
+  disk's bus in the VM's details.
 - **UI:** a choice in the create form's advanced part, offered only for a
-  hypervisor that has it, and the bus on the VM's page.
+  hypervisor that has it, a choice per data disk, and each disk's bus on
+  the VM's page.
 - **Docs:** when to use it (a guest without virtio drivers) and when not
-  (speed), device names, and changing an existing VM: its initramfs must
+  (speed), device names (with both buses,
+  `/dev/vd…` letters count only the virtio disks), and changing an existing VM: its initramfs must
   hold the `nvme` driver and its `fstab` must not name `/dev/vd…`.
 
 ## 4. QEMU
@@ -97,6 +107,9 @@ what §8's checks must show first.
 -device nvme-ns,bus=nvme0,drive=disk1,nsid=2,uuid=<disk id>,id=vd1
 ```
 
+- With both buses, a virtio disk keeps today's device and has no namespace.
+  Ids stay `vd<i>` by the disk's place in the whole list, so metering
+  doesn't depend on the bus. They aren't the guest's names.
 - The `-blockdev` part doesn't change: format, backing-file rule, direct
   I/O, locking and `host_device` stay as they are for files and LVM
   volumes.
@@ -130,6 +143,8 @@ ask for it.
 
 **A, in detail.**
 
+- It serves only the VM's NVMe disks on hyperstor. A virtio disk on
+  hyperstor keeps its direct path to `hyperstor-vhost`, in the same VM too.
 - One process per VM that needs it, in the VM's own unit and cgroup,
   started before QEMU and ended after it. It doesn't run in the control
   plane, whose restart must not touch a running VM. The shim starts it, so
@@ -147,7 +162,7 @@ ask for it.
   `hyperstor-vhost`'s must keep to it. This is the part to test hardest
   (§8).
 - The bridge's memory is shared with `hyperstor-vhost`, not the guest's, so
-  such a VM needs no shared guest memory for its disks.
+  a VM needs no shared guest memory for these disks.
 - The VM's unit must stay within its CPU and memory limits with the bridge
   in it; what it needs is measured in NV2.
 
@@ -159,8 +174,8 @@ more than the person steering accepts, B is next.
 Work in the Pylon repository, with its own design there. What glidex needs
 from it:
 
-- `--disk …,bus=nvme`, or its like, with the order, UUID and serial of N5
-  and N6, over the two backends it has: files, and vhost-user sockets.
+- `--disk …,bus=nvme`, or its like, per disk, beside virtio ones, with the
+  order, UUID and serial of N5 and N6, over the two backends it has: files, and vhost-user sockets.
 - The guest's pages handed to `hyperstor-vhost` as they are. NVMe's page
   lists become a virtio request's buffers.
 - **Migration.** When paused, the controller takes no new commands, waits
@@ -183,21 +198,22 @@ migration, and are refused for such VMs until then.
 
 | Milestone | Depends on | Done when |
 |---|---|---|
-| **NV0** this spec | – | §9's questions are settled |
-| **NV1** QEMU, files and LVM volumes | NV0 | A cloud image boots from NVMe through firmware and through a kernel, with a data disk and a seed, and goes back to virtio |
+| **NV0** this spec | – | §9's question is settled |
+| **NV1** QEMU, files and LVM volumes | NV0 | A cloud image boots from NVMe through firmware and through a kernel, with a data disk and a seed, and goes back to virtio; one VM has disks on both buses |
 | **NV2** QEMU, hyperstor volumes | NV1; S58's crate (24-storage.md §8.6, task 2) | The same on hyperstor, and a busy disk keeps every answered write through restarts of `hyperstor-vhost` and of the bridge |
-| **NV3** Pylon | Spec 32 LM9 checked on hosts | The same on Pylon, files and hyperstor |
+| **NV3** Pylon | NV2; spec 32 LM9 checked on hosts | The same on Pylon, files and hyperstor |
 | **NV4** Pylon, live migration | NV3 | A busy VM moves there and back with its data checked. NV3 isn't released before this |
 
 **NV1's tasks**, one PR each:
 
-1. `disk_bus` in the record, the API and its refusals, the feature level,
+1. `disk_bus` and `data_disk_buses` in the record, the API and its refusals, the feature level,
    `features.nvme_disks` and the scheduler (N4, N8, N10).
 2. QEMU's arguments and the kernel default (N5–N7), with an `#[ignore]`d
    test that boots a guest; the block counters.
 3. gxctl, the UI and the docs.
 
-Until NV2, `nvme` with a hyperstor disk is refused, naming the disk.
+Until NV2, a hyperstor volume as an NVMe disk is refused, naming the disk.
+One on virtio in the same VM is not.
 
 ## 8. Checks
 
@@ -208,11 +224,12 @@ On a host, when the person steering agrees:
 | NV-H1 | A QEMU VM from each catalog image with `nvme`, firmware boot; one with Secure Boot | Boots; root on `nvme0n1`; `by-id` names carry the disk ids; the seed is applied |
 | NV-H2 | A kernel boot, with the default and with the image's own arguments | Boots |
 | NV-H3 | A VM changed from virtio to NVMe and back | Boots both times, same data |
-| NV-H4 | An image without virtio drivers (Q1) | Boots and uses its disks |
+| NV-H4 | A Linux image without virtio disk drivers, or with them blocked (N12) | Boots and uses its disks |
 | NV-H5 | Metering of an NVMe VM under a known load | The counters match the load |
 | NV-H6 | On hyperstor: four writers that read back what they wrote, while `hyperstor-vhost`, then the bridge, is restarted and killed, over and over. With a few ms of delay added to the storage network | No write lost or changed, no hang |
 | NV-H7 | IOPS, throughput, latency and host CPU: virtio, NVMe on a file, NVMe on hyperstor | Recorded; the input to Q2 |
 | NV-H8 | Pylon: NV-H6's load through 40 moves, with the same delay | No hang, no lost write |
+| NV-H9 | Both buses in one VM: a virtio root with an NVMe data disk, and the other way round; a hyperstor volume on each bus | Boots; each disk has its own data, name and counters |
 
 The delay in NV-H6 and NV-H8 is there for a reason: with fast storage, few
 requests are under way at the moment that matters. hyperstor#826's hang
@@ -220,18 +237,11 @@ showed once in 106 moves without a delay, and in every run with one.
 
 ## 9. Open questions
 
-- **Q1. Which guests is this for?** The answer picks NV-H4's image. If it is
-  Windows, the NIC matters too: it has no virtio network driver either, and
-  glidex offers no other NIC. Proposed: start with Linux guests and
-  appliance images, and treat Windows as an area of its own.
 - **Q2. How do hyperstor volumes reach QEMU?** Proposed: A, the bridge (§5),
   decided for good by NV-H7's numbers.
-- **Q3. Should a VM be able to mix buses?** Proposed: no (N4). A per-disk
-  bus can be added later without breaking the per-VM one.
-- **Q4. Is NV2 wanted, if Pylon's controller serves hyperstor volumes
-  better?** QEMU VMs can't migrate, and the bridge is the largest piece of
-  work on the QEMU side. Proposed: do NV1, then decide between NV2 and NV3
-  with Q1's answer.
+
+Settled 2027-01-02: Q1, which guests (N12); Q3, mixing buses (N4); Q4,
+hyperstor on QEMU before Pylon (N1, N13).
 
 ## 10. Status
 
@@ -239,4 +249,4 @@ showed once in 106 moves without a delay, and in every run with one.
 |---|---|
 | **Spec \| Code** | Nothing built |
 | **Tests** | None |
-| **Not yet** | Everything: NV1–NV4, and NV-H1–NV-H8 |
+| **Not yet** | Everything: NV1–NV4, and NV-H1–NV-H9 |
