@@ -5851,7 +5851,8 @@ async fn vm_identity_tokens_verify_against_the_directory_jwks() {
         cluster: api::op::cluster_id(&h.app),
         service_account: None,
     };
-    let jwt = api::issuer::sign_identity(&h.app, "local", &who, "sts.amazonaws.com", None).unwrap();
+    let jwt =
+        api::issuer::sign_identity(&h.app, "local", &who, "sts.amazonaws.com", None, None).unwrap();
     assert_eq!(fixed().as_deref(), Some("local.glidex.example.org"));
 
     // Verified as a relying party would: discovery, then the JWKS.
@@ -5885,13 +5886,32 @@ async fn vm_identity_tokens_verify_against_the_directory_jwks() {
     assert_eq!(c["glidex"]["vm"]["name"], "w1");
 
     // What a guest may not ask for.
-    assert!(api::issuer::sign_identity(&h.app, "local", &who, "", None).is_err());
-    assert!(api::issuer::sign_identity(&h.app, "local", &who, "a", Some(30)).is_err());
+    assert!(api::issuer::sign_identity(&h.app, "local", &who, "", None, None).is_err());
+    assert!(api::issuer::sign_identity(&h.app, "local", &who, "a", Some(30), None).is_err());
+    // Under 10 min only for a fork whose checkpoint asked (spec/33 D30).
+    assert!(api::issuer::sign_identity(&h.app, "local", &who, "a", Some(300), None).is_err());
+    let short =
+        api::issuer::sign_identity(&h.app, "local", &who, "sts.amazonaws.com", None, Some(300))
+            .unwrap();
+    let c = jsonwebtoken::decode::<Value>(
+        &short,
+        &jsonwebtoken::DecodingKey::from_jwk(key).unwrap(),
+        &val,
+    )
+    .unwrap()
+    .claims;
+    assert_eq!(c["exp"].as_u64().unwrap() - c["iat"].as_u64().unwrap(), 300);
 
     // Addressed to this very cluster, it still isn't an access token.
-    let to_us =
-        api::issuer::sign_identity(&h.app, "local", &who, &api::op::cluster_id(&h.app), None)
-            .unwrap();
+    let to_us = api::issuer::sign_identity(
+        &h.app,
+        "local",
+        &who,
+        &api::op::cluster_id(&h.app),
+        None,
+        None,
+    )
+    .unwrap();
     let (s, _) = h.rest("GET", "/vms", None, &to_us).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
@@ -6108,11 +6128,19 @@ async fn a_vm_gets_glidex_tokens_for_its_service_account() {
             cluster: api::op::cluster_id(&h.app),
             service_account: sa,
         },
+        token_ttl: None,
     };
 
     let (secret, ttl) =
         api::issuer::vm_glidex_token(&h.app, &resolved(Some(sa.clone())), None).unwrap();
     assert_eq!(ttl, 900);
+    // A fork of a checkpoint with `token_ttl` 300 (spec/33 D30).
+    let fork = api::issuer::ResolvedVm {
+        token_ttl: Some(300),
+        ..resolved(Some(sa.clone()))
+    };
+    let (_, ttl) = api::issuer::vm_glidex_token(&h.app, &fork, None).unwrap();
+    assert_eq!(ttl, 300);
     assert!(secret.starts_with("gxt_"));
     // It acts as the service account: a viewer of the project.
     let (s, v) = h.rest("GET", "/vms", None, &secret).await;
@@ -6184,9 +6212,15 @@ async fn the_vm_exchange_takes_only_a_running_vms_identity_token() {
             "federation": "default/vm"})
     };
     // For this cluster, but the VM isn't running.
-    let ours =
-        api::issuer::sign_identity(&h.app, "local", &who, &api::op::cluster_id(&h.app), None)
-            .unwrap();
+    let ours = api::issuer::sign_identity(
+        &h.app,
+        "local",
+        &who,
+        &api::op::cluster_id(&h.app),
+        None,
+        None,
+    )
+    .unwrap();
     let (s, v) = h
         .rest("POST", "/auth/exchange", Some(exchange(ours)), "")
         .await;
@@ -6197,7 +6231,7 @@ async fn the_vm_exchange_takes_only_a_running_vms_identity_token() {
     );
     // For someone else.
     let theirs =
-        api::issuer::sign_identity(&h.app, "local", &who, "sts.amazonaws.com", None).unwrap();
+        api::issuer::sign_identity(&h.app, "local", &who, "sts.amazonaws.com", None, None).unwrap();
     let (s, v) = h
         .rest("POST", "/auth/exchange", Some(exchange(theirs)), "")
         .await;

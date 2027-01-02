@@ -272,8 +272,9 @@ fn answer_here(app: &App, vm: &ResolvedVm, q: &Question) -> Result<Value, super:
     }
     let (answer, lifetime) = match q.kind {
         Kind::Identity => {
-            let token = issuer::sign_identity(app, &vm.directory, id, audience, q.ttl)?;
-            let ttl = crate::directory::workload::ttl(q.ttl)
+            let token =
+                issuer::sign_identity(app, &vm.directory, id, audience, q.ttl, vm.token_ttl)?;
+            let ttl = crate::directory::workload::vm_ttl(q.ttl, vm.token_ttl)
                 .unwrap_or(crate::directory::workload::DEFAULT_TTL_SECS);
             (json!({ "token": token, "expires_in": ttl }), ttl)
         }

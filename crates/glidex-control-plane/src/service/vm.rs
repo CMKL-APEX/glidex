@@ -263,6 +263,7 @@ pub fn vm_pb_plain(vm: &Vm) -> pb::Vm {
                 checkpoint: f.checkpoint.clone(),
                 vm: f.vm.clone(),
                 root: f.root.clone(),
+                token_ttl: f.token_ttl.unwrap_or_default(),
                 ..Default::default()
             })
             .into(),
@@ -1761,6 +1762,7 @@ fn checkpoint_pb(
             .consistency
             .map(|k| k.as_str().to_string())
             .unwrap_or_default(),
+        token_ttl: c.token_ttl.unwrap_or_default(),
         ..Default::default()
     }
 }
@@ -1798,6 +1800,7 @@ pub async fn create_checkpoint(
     call: &Call,
     req: pb::CreateCheckpointRequest,
 ) -> ServiceResult<pb::CreateCheckpointResponse> {
+    use crate::directory::workload::{FORK_MIN_TTL_SECS, MAX_TTL_SECS};
     use crate::sandbox::checkpoint;
     let (vm, _, _) = visible_vm(call, &req.id).await?;
     let m = call.manager();
@@ -1808,6 +1811,17 @@ pub async fn create_checkpoint(
             checkpoint::CHECKPOINT_FEATURE_LEVEL
         )));
     }
+    let token_ttl = match req.token_ttl {
+        0 => None,
+        t if (FORK_MIN_TTL_SECS..=MAX_TTL_SECS).contains(&t) => Some(t),
+        t => {
+            return Err(ServiceError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid",
+                format!("token_ttl {t} s is outside {FORK_MIN_TTL_SECS}..={MAX_TTL_SECS}"),
+            ));
+        }
+    };
     m.checkpoint_refusal(&vm).map_err(conflict)?;
     let node = vm
         .status
@@ -1815,13 +1829,14 @@ pub async fn create_checkpoint(
         .as_ref()
         .map(|p| p.node.clone())
         .unwrap_or_else(|| m.local_node_id());
-    let c = checkpoint::Checkpoint::new(
+    let mut c = checkpoint::Checkpoint::new(
         uuid::Uuid::new_v4().to_string(),
         vm.id.clone(),
         vm.project.clone(),
         node,
         crate::tenancy::now(),
     );
+    c.token_ttl = token_ttl;
     checkpoint::create(&m.database(), &c).map_err(store_err)?;
     call.set_target(format!("checkpoint:{}", c.id));
     call.audit_always();

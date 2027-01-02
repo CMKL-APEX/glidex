@@ -495,6 +495,10 @@ message ForkOf {
   string vm = 2;
   // The first VM of its lineage.
   string root = 3;
+  // The longest its tokens from `glidex-metad` live, in seconds: its
+  // checkpoint's `token_ttl` or its parent's, the shorter. 0: the usual
+  // lifetimes.
+  uint64 token_ttl = 4 [json_name = "token_ttl"];
 }
 
 // A VM's live migration (spec/32-live-migration.md §4).
@@ -1033,6 +1037,9 @@ message Checkpoint {
   // guest agent froze its filesystems for it, `crash` otherwise (as after
   // a power cut). Empty until its node takes it.
   string consistency = 13;
+  // The longest its forks' tokens from `glidex-metad` live, in seconds
+  // (their forks' too). 0: the usual lifetimes.
+  uint64 token_ttl = 14 [json_name = "token_ttl"];
 }
 enum CheckpointPhase {
   CHECKPOINT_PHASE_UNSPECIFIED = 0;
@@ -1053,6 +1060,10 @@ message CheckpointDisk {
 message CreateCheckpointRequest {
   // The VM, by id or name.
   string id = 1;
+  // The longest its forks' identity and glidex tokens from `glidex-metad`
+  // live, 300 to 3600 seconds; 0 for the usual lifetimes. Forks may get
+  // tokens shorter than other VMs' 10-minute floor.
+  uint64 token_ttl = 2 [json_name = "token_ttl"];
 }
 message CreateCheckpointResponse {
   Checkpoint checkpoint = 1;

@@ -3873,9 +3873,21 @@ async fn checkpoints_are_their_vms_operators() {
     assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, _, _) = h.call("POST", &take, None, &x).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+    // Forks' token lifetime is 5 min to 1 h (D30).
+    for t in [299, 3_601] {
+        let (s, e, _) = h
+            .call("POST", &take, Some(json!({ "token_ttl": t })), &o)
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{t}: {e}");
+    }
+    let (s, _, _) = h
+        .call("POST", &take, Some(json!({ "token_ttl": 300 })), &o)
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "in range: on to the VM's state");
 
     // One its node took (the store as the controller leaves it).
-    let c = Checkpoint::new("c1".into(), id.clone(), pa.clone(), "local".into(), 1);
+    let mut c = Checkpoint::new("c1".into(), id.clone(), pa.clone(), "local".into(), 1);
+    c.token_ttl = Some(300);
     checkpoint::create(&h.app.manager.database(), &c).unwrap();
     let (s, l, _) = h.call("GET", &take, None, &v).await;
     assert_eq!(s, StatusCode::OK, "{l}");
@@ -3887,6 +3899,7 @@ async fn checkpoints_are_their_vms_operators() {
     let (s, g, _) = h.call("GET", "/checkpoints/c1", None, &v).await;
     assert_eq!(s, StatusCode::OK, "{g}");
     assert_eq!(g["checkpoint"]["vm_name"], "v1", "{g}");
+    assert_eq!(g["checkpoint"]["token_ttl"], "300", "{g}");
     let (s, _, _) = h.call("GET", "/checkpoints/c1", None, &x).await;
     assert_eq!(
         s,

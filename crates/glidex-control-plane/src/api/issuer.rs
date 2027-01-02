@@ -82,6 +82,9 @@ pub struct ResolvedVm {
     pub directory: String,
     pub tenant_id: String,
     pub identity: crate::directory::workload::VmIdentity,
+    /// The longest its tokens live, for a fork of a checkpoint that asked
+    /// (spec/33-agent-sandboxes.md D30).
+    pub token_ttl: Option<u64>,
 }
 
 /// Who running VM `vm_id` is, for its tokens. `409 not_running` unless it
@@ -110,7 +113,9 @@ pub async fn vm_identity(app: &super::App, vm_id: &str) -> Result<ResolvedVm, su
         .map_err(|e| internal(e.to_string()))?
         .ok_or_else(gone)?;
     let service_account = vm.config().service_account.clone();
+    let token_ttl = vm.spec.fork_of.as_ref().and_then(|f| f.token_ttl);
     Ok(ResolvedVm {
+        token_ttl,
         directory: tenant.directory_id,
         tenant_id: tenant.id,
         identity: crate::directory::workload::VmIdentity {
@@ -164,7 +169,9 @@ pub fn vm_glidex_token(
     if !ours {
         return Err(none("the VM's service account isn't its tenant's"));
     }
-    let ttl = workload::GLIDEX_TOKEN_TTL_SECS.min(sa.expires_at - now);
+    let ttl = workload::GLIDEX_TOKEN_TTL_SECS
+        .min(vm.token_ttl.unwrap_or(u64::MAX))
+        .min(sa.expires_at - now);
     let td = app
         .auth
         .tenants
@@ -220,13 +227,16 @@ pub fn vm_glidex_token(
 
 /// An identity token for `id` addressed to `audience`, signed by `dir`
 /// (29-workload-identity.md §4.2): `ttl` seconds (§4.4: 10 min to 1 h, default
-/// 15 min). Its first one fixes the directory's trust domain (W13).
+/// 15 min), at most `cap` and then from 5 min (a fork's,
+/// spec/33-agent-sandboxes.md D30). Its first one fixes the directory's
+/// trust domain (W13).
 pub fn sign_identity(
     app: &super::App,
     dir: &str,
     id: &crate::directory::workload::VmIdentity,
     audience: &str,
     ttl: Option<u64>,
+    cap: Option<u64>,
 ) -> Result<String, super::ApiErr> {
     use crate::directory::workload;
     let invalid = |m: String| err(StatusCode::BAD_REQUEST, "invalid", m);
@@ -234,7 +244,7 @@ pub fn sign_identity(
     if !workload::valid_audience(audience) {
         return Err(invalid("audience is required".into()));
     }
-    let ttl = workload::ttl(ttl).map_err(invalid)?;
+    let ttl = workload::vm_ttl(ttl, cap).map_err(invalid)?;
     let d = app
         .auth
         .tenants

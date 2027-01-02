@@ -24,6 +24,25 @@ pub const DEFAULT_TTL_SECS: u64 = 900;
 pub const MIN_TTL_SECS: u64 = 600;
 pub const MAX_TTL_SECS: u64 = 3_600;
 
+/// The shortest a fork's tokens may live, when its checkpoint asked for
+/// short ones (spec/33-agent-sandboxes.md D30).
+pub const FORK_MIN_TTL_SECS: u64 = 300;
+
+/// The lifetime for a VM's request, its tokens capped at `cap` seconds
+/// (a fork's `token_ttl`, D30): the floor is then 5 min, not 10.
+pub fn vm_ttl(requested: Option<u64>, cap: Option<u64>) -> Result<u64, String> {
+    let Some(cap) = cap else {
+        return ttl(requested);
+    };
+    match requested {
+        None => Ok(DEFAULT_TTL_SECS.min(cap)),
+        Some(t) if (FORK_MIN_TTL_SECS..=MAX_TTL_SECS).contains(&t) => Ok(t.min(cap)),
+        Some(t) => Err(format!(
+            "ttl {t} s is outside {FORK_MIN_TTL_SECS}..={MAX_TTL_SECS}"
+        )),
+    }
+}
+
 /// The lifetime for a request: the default, or what was asked for if it is
 /// within bounds.
 pub fn ttl(requested: Option<u64>) -> Result<u64, String> {
@@ -351,6 +370,19 @@ mod tests {
         assert_eq!(ttl(Some(3_600)), Ok(3_600));
         assert!(ttl(Some(599)).is_err());
         assert!(ttl(Some(3_601)).is_err());
+    }
+
+    #[test]
+    fn a_forks_lifetimes_are_capped_and_may_be_shorter() {
+        // D30: a fork of a checkpoint with `token_ttl` 300.
+        assert_eq!(vm_ttl(None, Some(300)), Ok(300));
+        assert_eq!(vm_ttl(Some(3_600), Some(300)), Ok(300));
+        assert_eq!(vm_ttl(Some(300), Some(1_200)), Ok(300));
+        assert_eq!(vm_ttl(None, Some(1_200)), Ok(900));
+        assert!(vm_ttl(Some(299), Some(300)).is_err());
+        // Other VMs keep the 10-minute floor.
+        assert_eq!(vm_ttl(None, None), Ok(900));
+        assert!(vm_ttl(Some(300), None).is_err());
     }
 
     #[test]

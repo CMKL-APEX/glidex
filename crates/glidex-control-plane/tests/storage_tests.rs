@@ -767,6 +767,7 @@ async fn a_forks_mapping_covers_its_checkpoints_devices() {
         checkpoint: "c1".into(),
         vm: PARENT.into(),
         root: PARENT.into(),
+        token_ttl: None,
     });
     vm.status.restore_pending = true;
 
@@ -890,6 +891,7 @@ async fn forks_are_named_under_their_root_and_own_their_clones() {
         1,
     );
     c.disks = vec![snap("d-root", "vol-root"), snap("d-data", "vol-data")];
+    c.token_ttl = Some(600);
     checkpoint::create(&db, &c).unwrap();
     let refused = |r: Result<_, ForkError>| match r {
         Err(ForkError::Refused(why)) => why,
@@ -913,6 +915,7 @@ async fn forks_are_named_under_their_root_and_own_their_clones() {
             (&*of.checkpoint, &*of.vm, &*of.root),
             ("c1", &*parent.id, &*parent.id)
         );
+        assert_eq!(of.token_ttl, Some(600), "its checkpoint's (D30)");
         assert!(f.status.restore_pending);
         assert_eq!(
             f.status.placement.as_ref().map(|p| p.node.as_str()),
@@ -967,6 +970,8 @@ async fn forks_are_named_under_their_root_and_own_their_clones() {
     let f1c = f1.config();
     let mut c2 = Checkpoint::new("c2".into(), f1.id.clone(), project.clone(), me.clone(), 2);
     c2.phase = CheckpointPhase::Ready;
+    // Longer than its parent's: the fork's forks keep the shorter (D30).
+    c2.token_ttl = Some(1_200);
     c2.disks = vec![
         snap(f1c.root_disk.as_ref().unwrap(), "vol-f1-root"),
         snap(&f1c.data_disks[0], "vol-f1-data"),
@@ -978,6 +983,10 @@ async fn forks_are_named_under_their_root_and_own_their_clones() {
         .unwrap();
     assert_eq!(deeper[0].name, "labkit-fork-3");
     assert_eq!(deeper[0].spec.fork_of.as_ref().unwrap().root, parent.id);
+    assert_eq!(
+        deeper[0].spec.fork_of.as_ref().unwrap().token_ttl,
+        Some(600)
+    );
     let why = refused(
         manager
             .create_forks(&c, 14, QuotaMode::MayExceed, "t")
