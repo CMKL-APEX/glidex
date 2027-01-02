@@ -268,6 +268,12 @@ network it uses, and every datastore its disks are on
 (the largest of the CPU, memory and, for a VM in hugepages, hugepage
 shares after placing), then the one with fewest VMs.
 
+Every VM placed on a node counts against its room, running or not: a
+stopped VM keeps its vCPUs and memory there, so that it can start again.
+To free them, delete the VM or [place it on another
+node](datastores.md#placing-a-stopped-or-lost-vm-again). When no node
+can take a VM, `gxctl get <vm>` gives each node's reason.
+
 A node's hugepages are its own resource, per page size: the pool the
 kernel reserved, less what OVS-DPDK takes for `dpdk-socket-mem`. They
 don't count as ordinary memory, and VMs placed on the node hold theirs

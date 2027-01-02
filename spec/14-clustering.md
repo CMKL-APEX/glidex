@@ -1131,7 +1131,8 @@ changes.
 
 No node fits → `Scheduled=False/Unschedulable` with each node's
 failing filter in the message (capped), retried on node or capacity
-changes. Placement is never changed by the scheduler afterwards (D6).
+changes. An `Unschedulable` event is written when a VM starts to wait,
+not each time the message changes. Placement is never changed by the scheduler afterwards (D6).
 
 ### 9.2 Images and disks
 

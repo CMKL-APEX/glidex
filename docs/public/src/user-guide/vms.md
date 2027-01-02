@@ -1107,7 +1107,13 @@ administrator can live-migrate it; see
 [Clusters](../operator-guide/clusters.md)), and doesn't restart it
 elsewhere if the node fails. If no node can take the VM, it is still
 created and waits for one; its page says **Waiting for a node** with
-each node's reason.
+each node's reason, as do `gxctl get <vm>` and `gxctl start <vm>`. Its
+events (`gxctl events <vm>`) have an `Unschedulable` entry with the
+reasons at the time it began to wait.
+
+A stopped VM keeps its vCPUs and memory on its node: they count as
+taken, so that it can start again. To free them for other VMs, delete
+the VM or have it placed on another node.
 
 A VM whose disks are on shared datastores (see
 [Where a disk lives](images-and-disks.md#where-a-disk-lives)) can be
