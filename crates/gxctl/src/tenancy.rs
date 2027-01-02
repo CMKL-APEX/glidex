@@ -71,6 +71,9 @@ pub(crate) fn rpc_err(e: connectrpc::ConnectError) -> String {
             "{msg} ({r}): this address looks like the web UI's proxy of a control plane \
              older than gxctl; use the control plane's own port (:8841), or upgrade it"
         ),
+        Some(r @ "reauth_required") => {
+            format!("{msg} ({r}){}", crate::client::RECENT_LOGIN_HINT)
+        }
         Some(r) => format!("{msg} ({r})"),
         None => msg,
     }
@@ -1264,26 +1267,51 @@ fn print_trusted_directory(d: &TrustedDirectory) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_older_ui_proxys_refusal_says_to_use_the_api_port() {
+    /// A connectrpc error carrying `reason` as its `ErrorInfo`.
+    fn rpc_error(code: &str, reason: &str, message: &str) -> connectrpc::ConnectError {
         use base64::Engine;
-        let reason = b"protocol_not_allowed";
         let mut info = vec![0x0a, reason.len() as u8];
-        info.extend_from_slice(reason);
-        let e: connectrpc::ConnectError = serde_json::from_value(serde_json::json!({
-            "code": "failed_precondition",
-            "message": "this listener doesn't take this RPC protocol",
+        info.extend_from_slice(reason.as_bytes());
+        serde_json::from_value(serde_json::json!({
+            "code": code,
+            "message": message,
             "details": [{
                 "type": "google.rpc.ErrorInfo",
                 "value": base64::engine::general_purpose::STANDARD_NO_PAD.encode(&info),
             }],
         }))
-        .unwrap();
-        let m = super::rpc_err(e);
+        .unwrap()
+    }
+
+    #[test]
+    fn an_older_ui_proxys_refusal_says_to_use_the_api_port() {
+        let m = rpc_err(rpc_error(
+            "failed_precondition",
+            "protocol_not_allowed",
+            "this listener doesn't take this RPC protocol",
+        ));
         assert!(
             m.contains("(protocol_not_allowed)") && m.contains(":8841"),
             "{m}"
         );
+    }
+
+    #[test]
+    fn a_recent_login_refusal_names_the_login_that_counts() {
+        let m = rpc_err(rpc_error(
+            "unauthenticated",
+            "reauth_required",
+            "this action needs a recent login; log in again and retry",
+        ));
+        assert!(
+            m.starts_with("this action needs a recent login")
+                && m.contains("(reauth_required)\n")
+                && m.contains("`gxctl auth login --directory`"),
+            "{m}"
+        );
+        // Another refusal of the credential keeps its own words.
+        let m = rpc_err(rpc_error("unauthenticated", "unauthenticated", "no token"));
+        assert_eq!(m, "no token (unauthenticated)");
     }
 
     #[test]

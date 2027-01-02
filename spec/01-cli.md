@@ -68,7 +68,7 @@ validation errors). Special cases:
 
 | Response | Shown as |
 |---|---|
-| `401 reauth_required` | `log in again: <message>` (step-up, 11-security.md §7.3) |
+| `401 reauth_required` | `<message> (reauth_required)`; over TCP, also that `gxctl auth login --directory`, approved after a new web sign-in, is the login that counts as recent, and that a token login (`--pam-user`, `--oidc`, `--token`) never does (step-up, 11-security.md §7.3, §7.5) |
 | `401 unauthenticated` on TCP | `not logged in: … (run gxctl login --oidc / --token, or set GLIDEX_TOKEN)` |
 | `403 *` | `permission denied (<code>): <message>` |
 | non-JSON body | `HTTP <status>: <body>` |
