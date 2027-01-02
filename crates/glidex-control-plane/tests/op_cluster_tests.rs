@@ -1162,6 +1162,38 @@ async fn an_agents_disk_moves_onto_hyperstor_past_the_server() {
     f.read_exact_at(&mut data, 0).unwrap();
     assert!(data[..8 << 20].iter().all(|b| *b == 0xab));
     assert!(data[8 << 20..].iter().all(|b| *b == 0));
+
+    // And off it again, to the agent's own storage, where its VM is placed:
+    // the agent copies, and the server deletes the volume it leaves.
+    let op = move_to(server, "local").await;
+    let o = ended(server, &op).await;
+    assert_eq!(o.status.state, State::Done, "{o:?}");
+    let d = disk();
+    let agents = w.agent.manager.local_node_id();
+    assert_eq!(
+        (d.datastore.as_str(), d.node.as_deref()),
+        ("local", Some(agents.as_str())),
+        "{d:?}"
+    );
+    wait_for("the volume in the trash", || async {
+        disk().left_behind.is_empty()
+    })
+    .await;
+    let trash = hs.state.lock().unwrap().trash.clone().unwrap();
+    assert!(trash.contains_key(&volume), "{trash:?}");
+    assert!(hs.pool_of(&volume).is_none() && on_agent.attached().is_empty());
+    let asked = on_server.asked.lock().unwrap().clone();
+    assert!(!asked.iter().any(|a| a == "attach"), "{asked:?}");
+    let events = server.manager.object_events("disk", disk_id).unwrap();
+    assert!(
+        !events.iter().any(|e| e.reason == "OldCopyNotRemoved"),
+        "{events:?}"
+    );
+    let f = std::fs::File::open(w.agent.manager.images().disk_path(&d)).unwrap();
+    assert_eq!(f.metadata().unwrap().len(), 1 << 30);
+    let mut back = vec![0u8; 9 << 20];
+    f.read_exact_at(&mut back, 0).unwrap();
+    assert!(back == data, "what it read on hyperstor");
 }
 
 /// A mover that has lost the servers records its switch only for itself. It

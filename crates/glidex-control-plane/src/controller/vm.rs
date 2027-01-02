@@ -2774,10 +2774,11 @@ impl VmManager {
         let mut busy = Vec::new();
         let mut stuck = Vec::new();
         for mut d in std::mem::take(&mut owned) {
-            // Moving onto hyperstor, it has a volume there too, which only
-            // its record names: the move ends first (spec/24-storage.md
-            // §8.6), and then the disk controller deletes the disk.
-            if d.moves_onto_volume() {
+            // Moving onto hyperstor or off it, it has a copy at each end, one
+            // of which only its record names: the move ends first
+            // (spec/24-storage.md §8.6), and then the disk controller
+            // deletes the disk.
+            if d.moves_onto_volume() || self.images.moves_off_volume(&d) {
                 d.deletion_requested_at.get_or_insert(crate::tenancy::now());
                 detach.push(d);
                 continue;

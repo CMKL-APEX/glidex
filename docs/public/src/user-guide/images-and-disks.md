@@ -647,11 +647,13 @@ use the destination datastore. It is refused:
   still to be removed (`409 conflict`);
 - for the datastore the disk is already on, or one that the node with
   the disk, or its VM's node, doesn't reach (`400 invalid_disk`);
-- off hyperstor to another kind of datastore, or between two hyperstor
-  clusters (`400 invalid_disk`);
-- onto hyperstor from a node that doesn't run `hyperstor-vhost`
+- between two hyperstor clusters (`400 invalid_disk`);
+- onto or off hyperstor by a node that doesn't run `hyperstor-vhost`
   (`400 invalid_disk`), or while a node of the cluster runs a release
   without these moves (`409 conflict`), each naming the node;
+- off hyperstor while a checkpoint holds the disk (`409 conflict`), or to
+  a node's own storage without saying which node, when no VM placed on one
+  uses the disk (`400 invalid_disk`);
 - for an unknown datastore (`404 not_found`);
 - when the destination has overcommit off and lacks the space
   (`507 insufficient_storage`).
@@ -675,10 +677,17 @@ to it and deletes the old file. The operation's phase is `preparing`, then
 `copying`, then `checking`. The disk comes out raw and, if it was linked,
 full. Cancelling works until the switch, and removes the volume.
 
-A move off a hyperstor datastore to another kind, or between two
-hyperstor clusters, isn't possible yet: it is refused at once
-(`400 invalid_disk`, *disk … can't be moved off a hyperstor datastore
-yet*), without an operation.
+Off hyperstor to another kind of datastore, the disk is copied into a file
+or LVM volume, raw and full, by the node it goes to: the one its VM is
+placed on, or the one you name with `--node`. Cancelling works until the
+switch. The volume it leaves goes to hyperstor's trash, where hyperstor's
+operator can restore it for a while. Moving the disk back onto that
+hyperstor cluster ends that, and deleting the disk for good doesn't empty
+it.
+
+A move between two hyperstor clusters isn't possible yet: it is refused at
+once (`400 invalid_disk`), without an operation. Move the disk to another
+kind of datastore first, then from there.
 
 The old copy is removed right after the move. If that fails, because its
 datastore is away for instance, the disk works as usual on its new

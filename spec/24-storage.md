@@ -1084,7 +1084,8 @@ dialogs may follow).
 
 ### 8.6 Moving a disk onto and off hyperstor (S12)
 
-Glidex#1044; moving onto hyperstor is built (below), the rest is design.
+Glidex#1044; moving onto and off hyperstor is built (below), between two
+hyperstor clusters is design.
 The request, the `move-disk` operation, its cancel and the refusals are
 §8.3's. `move_kind()` refuses what isn't built.
 
@@ -1168,7 +1169,8 @@ other. It comes last (task 5).
 **An older release.** The new fields (`left_behind`, and `volume_made` and
 `stopped` in `moving`) would be dropped by a server of the release before,
 and such a node can't be a mover. `left_behind` has feature level 9; the
-others have level 10, on every node (`409` until then, naming one).
+others have level 10, and moves off hyperstor level 11, on every node
+(`409` until then, naming one).
 
 **Tasks:**
 
@@ -1177,7 +1179,7 @@ others have level 10, on every node (`409` until then, naming one).
 | 1 | **Built** (§8.3). `Disk.left_behind` with its clean-up round and the feature level, for the moves there are today (S54). Tests: the source's removal failing and then succeeding; a crash between the switch and the removal; the refusals while it is set; `random_moves_against_a_model` with both |
 | 2 | **Built** (below). `glidex-volume-nbd` (S58). Tests against a stand-in vhost-user-blk back end on a file: `qemu-img convert` and `compare` both ways with random contents; short and unaligned requests; the back end going away in the middle is an I/O error, never a hang; only the owner can open the socket. An `#[ignore]`d test against a real `hyperstor-vhost` |
 | 3 | **Built** (below). Onto hyperstor: the leader's steps and the mover's, S50 to S53. Tests with the fake hyperstor API and the stand-in back end: a blank, full and linked disk, qcow2 and raw, contents compared; the mover a server and an agent; the mover and the leader each restarted at every step; the lead lost between making the volume and the mark; a block that reads back wrong; a cancel at every step; the service away and back; the refusal on a node without it |
-| 4 | Off hyperstor: files and LVM volumes, the trash, the probe's exemption. Tests as task 3's, and: a volume held by another client waits; no hold is left after any kind of end |
+| 4 | **Built** (below). Off hyperstor: files and LVM volumes, the trash, the probe's exemption. Tests as task 3's, and: a volume held by another client waits; no hold is left after any kind of end |
 | 5 | Between two hyperstor clusters |
 | 6 | The user and operator guides, the REST and `gxctl` references, the Disks page's Move form (it lists the datastores that can take the disk, and says why another can't) |
 
@@ -1278,6 +1280,46 @@ others have level 10, on every node (`409` until then, naming one).
 - **Not handled:** a mover that never comes back keeps the disk `moving`,
   as in every copying move (§8.3). It matters for a disk on a shared
   datastore, which another node could use.
+
+**Off hyperstor, as built (task 4):** the same file, `copy_off_volume`.
+- **All the mover's**, but for deleting the volume. No new field: the move
+  is known by where the disk is and where it goes
+  (`ImageManager::moves_off_volume`). Feature level 11: a mover of level 10
+  fails the move, and a node of it deletes a VM's own disk while it moves.
+- **The mover:** for a node-local destination the node named (`node`), else
+  the one the disk's VM is placed on; without either the start is refused,
+  asking for the node. For a shared one, a node that reaches both, the VM's
+  when it is placed. It must reach hyperstor too.
+- **The copy** is `StorageDriver::copy_in` from the bridge. Before it is put
+  in place, its size is checked, the volume must have been there
+  throughout, and the file is flushed; its directory is flushed after.
+- **A copy found in place is made again**, as onto hyperstor (S51): the node
+  may have lost the volume since, and with it the proof that nobody wrote to
+  it. A plain copy's move (§8.3) takes it as done instead. So a cancel wins
+  until the switch is recorded.
+- **Removing that copy** needs the cluster's word that the move still goes
+  on (`clear_move_copy`): a write of the record as it is, which the leader
+  refuses once the switch is in. A mover back from a crash may not have
+  heard of its switch, and the file is the disk by then, maybe open in a VM
+  on another node.
+- **A destination that is away as the move ends** may still have the copy.
+  The move ends all the same, and the copy is named in `left_behind` with
+  `purge` (S59's rule). `check_disk_status_only` lets the mover add that one
+  entry as it ends its move.
+- **The volume:** the mover lets go of it right after the switch, whoever is
+  to remove it by then; the leader
+  hands the entry to a server, which deletes it into hyperstor's trash. A
+  first refusal because it is still held isn't reported, since the mover may
+  be letting go just then. Should the mover stop in between, its node's
+  datastore probe lets go. The probe leaves alone what its node is moving.
+- **A disk a checkpoint holds** is refused (`409`): its snapshots would go to
+  the trash with the volume.
+- **Progress** is the copy's allocated size, as in §8.3: none onto LVM-thin.
+- **Purging the disk later** (S46) doesn't purge the volume it left, which
+  stays in hyperstor's trash for its grace period.
+- **Tests:** `controller/disk_volume_off_tests.rs`, and the cluster test
+  takes the agent's disk off hyperstor again.
+- **Not tested:** a real hyperstor; a destination on LVM-thin.
 
 **Host check:** on the three-server test cluster, a VM with a linked root
 disk on `local`: move it onto hyperstor, start the VM, write a file, move
@@ -2002,7 +2044,7 @@ described below; fix 5 is part of S2.
 | S9 | hyperstor host certificates for VM nodes (§11.2.1, S36–S40, glidex#665 part 1): host tokens from glidex, the node's host name in its status, the warning, the docs. **Implemented:** S36–S39 (tasks 2–4 and 6, glidex#667), S40 (task 5, with hyperstor#440's `identity` in `hello`). | S8, hyperstor D375 (D382 for a realm-bound identity) |
 | S10 | Deleting a disk removes its storage before its record, with retries (S42–S45, §8.4, glidex#994). **Implemented**; the host check passed on 2026-12-31. | S8 |
 | S11 | A disk's deletion may purge its storage from the driver's trash (S46–S48, §8.5, glidex#1019). Tasks 1–3 **implemented**; the host check not run yet. | S10 |
-| S12 | Moving a disk onto and off hyperstor, and between hyperstor clusters (S49–S54 and S58, §8.6, glidex#1044). Tasks 1 to 3 **implemented**: a disk moves onto hyperstor, with no host check yet; off it and between clusters is design. | S5, S8, S10 |
+| S12 | Moving a disk onto and off hyperstor, and between hyperstor clusters (S49–S54 and S58, §8.6, glidex#1044). Tasks 1 to 4 **implemented**: a disk moves onto and off hyperstor, with no host check yet; between clusters is design. | S5, S8, S10 |
 | S13 | Copying a disk, keeping the original (S55–S57, §8.7, glidex#1044). Design. | S5; S12 for copies onto and off hyperstor |
 | — | Per-datastore quotas (S15): queued, no milestone yet | S2 |
 

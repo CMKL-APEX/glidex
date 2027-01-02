@@ -453,8 +453,7 @@ commands and what is refused.
   volume to its new pool the move finishes. The volume keeps its id, and
   hyperstor removes the old pool's data. If that server stops, the move
   waits for it, and on its return it follows hyperstor's operation, not
-  a new one. Moves off hyperstor to other kinds of datastore, and
-  between two hyperstor clusters, are refused when asked
+  a new one. Moves between two hyperstor clusters are refused when asked
   (`400 invalid_disk`).
 - Onto hyperstor from another kind of datastore, a server makes the
   volume, and the node that has the disk's file copies it there through
@@ -468,6 +467,13 @@ commands and what is refused.
   that can't be removed after a failed or cancelled move is named on the
   disk like an old copy, and goes when hyperstor is back; the disk works
   where it is meanwhile.
+- Off hyperstor to another kind of datastore, the node the disk goes to
+  copies it from the volume through its own `hyperstor-vhost`; it needn't
+  be a server. Then a server deletes the volume, which goes to hyperstor's
+  trash and keeps its space in the pool for the trash's grace period.
+  If `hyperstor-vhost` or hyperstor goes away, the move waits, copies
+  again from the beginning when it is back, and fails after an hour.
+  Every node, agents too, must run a release with these moves.
 - Onto or off an LVM-thin datastore, the copy is always full, and raw
   on it (see [Moving disks on and off](#moving-disks-on-and-off)).
 - A linked disk that isn't flattened is rebased onto the image's copy
@@ -1047,8 +1053,8 @@ disk on the default datastore) and when a disk is moved to it.
 - Block storage is node-local LVM-thin or a hyperstor pool: no shared
   LVM, no Ceph RBD, no CSI plugins, no disk snapshots, and no
   per-datastore quotas yet.
-- Disks don't move off hyperstor to another kind of datastore yet, nor
-  between two hyperstor clusters.
+- Disks don't move between two hyperstor clusters yet, except by way of
+  another kind of datastore.
 - A VM's root disk made along with the VM always goes to the default
   datastore. To put it elsewhere, create the disk first
   (`gxctl disk create … --datastore`) and boot the VM from it.

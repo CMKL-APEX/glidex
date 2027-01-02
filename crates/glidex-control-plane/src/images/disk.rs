@@ -65,6 +65,14 @@ fn too_small(size: u64, image: &str, image_size: u64) -> ImageError {
     }
 }
 
+/// Waits until what was written to `path`, a file, a directory or a block
+/// device, is on stable storage.
+fn sync(path: &Path) -> Result<(), ImageError> {
+    std::fs::File::open(path)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| ImageError::Io(format!("flushing {}: {e}", path.display())))
+}
+
 impl ImageManager {
     /// Validate a create request (spec §6.1) and return the record, in
     /// phase `Pending` and not yet persisted: the disk controller makes its
@@ -463,6 +471,12 @@ impl ImageManager {
                 "its move onto hyperstor has to end first".into(),
             ));
         }
+        // Nor what its mover is reading, or has already put in place.
+        if self.moves_off_volume(disk) {
+            return Err(ImageError::Busy(
+                "its move off hyperstor has to end first".into(),
+            ));
+        }
         let driver = self.driver(disk)?;
         let _lock = driver.lock(disk)?;
         if disk.purge {
@@ -772,6 +786,23 @@ impl ImageManager {
         self.driver(dst)?.exists(dst)
     }
 
+    /// [`Self::move_copy_in_place`], an error when that can't be told: a file
+    /// datastore that isn't mounted looks like one without the file.
+    pub fn move_copy_there(&self, dst: &Disk) -> Result<bool, ImageError> {
+        let to = self.driver(dst)?;
+        let there = to.exists(dst)?;
+        if !there
+            && let crate::models::VolumeBinding::File { path, .. } = to.binding(dst)
+            && let Some(dir) = Path::new(&path).parent().filter(|d| !d.is_dir())
+        {
+            return Err(ImageError::NotReady(format!(
+                "{} is not there: is the datastore mounted on this node?",
+                dir.display()
+            )));
+        }
+        Ok(there)
+    }
+
     /// Removes what a copy of a move to `dst` left behind, never the volume
     /// (a cancelled move, spec/34-operations.md D26).
     pub fn discard_move_copy(&self, dst: &Disk) -> Result<(), ImageError> {
@@ -797,7 +828,7 @@ impl ImageManager {
         let source = from.tool_binding(src)?;
         if matches!(source, crate::models::VolumeBinding::VhostUserBlk { .. }) {
             return Err(ImageError::invalid_disk(format!(
-                "disk {} can't be moved off a hyperstor datastore yet",
+                "disk {} is on hyperstor: its volume has to be attached to be copied",
                 src.name
             )));
         }
@@ -822,6 +853,52 @@ impl ImageManager {
             Ok(())
         })?;
         tracing::info!(disk = %src.name, from = %src.datastore, to = %dst.datastore, "disk copied to its new datastore");
+        Ok(())
+    }
+
+    /// Makes `dst`'s volume a copy of the attached hyperstor volume that
+    /// `image` names (`glidex_volume_nbd::Bridge::image`), of `size` bytes.
+    /// It is put in place only once it is whole and on stable storage: after
+    /// `intact` says that the volume was there throughout.
+    pub fn copy_from_volume(
+        &self,
+        dst: &Disk,
+        image: &str,
+        size: u64,
+        intact: &dyn Fn() -> Result<(), ImageError>,
+    ) -> Result<(), ImageError> {
+        let to = self.driver(dst)?;
+        let _lock = to.lock(dst)?;
+        to.copy_in(dst, Path::new(image), DiskFormat::Raw, true, &mut |made| {
+            intact()?;
+            let path = made.path();
+            let got = qemu_img::info(&path, Some(made.format()))?.virtual_size;
+            // An LVM volume is a whole number of extents.
+            if got < size || (got != size && !made.is_block()) {
+                return Err(ImageError::Io(format!(
+                    "the copy has {got} bytes, not {size}"
+                )));
+            }
+            sync(&path)
+        })?;
+        match to.binding(dst) {
+            crate::models::VolumeBinding::File { path, .. } => {
+                sync(Path::new(&path).parent().unwrap_or(Path::new("/")))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Removes what the mover of a move to `dst` (the disk's moved record)
+    /// made there, in place or not. Only for a move that isn't recorded
+    /// done: afterwards it is the disk.
+    pub fn remove_move_copy(&self, dst: &Disk) -> Result<(), ImageError> {
+        let to = self.driver(dst)?;
+        let _lock = to.lock(dst)?;
+        to.discard_copy(dst)?;
+        if to.exists(dst)? {
+            to.delete_volume(dst)?;
+        }
         Ok(())
     }
 

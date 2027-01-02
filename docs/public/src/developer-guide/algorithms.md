@@ -939,9 +939,8 @@ Moving a node-local disk to another node goes through a shared datastore.
 
 Between two hyperstor datastores whose identities name the same hyperstor
 cluster (`datastore/manage.rs` `move_kind()`), hyperstor moves the
-volume, keeping its id. `move_disk()` refuses a move off hyperstor to
-another driver, or to another hyperstor cluster, with `400 invalid_disk`
-before it records anything. The mover is the leader
+volume, keeping its id. `move_disk()` refuses a move to another hyperstor
+cluster with `400 invalid_disk` before it records anything. The mover is the leader
 when the move starts, which holds the hyperstor identity; it skips the
 reach check (it only calls the API). Its round is
 `hyperstor_move_round()` (`controller/disk.rs`):
@@ -1008,6 +1007,29 @@ delete and purge (`leads_move()`), since the volume may be the disk by
 then. The mover removes the source only once the leader has taken the
 switch (`settled_disks()`): a write made while no server answers is only
 queued, and may still be refused.
+
+### Moving a disk off hyperstor
+
+From hyperstor to a file or LVM-thin volume, the mover, the node the disk
+goes to, does it all but for deleting the volume (`copy_off_volume()`):
+
+```text
+cancel or deletion asked -> end (below)
+a copy of an earlier run in place?
+    write the record as it is: refused or queued -> later (the move may be
+        done, and the file the disk)
+    remove the copy
+detach what an earlier run left; attach the volume
+bridge: copy_in() from it into the temporary; the volume there throughout?
+    the size right? flush; rename into place; flush the directory
+still attached here? one write: datastore, node, raw, full, left_behind
+    (the volume), clear moving and the disk's operation; event Moved
+detach the volume; a server deletes it, and clears left_behind
+service or volume away, or held by someone else -> detach, MovePending,
+    from the beginning every 5 s (fails after an hour)
+end: detach, remove the copy as above; can't now -> name it in left_behind
+    clear moving; event MoveCancelled or MoveFailed
+```
 
 **Tests.**
 - `datastore/file.rs`: `a_shared_volume_is_locked_once`,

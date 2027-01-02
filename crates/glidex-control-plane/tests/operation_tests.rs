@@ -1286,7 +1286,7 @@ fn connect_error(v: &Value) -> (Option<String>, Value) {
 }
 
 /// spec/24-storage.md S41, OP3 task 6's finding 1, through the router: a
-/// move off hyperstor to another datastore, onto it on a node that doesn't
+/// move off hyperstor or onto it on a node that doesn't
 /// reach it, or between two hyperstor clusters, is refused at the start, `400 invalid_disk` over
 /// REST and `invalid_argument` (reason `invalid_disk`) over Connect, with
 /// no operation made and nothing recorded on the disk.
@@ -1352,11 +1352,7 @@ async fn moves_onto_off_or_between_hyperstor_clusters_are_refused_at_the_start()
     m.images().put_disk(&on_local).unwrap();
 
     let cases = [
-        (
-            "dh1",
-            "local",
-            "can't be moved off a hyperstor datastore yet",
-        ),
+        ("dh1", "local", "doesn't reach datastore hs-a"),
         ("dl1", "hs-a", "doesn't reach datastore hs-a"),
         (
             "dh1",

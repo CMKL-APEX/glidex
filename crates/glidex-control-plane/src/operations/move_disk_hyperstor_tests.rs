@@ -378,7 +378,7 @@ async fn a_restarted_mover_follows_the_running_operation() {
     nothing_deleted(&fake);
 }
 
-/// Refused before it starts (S41): off hyperstor to another driver, onto it
+/// Refused before it starts (S41): off hyperstor or onto it
 /// on a node whose `hyperstor-vhost` isn't known to answer (S50), and between two hyperstor clusters, `400 invalid_disk`, with no
 /// operation and nothing asked of hyperstor.
 #[tokio::test(flavor = "multi_thread")]
@@ -397,11 +397,7 @@ async fn moves_hyperstor_cant_make_are_refused_at_the_start() {
     local.node = Some(m.local_node_id());
     m.images.put_disk(&local).unwrap();
     for (disk, to, says) in [
-        (
-            id.as_str(),
-            "local",
-            "can't be moved off a hyperstor datastore yet",
-        ),
+        (id.as_str(), "local", "doesn't reach datastore hs-a"),
         ("dl", "hs-a", "doesn't reach datastore hs-a"),
         (
             id.as_str(),

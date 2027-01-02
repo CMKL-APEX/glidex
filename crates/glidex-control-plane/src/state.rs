@@ -1633,21 +1633,28 @@ impl VmManager {
         if attached.is_empty() {
             return;
         }
-        // The volume of a move that didn't happen, should its mover have
-        // failed to let go of it (§8.6): it is to be removed, and can't be
-        // while it is held.
-        let dropped = self
-            .images
-            .list_disks()
-            .into_iter()
+        // The volume a move left, or that of one that didn't happen, should
+        // its mover have failed to let go of it (§8.6): it is to be removed,
+        // and can't be while it is held.
+        let all = self.images.list_disks();
+        let dropped = all
+            .iter()
             .filter(|d| {
                 d.left_behind
                     .iter()
-                    .any(|l| l.datastore == ds && l.purge && !self.images.lives_at(d, l))
+                    .any(|l| l.datastore == ds && !self.images.lives_at(d, l))
             })
-            .map(|d| volume_id(&d))
+            .map(volume_id)
             .filter(|v| attached.contains(v));
-        for v in stale_here(&attached, &disks, me).into_iter().chain(dropped) {
+        // What this node moves it holds until the move ends (S52), wherever
+        // the disk's VM is placed meanwhile.
+        let moving: Vec<String> = all
+            .iter()
+            .filter(|d| d.moving.as_ref().is_some_and(|m| m.mover == me))
+            .map(volume_id)
+            .collect();
+        let stale = stale_here(&attached, &disks, me).into_iter().chain(dropped);
+        for v in stale.filter(|v| !moving.contains(v)) {
             match driver.detach_volume(&v) {
                 Ok(()) => {
                     tracing::info!(volume = %v, "let go of a hold nothing here needs (S26)")

@@ -657,6 +657,11 @@ pub const LEFT_BEHIND_FEATURE_LEVEL: u32 = 9;
 /// [`LeftBehind::purge`] from a disk it writes.
 pub const VOLUME_MOVE_FEATURE_LEVEL: u32 = 10;
 
+/// The feature level from which a disk moves off hyperstor
+/// (spec/24-storage.md §8.6), on every node: one below fails such a move as
+/// its mover, and deletes a VM's own disk while it still moves.
+pub const MOVE_OFF_FEATURE_LEVEL: u32 = 11;
+
 /// The file or volume a move left where the disk was, until it is removed
 /// (spec/24-storage.md S54); or the volume of a move onto hyperstor that
 /// didn't happen (S59).
@@ -1816,6 +1821,15 @@ impl ImageManager {
     /// The node this manager works for (cluster attach and detach).
     pub fn set_node_id(&self, id: &str) {
         self.node_id.store(Arc::new(id.to_string()));
+    }
+
+    /// Whether `d` is moving off hyperstor to another kind of datastore
+    /// (§8.6): its mover reads the volume through its `hyperstor-vhost`.
+    pub fn moves_off_volume(&self, d: &Disk) -> bool {
+        d.moving
+            .as_ref()
+            .is_some_and(|m| !self.datastore_is_hyperstor(&m.datastore))
+            && self.is_hyperstor(d)
     }
 
     /// Whether datastores `a` and `b` (ids) name a disk's volume the same: the
