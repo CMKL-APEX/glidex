@@ -134,8 +134,8 @@ says so (`FolderUnreachable`), and names the datastore.
 
 **VMs from before** have host paths in their records:
 
-- `place` and live migration refuse them, naming each path, and the command
-  below once it is built. This closes glidex#1047. Placing such a VM on the
+- `place` and live migration refuse them, naming each path and the command
+  below. This closes glidex#1047. Placing such a VM on the
   node it is on already is allowed. So are the create and the scheduler's
   first choice of a node: give `--node` for the node that has the files.
 - `gxctl vm adopt-files <vm>`, on a stopped VM, has its node copy the files
@@ -260,18 +260,18 @@ that comes with VF1, and VF3's operations likewise (34-operations.md D32).
 
 ### 8.1 VF1's tasks
 
-One PR each, in this order:
+One PR each. Task 1 is merged last (owner, 2027-01-02): until `set-files`
+exists, a lost VM with one of these files on a host path could not be placed
+again, even if someone had put the file on another node. The others don't
+depend on it, and are merged in order.
 
 | # | Task | Status |
 |---|---|---|
-| 1 | The refusals: `place` and live migration refuse a VM with a seed, kernel, initramfs or firmware on a host path (glidex#1047) | Planned |
+| 1 | The refusals: `place` and live migration refuse a VM with a seed, kernel, initramfs or firmware on a host path (glidex#1047) | Planned; merged after task 5 |
 | 2 | The folder: the datastore's `vms` default, the feature level, the folder in the VM's record, create copying the files given as paths, the scheduler, launch (D4), `vm.json`, delete | Planned |
 | 3 | The seed's upload: the API, gxctl's `--cloud-init FILE`, its limit and its rights (D14) | Planned |
 | 4 | UEFI variables in the folder (D5), for VMs made from then on | Planned |
 | 5 | `adopt-files` and `set-files` | Planned |
-
-Between tasks 1 and 5, a lost VM with one of these files on a host path
-can't be placed again, even if someone has put the file on another node.
 
 ## 9. Open questions
 
