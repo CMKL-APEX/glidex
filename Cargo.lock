@@ -1813,6 +1813,7 @@ dependencies = [
  "colored",
  "connectrpc",
  "dirs",
+ "flate2",
  "futures-util",
  "glidex-api",
  "glidex-control-plane",

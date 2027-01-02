@@ -6647,6 +6647,42 @@ async fn a_vms_files_follow_it_in_its_folder() {
     assert!(s.is_client_error(), "{s} {e}");
     assert_eq!(folders(), 0);
 
+    // An uploaded seed needs the home (D17): refused without, saying how to
+    // set one, and kept in the folder with.
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode("uploaded");
+    let kernel = src.path().join("kernel");
+    let upload = json!({ "name": "uploads", "vcpu_count": 1, "mem_size_mib": 64,
+                         "hypervisor": "HYPERVISOR_CLOUD_HYPERVISOR", "kernel_image_path": kernel,
+                         "rootfs_path": "/path/to/disk.raw", "cloud_init_seed": b64 });
+    for home in [false, true] {
+        let (s, v) = call(
+            &server,
+            "PATCH",
+            "/datastores/nfs-vms",
+            Some(json!({ "default_for_vms": home })),
+            &[],
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let (s, v) = call(&server, "POST", "/vms", Some(upload.clone()), &[]).await;
+        if !home {
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+            assert!(
+                v["message"].as_str().unwrap().contains("--vm-folders"),
+                "{v}"
+            );
+            continue;
+        }
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let id = vm_of(&v)["id"].as_str().unwrap().to_string();
+        let seed = vms.join(&id).join("seed.img");
+        assert_eq!(std::fs::read_to_string(&seed).unwrap(), "uploaded");
+        let (s, e) = call(&server, "DELETE", &format!("/vms/{id}"), None, &[]).await;
+        assert!(s.is_success(), "{e}");
+        wait_for("its folder to go", || async { folders() == 0 }).await;
+    }
+
     let (s, v) = call(&server, "POST", "/vms", Some(req), &[]).await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let id = vm_of(&v)["id"].as_str().unwrap().to_string();

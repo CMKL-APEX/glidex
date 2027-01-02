@@ -488,6 +488,9 @@ message Vm {
   // report in 60 s; its NICs stay held). Unset until a fork's guest runs,
   // and for a VM that isn't a fork.
   optional string post_fork = 54 [json_name = "post_fork"];
+  // It has a cloud-init seed of the user's own, uploaded or from a host
+  // path, not a generated one.
+  bool own_seed = 55 [json_name = "own_seed"];
 }
 
 // What a fork was made from.
@@ -657,6 +660,11 @@ message CreateVmRequest {
   // False: leave `glidex-agent`, the guest agent, off the generated seed
   // (spec/33-agent-sandboxes.md D26). Default: on.
   optional bool guest_agent = 40 [json_name = "guest_agent"];
+  // The VM's own cloud-init seed, a disk image, instead of a generated one:
+  // as it is, or compressed with gzip (a request is at most 4 MiB, over REST
+  // 2 MiB; a seed at most 16 MiB once unpacked). Needs no host path right.
+  // Not with `cloud_init_path` (spec/39-vm-folders.md D14).
+  optional bytes cloud_init_seed = 41 [json_name = "cloud_init_seed"];
 }
 
 // The answer to a VM write (§12.3).

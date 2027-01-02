@@ -136,7 +136,7 @@ When you create a VM that boots a cloud image:
 - **API**: `"credential": "alice"` in `POST /vms`.
 
 A credential only works with the seed Glidex generates: a VM that
-brings its own seed (`cloud_init_path`), or boots host kernel files with
+brings its own seed (`cloud_init_seed` or `cloud_init_path`), or boots host kernel files with
 a root filesystem file path, can't use one. A
 [kernel image](kernel-boot.md) or a managed boot disk gets the seed as
 with firmware.
@@ -150,14 +150,19 @@ stored in the guest (see [Workload identity](vms.md#workload-identity)).
 
 To provision a guest your own way (other users, packages, files), give
 the VM a cloud-init seed image you made, instead of the generated one:
-`gxctl create` asks for a *cloud-init seed image*, and the API takes
-`"cloud_init_path": "/srv/seeds/web.img"`. The control plane then
-attaches that file as it is.
+`gxctl create` asks for a *cloud-init seed image*, and `gxctl create
+<name> … --cloud-init seed.img` takes one. The file is on your machine, and
+is uploaded with the request. Over the API it is `cloud_init_seed`: the
+image in base64, which may be compressed with gzip first.
 
-- It is a path on the host, opened by the control plane: it needs the
-  host-wide `grant.host-paths` permission (ask an administrator), and
-  the file must be readable by the service (under the systemd units, not
-  in your home directory or `/tmp`).
+- Whoever may create a VM in the project may give it a seed.
+- It is at most 16 MiB, and 3 MiB once compressed (over REST, about 1.5).
+- In a cluster, an administrator sets a datastore as the home of [VM
+  folders](../operator-guide/datastores.md#vm-folders) first: the seed is
+  kept there. Until then it is refused.
+- An administrator who may use host paths can name a file on the server
+  instead, with `"cloud_init_path": "/srv/seeds/web.img"`. It must be
+  readable by the service (not in a home directory or `/tmp`).
 - The VM can't use a credential, and Glidex doesn't add networking,
   hostname or root-partition growth: put what you need in the seed.
 

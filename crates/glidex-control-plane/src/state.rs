@@ -334,6 +334,8 @@ pub struct VmOptions {
     /// A fork of a checkpoint (spec/33-agent-sandboxes.md §5.4): its root
     /// and data disks are clones of the checkpoint's, made with it.
     pub fork: Option<NewFork>,
+    /// Its own cloud-init seed, uploaded (spec/39-vm-folders.md D14).
+    pub seed: Option<Arc<Vec<u8>>>,
 }
 
 /// What makes a new VM a fork: its lineage (D23), and the checkpoint's
@@ -3055,7 +3057,9 @@ impl VmManager {
         // under the lock every VM write takes.
         let id = uuid::Uuid::new_v4().to_string();
         let parent = opts.fork.as_ref().map(|f| f.of.vm.clone());
-        let folder = self.new_folder(&id, &mut config, parent.as_deref()).await?;
+        let folder = self
+            .new_folder(&id, &mut config, parent.as_deref(), opts.seed.clone())
+            .await?;
         let made = self
             .create_vm_recorded(
                 project,

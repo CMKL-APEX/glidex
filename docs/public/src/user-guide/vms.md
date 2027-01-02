@@ -262,8 +262,11 @@ if you name a `credential`, that user with its password and SSH keys.
 cloud-init applies it on the VM's first boot. Without a credential the
 guest has no login. See [Guest credentials](credentials.md).
 
-`cloud_init_path` replaces the generated seed with your own (a host
-path, see above); a `credential` can't be combined with it.
+`cloud_init_seed` replaces the generated seed with your own, uploaded with
+the request ([Your own cloud-init
+seed](credentials.md#your-own-cloud-init-seed)), and so does
+`cloud_init_path`, a host path (see above). A `credential` can't be
+combined with either.
 
 ### Workload identity
 

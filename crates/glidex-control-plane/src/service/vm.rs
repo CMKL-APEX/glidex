@@ -268,6 +268,7 @@ pub fn vm_pb_plain(vm: &Vm) -> pb::Vm {
             })
             .into(),
         restore_pending: vm.status.restore_pending,
+        own_seed: config.cloud_init_path.is_some(),
         post_fork: vm.status.post_fork.map(|p| p.as_str().to_string()),
         previous_kernel: vm
             .status
@@ -965,6 +966,20 @@ pub async fn create_vm(call: &Call, mut req: pb::CreateVmRequest) -> ServiceResu
         crate::service::storage::disk_datastore(call, None)?;
     }
 
+    let seed = match req.cloud_init_seed.take() {
+        Some(_) if req.cloud_init_path.is_some() => {
+            return Err(ServiceError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_config",
+                "give cloud_init_seed or cloud_init_path, not both",
+            ));
+        }
+        Some(b) => Some(std::sync::Arc::new(
+            crate::vm_folder::unpack_seed(b.to_vec())
+                .map_err(|e| ServiceError::new(StatusCode::BAD_REQUEST, "invalid_config", e))?,
+        )),
+        None => None,
+    };
     let wait = req.wait_secs;
     let hypervisor =
         hypervisor_of(req.hypervisor.as_known().unwrap_or_default()).unwrap_or_default();
@@ -985,6 +1000,7 @@ pub async fn create_vm(call: &Call, mut req: pb::CreateVmRequest) -> ServiceResu
         node: req.node.clone(),
         device_nodes,
         fork: None,
+        seed,
     };
     let config = VmConfig {
         gpus,
