@@ -19,6 +19,8 @@ glidex-ovn = { path = "../glidex-ovn" }
 glidex-dpu = { path = "../glidex-dpu" }
 glidex-netd = { path = "../glidex-netd" }
 glidex-stord = { path = "../glidex-stord" }
+# Hyperstor volumes as `qemu-img` opens them (spec/24-storage.md S58).
+glidex-volume-nbd = { path = "../glidex-volume-nbd" }
 glidex-hv-client = { path = "../glidex-hv-client" }
 glidex-vm-shim = { path = "../glidex-vm-shim" }
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
@@ -108,6 +110,12 @@ glidex-api = { path = "../glidex-api", features = ["client"] }
 # A hyperstor cluster's API over pinned HTTPS for the storage relay's tests.
 glidex-trust = { workspace = true, features = ["fake"] }
 mime = "0.3"
+# tests/fake_vhost's volumes: glidex-volume-nbd's stand-in back end.
+vhost = { version = "0.18", features = ["vhost-user-backend"] }
+vhost-user-backend = "0.24"
+virtio-queue = "0.18"
+vm-memory = { version = "0.18", features = ["backend-mmap", "backend-atomic"] }
+vmm-sys-util = "0.15"
 
 [[bin]]
 name = "glidex-control-plane"

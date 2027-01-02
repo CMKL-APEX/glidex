@@ -453,9 +453,21 @@ commands and what is refused.
   volume to its new pool the move finishes. The volume keeps its id, and
   hyperstor removes the old pool's data. If that server stops, the move
   waits for it, and on its return it follows hyperstor's operation, not
-  a new one. Moves onto or off hyperstor from other kinds of datastore,
-  and between two hyperstor clusters, are refused when asked
+  a new one. Moves off hyperstor to other kinds of datastore, and
+  between two hyperstor clusters, are refused when asked
   (`400 invalid_disk`).
+- Onto hyperstor from another kind of datastore, a server makes the
+  volume, and the node that has the disk's file copies it there through
+  its own `hyperstor-vhost`. That node needn't be a server, and no disk
+  data passes through one. It then reads the whole volume back and
+  compares it with the file, so expect about twice the disk's data over
+  the storage network, and a move that takes longer than the copy alone.
+  Every node, agents too, must run a release with these moves. If
+  `hyperstor-vhost` or hyperstor goes away, the move waits, copies again
+  from the beginning when it is back, and fails after an hour. A volume
+  that can't be removed after a failed or cancelled move is named on the
+  disk like an old copy, and goes when hyperstor is back; the disk works
+  where it is meanwhile.
 - Onto or off an LVM-thin datastore, the copy is always full, and raw
   on it (see [Moving disks on and off](#moving-disks-on-and-off)).
 - A linked disk that isn't flattened is rebased onto the image's copy
@@ -842,9 +854,11 @@ count the same free space.
   own (`MoveVolume`): a server (the leader when the move starts) asks
   it and follows hyperstor's operation, and the volume keeps its id.
   Glidex's hyperstor identity must reach the destination pool (its
-  tenant's realm). Moves onto or off a hyperstor datastore from another
-  kind, and between hyperstor clusters, are refused when asked
-  (`400 invalid_disk`).
+  tenant's realm). A move onto a hyperstor datastore from another kind is
+  copied by the node with the disk (see
+  [Moving a disk between datastores](#moving-a-disk-between-datastores)).
+  Moves off it to another kind, and between hyperstor clusters, are
+  refused when asked (`400 invalid_disk`).
 - **Placing a lost VM again** (`--fenced`) takes its disks' leases from
   the forgotten node at its next start. Otherwise a VM takes only holds
   that another node's `hyperstor-vhost` left behind (see above); a hold
@@ -1033,8 +1047,8 @@ disk on the default datastore) and when a disk is moved to it.
 - Block storage is node-local LVM-thin or a hyperstor pool: no shared
   LVM, no Ceph RBD, no CSI plugins, no disk snapshots, and no
   per-datastore quotas yet.
-- Disks move between hyperstor datastores only within one hyperstor
-  cluster, not onto or off hyperstor from another kind of datastore.
+- Disks don't move off hyperstor to another kind of datastore yet, nor
+  between two hyperstor clusters.
 - A VM's root disk made along with the VM always goes to the default
   datastore. To put it elsewhere, create the disk first
   (`gxctl disk create … --datastore`) and boot the VM from it.

@@ -10,6 +10,7 @@ pub mod checkpoint;
 pub mod disk;
 #[cfg(test)]
 mod disk_purge_hyperstor_tests;
+mod disk_volume;
 pub mod extract;
 #[cfg(test)]
 mod home_hyperstor_tests;

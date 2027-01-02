@@ -8,6 +8,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use vhost::vhost_user::Listener;
 use vhost::vhost_user::message::VhostUserProtocolFeatures;
@@ -25,6 +26,8 @@ use vmm_sys_util::event::{
 
 type Mem = GuestMemoryAtomic<GuestMemoryMmap>;
 
+// Each user of this module has faults it doesn't use.
+#[allow(dead_code)]
 /// What to do wrong, once `after` requests have been served.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Fault {
@@ -36,6 +39,8 @@ pub enum Fault {
     IoError,
     /// Answer a request that wasn't made.
     WrongAnswer,
+    /// Store one byte of one write wrong, and answer that all is well.
+    WrongByte,
 }
 
 #[derive(Clone, Copy)]
@@ -62,12 +67,21 @@ pub struct Control {
     fault: Mutex<Option<(u64, Fault)>>,
     pub served: Mutex<u64>,
     pub flushes: Mutex<u64>,
+    /// Waited before each request is served.
+    pub pace: Mutex<Duration>,
     connection: Mutex<Option<ShutdownHandle>>,
 }
 
 impl Control {
     pub fn fault(&self, after: u64, f: Fault) {
         *self.fault.lock().unwrap() = Some((after, f));
+    }
+
+    /// Closes the connection, if there is one.
+    pub fn hang_up(&self) {
+        if let Some(c) = &*self.connection.lock().unwrap() {
+            c.shutdown();
+        }
     }
 
     fn due(&self) -> Option<Fault> {
@@ -113,7 +127,11 @@ impl Disk {
         let kind = u32::from_le_bytes(h[..4].try_into().unwrap());
         let mut off = u64::from_le_bytes(h[8..].try_into().unwrap()) * 512;
         let mut written = 1;
-        let mut ok = self.control.due() != Some(Fault::IoError);
+        let pace = *self.control.pace.lock().unwrap();
+        std::thread::sleep(pace);
+        let due = self.control.due();
+        let mut wrong = due == Some(Fault::WrongByte);
+        let mut ok = due != Some(Fault::IoError);
         match kind {
             0 | 1 if ok => {
                 for s in data {
@@ -127,6 +145,10 @@ impl Disk {
                         written += s.len();
                     } else {
                         mem.read_slice(&mut b, s.addr()).unwrap();
+                        if std::mem::take(&mut wrong) {
+                            b[0] ^= 1;
+                            *self.control.fault.lock().unwrap() = None;
+                        }
                         self.file.write_all_at(&b, off).unwrap();
                     }
                     off += s.len() as u64;
@@ -205,12 +227,11 @@ impl VhostUserBackendMut for Disk {
     ) -> io::Result<()> {
         let mem = self.mem.as_ref().unwrap().memory();
         loop {
-            let chains: Vec<_> = vrings[0]
-                .get_mut()
-                .get_queue_mut()
-                .iter(mem.clone())
-                .unwrap()
-                .collect();
+            // Stopped meanwhile, by a client that went.
+            let chains: Vec<_> = match vrings[0].get_mut().get_queue_mut().iter(mem.clone()) {
+                Ok(chains) => chains.collect(),
+                Err(_) => return Ok(()),
+            };
             if chains.is_empty() {
                 return Ok(());
             }
@@ -218,9 +239,7 @@ impl VhostUserBackendMut for Disk {
             match fault {
                 Some((0, Fault::Hold)) => return Ok(()),
                 Some((0, Fault::Leave)) => {
-                    if let Some(c) = &*self.control.connection.lock().unwrap() {
-                        c.shutdown();
-                    }
+                    self.control.hang_up();
                     return Ok(());
                 }
                 Some((0, Fault::WrongAnswer)) => {

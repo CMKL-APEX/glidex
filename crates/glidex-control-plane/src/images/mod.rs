@@ -651,8 +651,15 @@ pub struct Disk {
 /// writes.
 pub const LEFT_BEHIND_FEATURE_LEVEL: u32 = 9;
 
+/// The feature level from which a disk moves onto hyperstor
+/// (spec/24-storage.md §8.6): every node must have it, since one below
+/// drops [`MoveSpec::volume_made`], [`MoveSpec::stopped`] and
+/// [`LeftBehind::purge`] from a disk it writes.
+pub const VOLUME_MOVE_FEATURE_LEVEL: u32 = 10;
+
 /// The file or volume a move left where the disk was, until it is removed
-/// (spec/24-storage.md S54).
+/// (spec/24-storage.md S54); or the volume of a move onto hyperstor that
+/// didn't happen (S59).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LeftBehind {
     pub datastore: String,
@@ -667,6 +674,10 @@ pub struct LeftBehind {
     /// Why the last try didn't remove it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
+    /// It never was the disk's, so the driver's trash isn't to keep it: the
+    /// volume of a move that didn't happen (S59).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub purge: bool,
 }
 
 impl LeftBehind {
@@ -678,6 +689,7 @@ impl LeftBehind {
             by: mover.to_string(),
             format: disk.format,
             failed: None,
+            purge: false,
         }
     }
 
@@ -741,6 +753,27 @@ pub struct MoveSpec {
     /// keeps the field, and never for a move that leaves nothing (S41).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub records_source: bool,
+    /// Set for a move onto hyperstor, which the leader and the mover share
+    /// (§8.6): whether the leader has made the volume. Only then may the
+    /// mover write to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_made: Option<bool>,
+    /// A move onto hyperstor that won't happen: the mover has stopped and
+    /// let go of the volume, which the leader removes as it ends the move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<MoveStopped>,
+    /// The mover has copied the disk onto hyperstor and is reading it back
+    /// (S53).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checking: bool,
+}
+
+/// Why a mover stopped ([`MoveSpec::stopped`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MoveStopped {
+    /// What went wrong; `None` when the move was cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
 }
 
 fn is_zero_bytes(n: &u64) -> bool {
@@ -754,6 +787,9 @@ impl MoveSpec {
         MoveSpec {
             cancel_asked: other.cancel_asked,
             bytes: other.bytes,
+            volume_made: self.volume_made.and(other.volume_made.or(self.volume_made)),
+            stopped: other.stopped.clone(),
+            checking: other.checking,
             ..self.clone()
         } == *other
     }
@@ -817,6 +853,7 @@ impl Disk {
         d.moving = None;
         d.operation = None;
         d.left_behind = Vec::new();
+        d.purge |= l.purge;
         d
     }
 
@@ -828,6 +865,14 @@ impl Disk {
                 .moving
                 .as_ref()
                 .is_some_and(|m| l.is_at(&m.datastore, m.node.as_deref()))
+    }
+
+    /// Whether it is moving onto hyperstor (§8.6): then it has a volume
+    /// there too, or may have, which only its `moving` names.
+    pub fn moves_onto_volume(&self) -> bool {
+        self.moving
+            .as_ref()
+            .is_some_and(|m| m.volume_made.is_some())
     }
 
     /// Ends its move, done or not: clears `moving`, and the disk's
@@ -1391,6 +1436,8 @@ pub struct ImageManager {
     secrets: std::sync::OnceLock<Arc<dyn crate::cluster::runtime::SecretsKey>>,
     /// Uploads whose files a writer holds (`upload.rs`).
     upload_locks: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Tests only: this node's `hyperstor-vhost` directory.
+    vhost_dir: std::sync::OnceLock<PathBuf>,
 }
 
 /// Marks a disk busy for as long as it lives.
@@ -1461,6 +1508,7 @@ impl ImageManager {
             )),
             node_id: arc_swap::ArcSwap::from_pointee(crate::authz::node_id()),
             secrets: std::sync::OnceLock::new(),
+            vhost_dir: std::sync::OnceLock::new(),
             db,
             settings,
             images: RwLock::new(HashMap::new()),
@@ -1736,10 +1784,8 @@ impl ImageManager {
         if !ds.on_node(&node) {
             return Err(missing("which this node isn't on"));
         }
-        if let Some(d) =
-            crate::datastore::hyperstor::HyperstorDriver::of(&ds, self.hyperstor_identity(&ds))
-        {
-            return Ok(Arc::new(d.on_node(&node)));
+        if let Some(d) = self.hyperstor_driver(&ds) {
+            return Ok(Arc::new(d));
         }
         if let crate::datastore::record::DriverSpec::Lvm { thin_pool, .. } = &ds.driver {
             return Ok(Arc::new(crate::datastore::lvm::LvmDriver::new(
@@ -1812,6 +1858,27 @@ impl ImageManager {
 
     /// A hyperstor datastore's identity, opened: on servers, whose key
     /// opens the sealed key; `None` elsewhere (S20, S22).
+    /// Tests: where this node's `hyperstor-vhost` is, for one process that
+    /// plays several nodes.
+    #[doc(hidden)]
+    pub fn __set_vhost_dir_for_tests(&self, dir: PathBuf) {
+        let _ = self.vhost_dir.set(dir);
+    }
+
+    /// `ds`'s driver as this node uses it, if it is a hyperstor datastore.
+    pub fn hyperstor_driver(
+        &self,
+        ds: &crate::datastore::record::Datastore,
+    ) -> Option<crate::datastore::hyperstor::HyperstorDriver> {
+        let d = crate::datastore::hyperstor::HyperstorDriver::of(ds, self.hyperstor_identity(ds))?
+            .on_node(&self.node_id.load());
+        if let Some(dir) = self.vhost_dir.get() {
+            let ctl = d.ctl().to_path_buf();
+            return Some(d.with_paths(dir.clone(), ctl));
+        }
+        Some(d)
+    }
+
     pub fn hyperstor_identity(
         &self,
         ds: &crate::datastore::record::Datastore,

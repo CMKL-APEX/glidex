@@ -88,6 +88,9 @@ fn spec(datastore: &str) -> MoveSpec {
         cancel_asked: false,
         bytes: 0,
         records_source: !is_hyperstor(datastore),
+        volume_made: None,
+        stopped: None,
+        checking: false,
     }
 }
 

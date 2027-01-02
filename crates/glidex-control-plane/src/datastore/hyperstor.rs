@@ -222,6 +222,9 @@ pub fn volume_id(disk: &Disk) -> String {
 struct VhostRefusal {
     error: Box<ImageError>,
     holder: Option<String>,
+    /// `busy`: a client is connected to the disk, or the service is taking
+    /// it back after a restart.
+    busy: bool,
 }
 
 impl From<ImageError> for VhostRefusal {
@@ -229,6 +232,7 @@ impl From<ImageError> for VhostRefusal {
         VhostRefusal {
             error: Box::new(error),
             holder: None,
+            busy: false,
         }
     }
 }
@@ -502,6 +506,12 @@ fn purge_request(id: &str) -> pb::PurgeFromTrashRequest {
         epoch: None,
         ..Default::default()
     }
+}
+
+/// What a server's work on a moving disk's volume ends with once it isn't
+/// its to do any more.
+fn changed() -> ImageError {
+    ImageError::Stopped("the disk's move changed meanwhile".into())
 }
 
 fn is_gone(m: &str) -> bool {
@@ -969,14 +979,68 @@ impl HyperstorDriver {
         self.purge(id)
     }
 
+    /// Makes the empty volume, of `size` bytes, that `disk` moves onto
+    /// (§8.6), anew whatever is there, for as long as `still` says the move
+    /// is this server's to prepare.
+    pub fn make_for_move(
+        &self,
+        disk: &Disk,
+        size: u64,
+        still: &dyn Fn() -> bool,
+    ) -> Result<(), ImageError> {
+        let id = volume_id(disk);
+        self.free_id_while(&id, still)?;
+        if !still() {
+            return Err(changed());
+        }
+        match self.create(&id, &disk.name, size, project_of(disk)) {
+            // Another server's, which had the lead a moment ago: again.
+            Err(ImageError::Io(m)) if m.contains("exists") => Err(ImageError::Busy(m)),
+            r => r,
+        }
+    }
+
+    /// Removes for good the volume of a move of `disk` that won't happen
+    /// (S25), for as long as `still` says it is this server's to remove.
+    pub fn discard_for_move(
+        &self,
+        disk: &Disk,
+        still: &dyn Fn() -> bool,
+    ) -> Result<(), ImageError> {
+        let id = volume_id(disk);
+        if !still() {
+            return Err(changed());
+        }
+        self.delete(&id)?;
+        // There may have been none.
+        if self.in_trash(&id)? {
+            if !still() {
+                return Err(changed());
+            }
+            self.purge(&id)?;
+        }
+        Ok(())
+    }
+
     /// Makes `id` free to create (S25), or a deleted disk's volume gone for
     /// good (S46): a volume under it is deleted and purged, and the purge
     /// waited for, up to 2 min. A volume being
     /// purged (`deleting`) still holds the id, out of the trash.
     fn free_id(&self, id: &str) -> Result<(), ImageError> {
+        self.free_id_while(id, &|| true)
+    }
+
+    /// [`Self::free_id`], asking `still` right before each thing it removes:
+    /// a server that lost the lead meanwhile must not take a volume that is
+    /// a disk's by now.
+    fn free_id_while(&self, id: &str, still: &dyn Fn() -> bool) -> Result<(), ImageError> {
         let (mut deleted, mut purged) = (false, false);
         for _ in 0..120 {
-            match self.volume(id)? {
+            let found = self.volume(id)?;
+            if !still() {
+                return Err(changed());
+            }
+            match found {
                 Some(v) if v.state == "active" && !deleted => {
                     self.delete(id)?;
                     deleted = true;
@@ -986,6 +1050,9 @@ impl HyperstorDriver {
                 Some(_) => {}
                 None if !self.in_trash(id)? => return Ok(()),
                 None if !purged => {
+                    if !still() {
+                        return Err(changed());
+                    }
                     self.purge(id)?;
                     purged = true;
                 }
@@ -1255,6 +1322,7 @@ impl HyperstorDriver {
             let msg = format!("hyperstor-vhost: {}", e["message"].as_str().unwrap_or(""));
             return Err(VhostRefusal {
                 holder: (code == "held").then(|| e["holder"].as_str().unwrap_or("").to_string()),
+                busy: code == "busy",
                 error: Box::new(match code {
                     "held" => ImageError::Busy(msg),
                     "unavailable" => ImageError::NotReady(msg),
@@ -1302,6 +1370,30 @@ impl HyperstorDriver {
             }
             r => r.map_err(|e| *e.error),
         }
+    }
+
+    /// Attaches `disk`'s volume for a move's copy (spec/24-storage.md S52).
+    /// Only this node's own hold is taken over, one its `hyperstor-vhost`
+    /// no longer has (S31): what anyone else holds is waited for.
+    pub fn attach_moving(&self, disk: &Disk) -> Result<VolumeBinding, ImageError> {
+        let refused = match self.attach_take(disk, "attach") {
+            Ok(b) => return Ok(b),
+            Err(r) => r,
+        };
+        let own = format!("vhost:{}", self.node);
+        if !self.node.is_empty()
+            && refused.holder.as_deref() == Some(own.as_str())
+            && self
+                .attached_volumes()
+                .is_ok_and(|v| !v.contains(&volume_id(disk)))
+        {
+            tracing::warn!(disk = %disk.name, "a moving disk's volume has a stale hold of this node's: preempting it (S31)");
+            return self.attach(disk, true);
+        }
+        Err(match (refused.busy, *refused.error) {
+            (true, ImageError::Io(m)) => ImageError::Busy(m),
+            (_, e) => e,
+        })
     }
 
     fn attach_take(&self, disk: &Disk, take: &str) -> Result<VolumeBinding, VhostRefusal> {

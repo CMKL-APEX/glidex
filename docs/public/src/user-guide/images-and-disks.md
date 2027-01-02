@@ -577,9 +577,9 @@ reaches the datastore. What differs from a disk file:
   volume in that datastore, made at once. The image is written into that
   volume the first time a linked disk needs it.
 - **Grow, never shrink**, root partition included.
-- **Moves between pools of one hyperstor cluster** only (see
-  [Moving a disk](#moving-a-disk)); not onto or off the datastore from
-  another kind.
+- **Moves onto it** from another kind of datastore, and between pools of
+  one hyperstor cluster (see [Moving a disk](#moving-a-disk)); not off it
+  to another kind yet.
 - **A full pool** refuses new disks with `507 insufficient_storage`,
   whether or not overcommit is on. Disks already there keep working.
 
@@ -647,8 +647,11 @@ use the destination datastore. It is refused:
   still to be removed (`409 conflict`);
 - for the datastore the disk is already on, or one that the node with
   the disk, or its VM's node, doesn't reach (`400 invalid_disk`);
-- onto or off hyperstor from another kind of datastore, or between two
-  hyperstor clusters (`400 invalid_disk`);
+- off hyperstor to another kind of datastore, or between two hyperstor
+  clusters (`400 invalid_disk`);
+- onto hyperstor from a node that doesn't run `hyperstor-vhost`
+  (`400 invalid_disk`), or while a node of the cluster runs a release
+  without these moves (`409 conflict`), each naming the node;
 - for an unknown datastore (`404 not_found`);
 - when the destination has overcommit off and lacks the space
   (`507 insufficient_storage`).
@@ -666,8 +669,14 @@ finishes. Hyperstor refuses a disk with hyperstor snapshots, or a pool
 outside its tenant's realm: the move fails with hyperstor's reason
 (event `MoveFailed`).
 
-A move onto or off a hyperstor datastore from another kind, or between
-two hyperstor clusters, isn't possible yet: it is refused at once
+Onto hyperstor from another kind of datastore, the disk is copied into a
+new volume and then read back whole and compared, before Glidex switches
+to it and deletes the old file. The operation's phase is `preparing`, then
+`copying`, then `checking`. The disk comes out raw and, if it was linked,
+full. Cancelling works until the switch, and removes the volume.
+
+A move off a hyperstor datastore to another kind, or between two
+hyperstor clusters, isn't possible yet: it is refused at once
 (`400 invalid_disk`, *disk … can't be moved off a hyperstor datastore
 yet*), without an operation.
 

@@ -12,7 +12,7 @@ use crate::state::{VmManager, VmManagerError};
 use crate::store::{Commit, Event, EventKind, event_key};
 use std::time::Duration;
 
-type Next = Result<Option<Duration>, VmManagerError>;
+pub(super) type Next = Result<Option<Duration>, VmManagerError>;
 
 /// A disk that can't be made yet is tried again after this, then twice as
 /// long each time, up to [`NOT_READY_MAX`].
@@ -212,7 +212,7 @@ pub(crate) fn waiting(latest: &Disk, why: String, now: u64, limit: u64) -> (Disk
 }
 
 /// `1 hour`, `90 minutes` or `30 seconds`: a wait in words.
-fn duration_words(secs: u64) -> String {
+pub(super) fn duration_words(secs: u64) -> String {
     match secs {
         3600 => "1 hour".into(),
         s if s % 3600 == 0 => format!("{} hours", s / 3600),
@@ -334,7 +334,7 @@ impl VmManager {
     /// says why there, and is tried again later. The leader gives a shared
     /// datastore's to another node when the one that should remove it is
     /// away, and drops a node-local one whose node has left the cluster.
-    async fn left_behind_round(&self, id: &str) -> Next {
+    pub(super) async fn left_behind_round(&self, id: &str) -> Next {
         let Ok(disk) = self.images.get_disk(id) else {
             return Ok(None);
         };
@@ -448,10 +448,16 @@ impl VmManager {
             return Ok(None);
         }
         let (images, disk, old) = (self.images.clone(), self.images.get_disk(id)?, l.clone());
-        let removed =
-            tokio::task::spawn_blocking(move || images.remove_left_behind(&disk, &old, mine))
-                .await
-                .map_err(|e| ImageError::Io(e.to_string()))?;
+        // Moved onto hyperstor, its volume may still be held here (§8.6).
+        let removed = match self.let_go_of_moved(&disk).await {
+            Err(ImageError::Busy(_)) => return Ok(Some(Duration::from_secs(1))),
+            Err(e) => Err(e),
+            Ok(()) => {
+                tokio::task::spawn_blocking(move || images.remove_left_behind(&disk, &old, mine))
+                    .await
+                    .map_err(|e| ImageError::Io(e.to_string()))?
+            }
+        };
         let datastore = self.datastore_name(&l.datastore);
         match removed {
             Ok(()) => {
@@ -558,6 +564,14 @@ impl VmManager {
             && self.images.datastore_is_hyperstor(&disk.datastore)
         {
             self.queue.add(Key::Image(image_id.clone()));
+        }
+        // Onto hyperstor: the leader's part and the mover's (§8.6), before
+        // anything else, a deletion too, so that the volume it has made
+        // there goes while the record still names it.
+        if let Some(spec) = disk.moving.clone()
+            && spec.volume_made.is_some()
+        {
+            return self.volume_move_round(disk, spec).await;
         }
         // A shared disk's worker is the leader's to choose (S6).
         if disk.node.is_none()
@@ -927,10 +941,8 @@ impl VmManager {
         let db = self.store.database();
         let src = record::find(&db, &disk.datastore).ok().flatten()?;
         let dst = record::find(&db, &spec.datastore).ok().flatten()?;
-        if !matches!(
-            crate::datastore::manage::hyperstor_move(&disk.name, &src, &dst),
-            Ok(true)
-        ) {
+        use crate::datastore::manage::{MoveKind, move_kind};
+        if move_kind(&disk.name, &src, &dst) != Ok(MoveKind::Pools) {
             return None;
         }
         Some((
@@ -1749,6 +1761,9 @@ mod tests {
             cancel_asked,
             bytes: 0,
             records_source: false,
+            volume_made: None,
+            stopped: None,
+            checking: false,
         });
         d
     }
@@ -1926,6 +1941,7 @@ mod tests {
             by: m.local_node_id(),
             format: d.format,
             failed: None,
+            purge: false,
         }];
         m.images.put_disk(&d).unwrap();
         (m, path)
