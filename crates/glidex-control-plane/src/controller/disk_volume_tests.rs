@@ -6,7 +6,7 @@
 //! nothing names, and none is held.
 
 #[path = "../../tests/fake_vhost/mod.rs"]
-mod fake_vhost;
+pub(super) mod fake_vhost;
 
 use super::*;
 use crate::cluster::sync::check_disk_status_only;
@@ -18,18 +18,18 @@ use fake_vhost::{FakeVhost, Trouble};
 use std::process::Command;
 
 const MIB: u64 = 1 << 20;
-const SIZE: u64 = 6 * MIB;
+pub(super) const SIZE: u64 = 6 * MIB;
 
 /// A hyperstor cluster, and one node's `hyperstor-vhost`.
-struct World {
-    dir: tempfile::TempDir,
-    hs: FakeHyperstor,
-    vhost: Arc<FakeVhost>,
+pub(super) struct World {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) hs: FakeHyperstor,
+    pub(super) vhost: Arc<FakeVhost>,
     secrets: Arc<FakeSecrets>,
 }
 
 impl World {
-    async fn new() -> World {
+    pub(super) async fn new() -> World {
         let dir = tempfile::tempdir().unwrap();
         let hs = FakeHyperstor::start().await;
         hs.state.lock().unwrap().trash = Some(Default::default());
@@ -54,7 +54,7 @@ impl World {
 
     /// A manager on database `name`: a server, with glidex's hyperstor
     /// identity, or a node without. Opening one again is a restart.
-    fn manager(&self, name: &str, server: bool) -> Arc<VmManager> {
+    pub(super) fn manager(&self, name: &str, server: bool) -> Arc<VmManager> {
         let d = self.dir.path().join(name);
         std::fs::create_dir_all(&d).unwrap();
         let m = VmManager::with_db_path(d.join("t.db")).unwrap();
@@ -82,7 +82,7 @@ impl World {
     }
 
     /// No volume but `named`, no trash, and nothing held.
-    fn check_clean(&self, named: &[&str]) {
+    pub(super) fn check_clean(&self, named: &[&str]) {
         let s = self.hs.state.lock().unwrap();
         let there: Vec<&String> = s.volumes.keys().collect();
         assert_eq!(there, named, "the volumes");
@@ -90,7 +90,7 @@ impl World {
         assert!(self.vhost.attached().is_empty(), "nothing held");
     }
 
-    fn calls(&self, name: &str) -> usize {
+    pub(super) fn calls(&self, name: &str) -> usize {
         self.hs.calls().iter().filter(|c| *c == name).count()
     }
 }
@@ -101,12 +101,12 @@ fn run(args: &[&str]) {
         .unwrap_or_else(|e| panic!("{args:?}: {e}"));
 }
 
-fn s(p: &Path) -> &str {
+pub(super) fn s(p: &Path) -> &str {
     p.to_str().unwrap()
 }
 
 /// Random bytes with holes, `size` of them.
-fn contents(size: u64, seed: u64) -> Vec<u8> {
+pub(super) fn contents(size: u64, seed: u64) -> Vec<u8> {
     let mut x = seed | 1;
     let mut v = vec![0u8; size as usize];
     for (i, block) in v.chunks_mut(64 << 10).enumerate() {
@@ -190,12 +190,12 @@ fn disk(m: &VmManager, id: &str, kind: Kind) -> Vec<u8> {
     want
 }
 
-fn get(m: &VmManager, id: &str) -> Disk {
+pub(super) fn get(m: &VmManager, id: &str) -> Disk {
     m.images.get_disk(id).unwrap()
 }
 
 /// What disk `id` reads as, wherever it is.
-fn reads(w: &World, m: &VmManager, id: &str) -> Vec<u8> {
+pub(super) fn reads(w: &World, m: &VmManager, id: &str) -> Vec<u8> {
     let d = get(m, id);
     if d.datastore == "hs" {
         return std::fs::read(w.vhost.file(&volume_id(&d))).unwrap();
@@ -214,7 +214,7 @@ fn reads(w: &World, m: &VmManager, id: &str) -> Vec<u8> {
     std::fs::read(&out).unwrap()
 }
 
-async fn start(m: &VmManager, id: &str) -> String {
+pub(super) async fn start(m: &VmManager, id: &str) -> String {
     let r = m.move_disk(id, "hs", None, false, "api:u1").await.unwrap();
     let spec = get(m, id).moving.unwrap();
     assert_eq!(spec.volume_made, Some(false));
@@ -222,17 +222,17 @@ async fn start(m: &VmManager, id: &str) -> String {
     r.operation.unwrap().0.meta.id
 }
 
-async fn cancel(m: &VmManager, id: &str, op: &str) {
+pub(super) async fn cancel(m: &VmManager, id: &str, op: &str) {
     m.operations().cancel(op, "api:u2", 3).unwrap().unwrap();
     assert!(m.cancel_move_of(id, op).await.unwrap());
 }
 
-async fn round(m: &VmManager, id: &str) -> Option<Duration> {
+pub(super) async fn round(m: &VmManager, id: &str) -> Option<Duration> {
     m.reconcile_disk(id).await.unwrap()
 }
 
 /// Steps operation `op`, whose move has ended, to its end: its message.
-fn ends(m: &VmManager, op: &str) -> String {
+pub(super) fn ends(m: &VmManager, op: &str) -> String {
     use crate::operations::runner::{Next, acted, advance};
     for t in 10..30 {
         match advance(m.operations(), op, t).unwrap() {
@@ -247,7 +247,7 @@ fn ends(m: &VmManager, op: &str) -> String {
 }
 
 /// Rounds until the disk neither moves nor names an old copy.
-async fn settle(m: &VmManager, id: &str) {
+pub(super) async fn settle(m: &VmManager, id: &str) {
     for _ in 0..40 {
         for w in m.disk_retry.lock().unwrap().values_mut() {
             w.0 = std::time::Instant::now();
@@ -261,24 +261,24 @@ async fn settle(m: &VmManager, id: &str) {
     panic!("it doesn't settle: {:?}", get(m, id));
 }
 
-fn reasons(m: &VmManager, id: &str) -> Vec<String> {
+pub(super) fn reasons(m: &VmManager, id: &str) -> Vec<String> {
     let e = m.object_events("disk", id).unwrap();
     e.into_iter().map(|e| e.reason).collect()
 }
 
-fn last_message(m: &VmManager, id: &str, reason: &str) -> String {
+pub(super) fn last_message(m: &VmManager, id: &str, reason: &str) -> String {
     let e = m.object_events("disk", id).unwrap();
     e.into_iter().rfind(|e| e.reason == reason).unwrap().message
 }
 
-fn pending(d: &Disk) -> Option<&str> {
+pub(super) fn pending(d: &Disk) -> Option<&str> {
     d.conditions
         .iter()
         .find(|c| c.reason == "MovePending")
         .map(|c| c.message.as_str())
 }
 
-async fn until(what: &str, f: impl Fn() -> bool) {
+pub(super) async fn until(what: &str, f: impl Fn() -> bool) {
     for _ in 0..1000 {
         if f() {
             return;
@@ -288,13 +288,16 @@ async fn until(what: &str, f: impl Fn() -> bool) {
     panic!("waited 10 s for {what}");
 }
 
-fn in_background(m: &Arc<VmManager>, id: &str) -> tokio::task::JoinHandle<Option<Duration>> {
+pub(super) fn in_background(
+    m: &Arc<VmManager>,
+    id: &str,
+) -> tokio::task::JoinHandle<Option<Duration>> {
     let (m, id) = (m.clone(), id.to_string());
     tokio::spawn(async move { round(&m, &id).await })
 }
 
 /// Checks a disk that reached hyperstor.
-fn moved(w: &World, m: &VmManager, id: &str, want: &[u8], old: &Path) {
+pub(super) fn moved(w: &World, m: &VmManager, id: &str, want: &[u8], old: &Path) {
     let d = get(m, id);
     let events = m.object_events("disk", id).unwrap();
     assert_eq!(d.datastore, "hs", "{events:?}");
@@ -697,6 +700,67 @@ async fn a_volume_that_cant_go_yet_stays_named() {
     assert!(w.vhost.attached().is_empty());
     settle(&m, "d").await;
     stayed(&w, &m, "d", &want);
+}
+
+/// Two pools of one cluster name a disk's volume the same. An old copy still
+/// to go from one keeps the disk from moving to the other too; and should it
+/// be there all the same, its removal leaves the disk's volume alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_copy_in_another_pool_is_never_the_disks_volume() {
+    let w = World::new().await;
+    let m = w.manager("m", true);
+    let mut other = record::find(&m.database(), "hs").unwrap().unwrap();
+    (other.id, other.name) = ("hs2".into(), "hs2".into());
+    record::put(&m.database(), &other, &record::root()).unwrap();
+    let want = disk(&m, "d", Kind::Raw);
+    let old = m.images.disk_path(&get(&m, "d"));
+    let left = LeftBehind {
+        datastore: "hs2".into(),
+        node: None,
+        by: m.local_node_id(),
+        format: DiskFormat::Raw,
+        failed: Some("held by someone".into()),
+        purge: true,
+    };
+    let mut d = get(&m, "d");
+    d.left_behind = vec![left.clone()];
+    m.images.put_disk(&d).unwrap();
+    let e = m.move_disk("d", "hs", None, false, "api:u1").await;
+    let e = e.unwrap_err().to_string();
+    assert!(
+        e.contains("hs2") && e.contains("still to be removed"),
+        "{e}"
+    );
+    d.left_behind.clear();
+    m.images.put_disk(&d).unwrap();
+    start(&m, "d").await;
+    settle(&m, "d").await;
+    let mut d = get(&m, "d");
+    d.left_behind = vec![left];
+    m.images.put_disk(&d).unwrap();
+    for _ in 0..3 {
+        round(&m, "d").await;
+    }
+    moved(&w, &m, "d", &want, &old);
+    assert_eq!(w.calls("DeleteVolume"), 0);
+}
+
+/// A cancel that crosses an agent's switch: the leader's cached record is
+/// from before it, and writing that back would undo the move, whose source
+/// is gone by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_never_undoes_a_switch_it_hasnt_seen() {
+    let w = World::new().await;
+    let m = w.manager("m", true);
+    disk(&m, "d", Kind::Raw);
+    let op = start(&m, "d").await;
+    let at = get(&m, "d");
+    let moved = m.images.moved_record(&at, at.moving.as_ref().unwrap());
+    m.images.put_disk(&moved).unwrap();
+    m.images.cache_disk(&at);
+    assert!(!m.cancel_move_of("d", &op).await.unwrap());
+    let stored = crate::store::stored_disk(&m.database(), "d").unwrap();
+    assert_eq!(stored.unwrap(), moved);
 }
 
 /// Refused before anything is made: a node whose service doesn't answer,

@@ -766,20 +766,20 @@ impl VmManager {
         }
         // Under the lock the mover's own writes take on this member.
         let _vms = self.vms.write().await;
-        let mut d = match self.images.get_disk(id) {
-            Ok(d) => d,
-            Err(crate::images::ImageError::NotFound(_)) => return Ok(false),
-            Err(e) => return Err(e.into()),
-        };
-        let Some(m) = d
-            .moving
-            .as_mut()
-            .filter(|m| m.operation.as_deref() == Some(operation) && !m.cancel_asked)
-        else {
+        // On the record as the store has it, in the write itself: the cached
+        // one may be from before an agent's switch, which writing it back
+        // would undo.
+        let asked = self.images.update_stored_disk(id, |d| {
+            let m = d
+                .moving
+                .as_mut()
+                .filter(|m| m.operation.as_deref() == Some(operation) && !m.cancel_asked)?;
+            m.cancel_asked = true;
+            Some(())
+        })?;
+        let Some(d) = asked else {
             return Ok(false);
         };
-        m.cancel_asked = true;
-        self.images.put_disk(&d)?;
         self.queue
             .add(crate::controller::queue::Key::Disk(d.id.clone()));
         Ok(true)
@@ -870,15 +870,41 @@ impl VmManager {
             .ok_or_else(|| DatastoreError::NotFound(disk.datastore.clone()))?;
         // Between two pools of one hyperstor cluster, hyperstor moves the
         // volume (S41); onto it, the node with the file copies it there
-        // (§8.6); off it, or between clusters, there is no copy yet, so the
-        // move is refused here, before it is recorded.
+        // (§8.6), and off it, the node it goes to copies it from there;
+        // between clusters there is no copy yet, so the move is refused
+        // here, before it is recorded.
         let kind = move_kind(&disk.name, &src, &dst).map_err(invalid)?;
         let hyperstor_move = kind == MoveKind::Pools;
         let onto_volume = kind == MoveKind::OntoHyperstor;
-        if onto_volume && let Some(n) = self.below_level(crate::images::VOLUME_MOVE_FEATURE_LEVEL) {
+        let off_volume = kind == MoveKind::OffHyperstor;
+        let needs = [
+            (
+                onto_volume,
+                "onto",
+                crate::images::VOLUME_MOVE_FEATURE_LEVEL,
+            ),
+            (off_volume, "off", crate::images::MOVE_OFF_FEATURE_LEVEL),
+        ];
+        if let Some((_, way, level)) = needs.into_iter().find(|n| n.0)
+            && let Some(n) = self.below_level(level)
+        {
             return Err(DatastoreError::Conflict(format!(
-                "disk {} can't be moved onto a hyperstor datastore until every node runs this release; {n} doesn't yet",
+                "disk {} can't be moved {way} a hyperstor datastore until every node runs this release; {n} doesn't yet",
                 disk.name
+            ))
+            .into());
+        }
+        // A checkpoint's disks are snapshots of the volume, which would go
+        // to hyperstor's trash, and they with it.
+        if off_volume
+            && let Some(c) = crate::sandbox::checkpoint::list(&db)
+                .map_err(|e| VmManagerError::PersistenceError(e.to_string()))?
+                .into_iter()
+                .find(|c| c.disks.iter().any(|x| x.disk == disk.id))
+        {
+            return Err(ImageError::InUse(format!(
+                "checkpoint {} holds disk {}, whose snapshots can't leave hyperstor; delete it first",
+                c.id, disk.name
             ))
             .into());
         }
@@ -893,7 +919,10 @@ impl VmManager {
                 .and_then(|v| v.status.placement.as_ref().map(|p| p.node.clone()))
         });
         // Who holds the file now.
-        let holder = if shared_src {
+        let holder = if off_volume {
+            // Every node that reaches the cluster, not just its worker.
+            None
+        } else if shared_src {
             disk.worker.clone()
         } else {
             disk.node.clone()
@@ -903,6 +932,16 @@ impl VmManager {
             // Hyperstor's API, as glidex's identity, which only servers
             // hold: the leader, which this is (O14).
             _ if hyperstor_move => me.clone(),
+            // Any node can read the volume: the one it goes to.
+            (_, true) if off_volume && !dst.is_shared() => match node {
+                Some(n) => self.resolve_node(n)?,
+                None => vm_node.clone().ok_or_else(|| {
+                    invalid(format!(
+                        "datastore {} is on each node: name the node disk {} moves to",
+                        dst.name, disk.name
+                    ))
+                })?,
+            },
             (Some(h), true) if !shared_src || reaches(&dst, &h) => h,
             // A shared disk: any node reaching both, its VM's if placed.
             (_, true) if shared_src => {
@@ -927,16 +966,24 @@ impl VmManager {
             _ => return Err(invalid(format!("disk {} is on no node", disk.name))),
         };
         // A hyperstor move's mover only calls the cluster's API.
-        if !hyperstor_move && !reaches(&dst, &mover) {
-            let why = rows(&dst.id)
+        let unreached = [(&dst, !hyperstor_move), (&src, off_volume)]
+            .into_iter()
+            .find(|(ds, needed)| *needed && !reaches(ds, &mover));
+        if let Some((ds, _)) = unreached {
+            let why = rows(&ds.id)
                 .get(&mover)
                 .map(|r| r.message.clone())
                 .filter(|m| !m.is_empty())
                 .map(|m| format!(": {m}"))
                 .unwrap_or_default();
+            let has = if off_volume {
+                "which would copy"
+            } else {
+                "which has"
+            };
             return Err(invalid(format!(
-                "node {mover}, which has disk {}, doesn't reach datastore {}{why}",
-                disk.name, dst.name
+                "node {mover}, {has} disk {}, doesn't reach datastore {}{why}",
+                disk.name, ds.name
             )));
         }
         // A full pool takes no new volume (S30).
@@ -950,15 +997,14 @@ impl VmManager {
         let dest_node = (!dst.is_shared()).then(|| mover.clone());
         // What an earlier move left there is under this disk's name, and is
         // about to be removed (S54).
-        if let Some(l) = disk
-            .left_behind
-            .iter()
-            .find(|l| l.is_at(&dst.id, dest_node.as_deref()))
-        {
+        if let Some(l) = disk.left_behind.iter().find(|l| {
+            l.is_at(&dst.id, dest_node.as_deref())
+                || (l.datastore != dst.id && self.images.same_volume_ids(&l.datastore, &dst.id))
+        }) {
             return Err(ImageError::InUse(format!(
                 "disk {}'s old copy on datastore {} is still to be removed{}; try again once it is gone",
                 disk.name,
-                dst.name,
+                self.datastore_name(&l.datastore),
                 l.failed
                     .as_ref()
                     .map(|w| format!(" ({w})"))
@@ -1058,20 +1104,20 @@ pub(crate) enum MoveKind {
     /// From a file or LVM volume onto hyperstor: the leader makes the volume
     /// and the mover copies through its `hyperstor-vhost` (§8.6).
     OntoHyperstor,
+    /// From hyperstor to a file or LVM volume: the mover copies through its
+    /// `hyperstor-vhost` (§8.6).
+    OffHyperstor,
 }
 
-/// How disk `disk` moves from `src` to `dst`: `Err` with why for a move off
-/// hyperstor to another driver, or between two hyperstor clusters, which
-/// have no copy yet and are refused before they start.
+/// How disk `disk` moves from `src` to `dst`: `Err` with why for a move
+/// between two hyperstor clusters, which has no copy yet and is refused
+/// before it starts.
 pub(crate) fn move_kind(disk: &str, src: &Datastore, dst: &Datastore) -> Result<MoveKind, String> {
     use super::hyperstor::cluster_of;
     match (src.driver.is_hyperstor(), dst.driver.is_hyperstor()) {
         (false, false) => Ok(MoveKind::Copy),
         (false, true) => Ok(MoveKind::OntoHyperstor),
-        (true, false) => Err(format!(
-            "disk {disk} can't be moved off a hyperstor datastore yet: only to another pool of its hyperstor cluster, and datastore {} isn't one",
-            dst.name
-        )),
+        (true, false) => Ok(MoveKind::OffHyperstor),
         (true, true) => match (cluster_of(&src.driver), cluster_of(&dst.driver)) {
             (Some(a), Some(b)) if a == b => Ok(MoveKind::Pools),
             (Some(a), Some(b)) => Err(format!(

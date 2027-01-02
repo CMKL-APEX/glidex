@@ -1533,6 +1533,35 @@ impl VmManager {
         }
     }
 
+    /// Reads a disk as the cluster has it, for a step that can't be undone,
+    /// such as removing a move's source: never a record that stands on a
+    /// write of this node's the leader hasn't taken yet, and may refuse
+    /// ([`NodeLink::settled`](crate::cluster::agent::NodeLink::settled)).
+    /// `NotReady` until that is known. Blocks.
+    pub(crate) fn settled_disks(
+        &self,
+    ) -> impl Fn(&str) -> Result<Option<crate::images::Disk>, ImageError> + Send + 'static + use<>
+    {
+        let (db, link) = (self.store.database(), self.node_link.get().cloned());
+        move |id| {
+            let settled = || {
+                if link.as_ref().is_none_or(|l| l.settled()) {
+                    return Ok(());
+                }
+                Err(ImageError::NotReady(
+                    "the cluster's leader hasn't taken this node's last changes yet".into(),
+                ))
+            };
+            // Before, or the record read may be one about to be undone;
+            // after, or it may be one written meanwhile.
+            settled()?;
+            let disk = crate::store::stored_disk(&db, id)
+                .map_err(|e| ImageError::Storage(e.to_string()))?;
+            settled()?;
+            Ok(disk)
+        }
+    }
+
     /// Whether every node keeps a disk's `left_behind` when it writes the
     /// disk (spec/24-storage.md S54): agents too, not only the servers the
     /// cluster's feature level counts.
@@ -1604,21 +1633,28 @@ impl VmManager {
         if attached.is_empty() {
             return;
         }
-        // The volume of a move that didn't happen, should its mover have
-        // failed to let go of it (§8.6): it is to be removed, and can't be
-        // while it is held.
-        let dropped = self
-            .images
-            .list_disks()
-            .into_iter()
+        // The volume a move left, or that of one that didn't happen, should
+        // its mover have failed to let go of it (§8.6): it is to be removed,
+        // and can't be while it is held.
+        let all = self.images.list_disks();
+        let dropped = all
+            .iter()
             .filter(|d| {
                 d.left_behind
                     .iter()
-                    .any(|l| l.datastore == ds && l.purge && !d.lives_at(l))
+                    .any(|l| l.datastore == ds && !self.images.lives_at(d, l))
             })
-            .map(|d| volume_id(&d))
+            .map(volume_id)
             .filter(|v| attached.contains(v));
-        for v in stale_here(&attached, &disks, me).into_iter().chain(dropped) {
+        // What this node moves it holds until the move ends (S52), wherever
+        // the disk's VM is placed meanwhile.
+        let moving: Vec<String> = all
+            .iter()
+            .filter(|d| d.moving.as_ref().is_some_and(|m| m.mover == me))
+            .map(volume_id)
+            .collect();
+        let stale = stale_here(&attached, &disks, me).into_iter().chain(dropped);
+        for v in stale.filter(|v| !moving.contains(v)) {
             match driver.detach_volume(&v) {
                 Ok(()) => {
                     tracing::info!(volume = %v, "let go of a hold nothing here needs (S26)")

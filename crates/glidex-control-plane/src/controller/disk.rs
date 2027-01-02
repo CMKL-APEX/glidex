@@ -433,19 +433,48 @@ impl VmManager {
         let Ok(_guard) = self.images.begin(&key, "removing its old copy") else {
             return Ok(Some(Duration::from_secs(1)));
         };
+        // Not before the leader has taken the write that says so: one it
+        // refuses (a cancel came first) leaves the disk where it was, and
+        // then this is the disk itself.
         let mine = {
-            let (images, id, l) = (self.images.clone(), id.to_string(), l.clone());
+            let (settled, images) = (self.settled_disks(), self.images.clone());
+            let (id, l) = (id.to_string(), l.clone());
             move || {
-                images.get_disk(&id).is_ok_and(|d| {
-                    !d.lives_at(&l)
+                Ok::<_, ImageError>(settled(&id)?.is_some_and(|d| {
+                    !images.lives_at(&d, &l)
                         && d.left_behind
                             .iter()
                             .any(|x| x.same_place(&l) && x.by == l.by)
-                })
+                }))
             }
         };
-        if !mine() {
-            return Ok(None);
+        match mine() {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(_) => return Ok(Some(Duration::from_secs(1))),
+        }
+        // A move off hyperstor: this node, if it was the mover, still has the
+        // volume attached. Deleting it is a server's (S22): the leader names
+        // one, if this isn't.
+        let volume = self.volume_driver(&l.datastore);
+        if let Some(hs) = &volume {
+            let (hs, old) = (hs.clone(), self.images.get_disk(id)?.at_left_behind(l));
+            let server = hs.has_identity();
+            let let_go = tokio::task::spawn_blocking(move || hs.detach_forced(&old))
+                .await
+                .map_err(|e| ImageError::Io(e.to_string()))?;
+            if let Err(e) = &let_go {
+                // A server may run no `hyperstor-vhost`: then it has no hold.
+                tracing::debug!(disk = id, "letting go of its old volume: {e}");
+            }
+            if !server {
+                let wait = if let_go.is_ok() {
+                    LEFT_BEHIND_LOOK
+                } else {
+                    DELETE_RETRY_FIRST
+                };
+                return Ok(Some(wait));
+            }
         }
         let (images, disk, old) = (self.images.clone(), self.images.get_disk(id)?, l.clone());
         // Moved onto hyperstor, its volume may still be held here (§8.6).
@@ -474,6 +503,16 @@ impl VmManager {
                 self.disk_retry.lock().unwrap().remove(&key);
                 tracing::info!(disk = id, datastore = %l.datastore, "removed the disk's old copy");
                 Ok(None)
+            }
+            // The mover may be letting go of the volume just now.
+            Err(ImageError::Busy(_))
+                if volume.is_some() && !self.disk_retry.lock().unwrap().contains_key(&key) =>
+            {
+                Ok(Some(self.disk_retry_after(
+                    &key,
+                    DELETE_RETRY_FIRST,
+                    DELETE_RETRY_MAX,
+                )))
             }
             Err(e) => {
                 let why = e.to_string();
@@ -572,6 +611,13 @@ impl VmManager {
             && spec.volume_made.is_some()
         {
             return self.volume_move_round(disk, spec).await;
+        }
+        // Off hyperstor: its mover's, before a deletion too, so that what it
+        // has put in place goes first.
+        if let Some(spec) = disk.moving.clone()
+            && self.images.moves_off_volume(&disk)
+        {
+            return self.copy_off_volume(disk, spec).await;
         }
         // A shared disk's worker is the leader's to choose (S6).
         if disk.node.is_none()
@@ -2045,7 +2091,11 @@ mod tests {
         }
         // Changed between the look and the lock: left alone.
         let l = away.left_behind[0].clone();
-        assert!(m.images.remove_left_behind(&away, &l, || false).is_err());
+        assert!(
+            m.images
+                .remove_left_behind(&away, &l, || Ok(false))
+                .is_err()
+        );
         assert!(path.exists());
     }
 

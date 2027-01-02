@@ -1,5 +1,6 @@
-//! A disk's move onto hyperstor from a file or an LVM volume
-//! (spec/24-storage.md §8.6), by two nodes that meet only in its record:
+//! A disk's move onto hyperstor from a file or an LVM volume, and off it
+//! (spec/24-storage.md §8.6). Onto it is the work of two nodes that meet
+//! only in the disk's record:
 //! - **the leader**, whose server holds glidex's hyperstor identity, makes
 //!   the volume ([`MoveSpec::volume_made`]), and removes it again and ends
 //!   the move if that won't happen;
@@ -11,6 +12,11 @@
 //! No finished copy is ever found, only made: a mover that starts again
 //! copies again from the beginning (S51), and the source goes only after
 //! one run has copied it, read it back and recorded the switch (S52, S53).
+//!
+//! Off it, the mover does everything but delete the volume it leaves, which
+//! a server does from `left_behind`. What it has made at the destination is
+//! its own until the switch is recorded, and a run that starts again makes
+//! it again.
 
 use super::disk::{
     MOVE_PENDING_LIMIT_SECS, MoveNext, Next, PROGRESS_EVERY, after_copy, duration_words, waiting,
@@ -88,6 +94,23 @@ fn socket_dir(disk: &str) -> Result<tempfile::TempDir, ImageError> {
         .map_err(|e| ImageError::Io(format!("{}: {e}", moves.display())))
 }
 
+/// A bridge to the volume at the vhost-user socket `socket`, which must have
+/// `size` bytes. The service not answering is [`ImageError::NotReady`].
+fn bridge_to(socket: &Path, dir: &Path, size: u64) -> Result<Bridge, ImageError> {
+    let bridge = Bridge::start(socket, dir, Options::default()).map_err(|e| match e {
+        // This node's own, which waiting doesn't mend.
+        glidex_volume_nbd::Error::Socket { .. } => ImageError::Io(e.to_string()),
+        e => ImageError::NotReady(e.to_string()),
+    })?;
+    if bridge.size() != size {
+        return Err(ImageError::Io(format!(
+            "its volume has {} bytes, not {size}",
+            bridge.size()
+        )));
+    }
+    Ok(bridge)
+}
+
 /// Copies the disk file or device `path` onto the volume at the vhost-user
 /// socket `socket`, and reads it back. On success nothing written through
 /// `socket` can still be on its way. The volume going away is
@@ -99,18 +122,8 @@ fn copy_and_compare(
     size: u64,
     progress: &Arc<Progress>,
 ) -> Result<(), ImageError> {
-    let bridge = Bridge::start(socket, dir, Options::default()).map_err(|e| match e {
-        // This node's own, which waiting doesn't mend.
-        glidex_volume_nbd::Error::Socket { .. } => ImageError::Io(e.to_string()),
-        e => ImageError::NotReady(e.to_string()),
-    })?;
+    let bridge = bridge_to(socket, dir, size)?;
     let copied = (|| {
-        if bridge.size() != size {
-            return Err(ImageError::Io(format!(
-                "its volume has {} bytes, not {size}",
-                bridge.size()
-            )));
-        }
         let image = bridge.image();
         let p = progress.clone();
         let told: qemu_img::Progress =
@@ -132,6 +145,39 @@ fn copy_and_compare(
         (Err(e), None) => Err(e),
         (Ok(()), None) => closed.map_err(|e| ImageError::NotReady(e.to_string())),
     }
+}
+
+/// One run of the mover's copy of the volume of `src` to where `dst`, its
+/// moved record, says: put in place there whole, and on stable storage. On
+/// success the volume stays attached, held until the switch is recorded
+/// (S52); on any error it is let go, and nothing new is in place.
+fn copy_off(
+    images: &ImageManager,
+    hs: &HyperstorDriver,
+    src: &Disk,
+    dst: &Disk,
+) -> Result<(), ImageError> {
+    let dir = socket_dir(&src.id)?;
+    hs.detach_forced(src)?;
+    let VolumeBinding::VhostUserBlk { socket, .. } = hs.attach_moving(src)? else {
+        return Err(ImageError::Io("hyperstor gave no vhost-user socket".into()));
+    };
+    let r = bridge_to(Path::new(&socket), dir.path(), volume_size(src)).and_then(|bridge| {
+        let intact = || match bridge.failure() {
+            Some(why) => Err(ImageError::NotReady(format!("its volume: {why}"))),
+            None => Ok(()),
+        };
+        let copied = images.copy_from_volume(dst, &bridge.image(), bridge.size(), &intact);
+        match copied {
+            Ok(()) | Err(ImageError::Stopped(_)) => copied,
+            // What the tool says of it is only that a read failed.
+            Err(e) => Err(intact().err().unwrap_or(e)),
+        }
+    });
+    if r.is_err() {
+        let_go(hs, src);
+    }
+    r
 }
 
 /// One run of the mover's copy of `src` onto its volume `dst`. On success
@@ -179,6 +225,15 @@ async fn let_go_now(hs: Arc<HyperstorDriver>, dst: Disk) {
     let _ = tokio::task::spawn_blocking(move || let_go(&hs, &dst)).await;
 }
 
+/// What became of recording a move done ([`VmManager::record_switch`]).
+enum Switch {
+    Recorded,
+    /// The move is to stop instead, [`dropped`]'s why.
+    Stop(Option<String>),
+    /// The volume is let go: to be copied again, after this long.
+    Again(Duration),
+}
+
 impl VmManager {
     /// One round of a move onto hyperstor (§8.6): the leader's part or the
     /// mover's, whichever is next; nothing when that is another node's.
@@ -196,14 +251,16 @@ impl VmManager {
         }
     }
 
+    /// Datastore `id`'s driver on this node, if it is on hyperstor.
+    pub(super) fn volume_driver(&self, id: &str) -> Option<Arc<HyperstorDriver>> {
+        let ds = crate::datastore::record::find(&self.store.database(), id).ok()??;
+        self.images.hyperstor_driver(&ds).map(Arc::new)
+    }
+
     fn move_driver(&self, spec: &MoveSpec) -> Result<Arc<HyperstorDriver>, ImageError> {
-        crate::datastore::record::find(&self.store.database(), &spec.datastore)
-            .map_err(|e| ImageError::Io(e.to_string()))?
-            .and_then(|ds| self.images.hyperstor_driver(&ds))
-            .map(Arc::new)
-            .ok_or_else(|| {
-                ImageError::Io(format!("datastore {} isn't on hyperstor", spec.datastore))
-            })
+        self.volume_driver(&spec.datastore).ok_or_else(|| {
+            ImageError::Io(format!("datastore {} isn't on hyperstor", spec.datastore))
+        })
     }
 
     /// Whether the move `spec` of disk `id`, before it has a volume or once
@@ -416,7 +473,15 @@ impl VmManager {
                 (None, MoveNext::Failed(why)) => Some(why),
                 (None, _) => {
                     drop(_vms);
-                    return self.switch_to_volume(&disk.id, &spec, hs, dst).await;
+                    return match self
+                        .record_switch(&disk.id, &spec, hs.clone(), dst.clone())
+                        .await?
+                    {
+                        // Lets go of the volume first.
+                        Switch::Recorded => self.left_behind_round(&disk.id).await,
+                        Switch::Stop(why) => self.stop_volume_move(&spec, hs, dst, why).await,
+                        Switch::Again(after) => Ok(Some(after)),
+                    };
                 }
             }
         };
@@ -447,20 +512,21 @@ impl VmManager {
         Ok(())
     }
 
-    /// The copy is whole, and read back: the mover records the disk on
-    /// hyperstor, still holding the volume, which is its proof that nobody
-    /// else wrote to it (S52). Then it lets go, and the source goes.
-    async fn switch_to_volume(
+    /// The copy is whole: the mover records the disk where it has moved,
+    /// still holding the volume at the move's one end, `held`'s, which is its
+    /// proof that nobody else wrote to it (S52). Recorded, or to be stopped,
+    /// it is held still.
+    async fn record_switch(
         &self,
         id: &str,
         spec: &MoveSpec,
         hs: Arc<HyperstorDriver>,
-        dst: Disk,
-    ) -> Next {
-        let volume = volume_id(&dst);
+        held: Disk,
+    ) -> Result<Switch, VmManagerError> {
+        let volume = volume_id(&held);
         let until = tokio::time::Instant::now() + SWITCH_LIMIT;
         loop {
-            let held = {
+            let holds = {
                 let (hs, volume) = (hs.clone(), volume.clone());
                 blocking(move || Ok(hs.held_volumes()?.contains(&volume))).await
             };
@@ -470,17 +536,16 @@ impl VmManager {
                 if !latest.moving.as_ref().is_some_and(|m| m.same_move(spec)) {
                     if latest.datastore == spec.datastore && latest.moving.is_none() {
                         // Recorded by an earlier try whose answer was lost.
-                        break;
+                        return Ok(Switch::Recorded);
                     }
                     drop(_vms);
-                    let_go_now(hs, dst).await;
-                    return Ok(Some(SOON));
+                    let_go_now(hs, held).await;
+                    return Ok(Switch::Again(SOON));
                 }
                 if let Some(why) = dropped(&latest) {
-                    drop(_vms);
-                    return self.stop_volume_move(spec, hs, dst, why).await;
+                    return Ok(Switch::Stop(why));
                 }
-                match held {
+                match holds {
                     Ok(true) => {
                         let mut moved = self.images.moved_record(&latest, spec);
                         moved.size_bytes = volume_size(&latest);
@@ -498,30 +563,30 @@ impl VmManager {
                             )),
                         )
                         .map(|()| {
-                            tracing::info!(disk = %latest.name, from = %latest.datastore, to = %spec.datastore, "disk moved onto hyperstor");
+                            tracing::info!(disk = %latest.name, from = %latest.datastore, to = %spec.datastore, "disk moved");
                         })
                         .map_err(|e| e.to_string())
                     }
                     Ok(false) => {
                         drop(_vms);
                         tracing::warn!(disk = %latest.name, "this node lost the moving disk's volume: copying it again");
-                        let_go_now(hs, dst).await;
-                        return Ok(Some(LATER));
+                        let_go_now(hs, held).await;
+                        return Ok(Switch::Again(LATER));
                     }
                     Err(e) => Err(e.to_string()),
                 }
             };
-            let Err(e) = tried else { break };
+            let Err(e) = tried else {
+                return Ok(Switch::Recorded);
+            };
             if tokio::time::Instant::now() >= until {
-                tracing::warn!(disk = %dst.name, "recording the disk's move: {e}; copying it again");
-                let_go_now(hs, dst).await;
-                return Ok(Some(LATER));
+                tracing::warn!(disk = %held.name, "recording the disk's move: {e}; copying it again");
+                let_go_now(hs, held).await;
+                return Ok(Switch::Again(LATER));
             }
-            tracing::warn!(disk = %dst.name, "recording the disk's move: {e}; trying again");
+            tracing::warn!(disk = %held.name, "recording the disk's move: {e}; trying again");
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        // Lets go of the volume first.
-        self.left_behind_round(id).await
     }
 
     /// The mover stops: it lets go of the volume, then tells the leader,
@@ -550,6 +615,215 @@ impl VmManager {
             self.images.put_disk(&latest)?;
         }
         Ok(Some(Duration::from_millis(100)))
+    }
+
+    /// One round of a move off hyperstor, all of it the mover's (§8.6).
+    pub(super) async fn copy_off_volume(&self, disk: Disk, spec: MoveSpec) -> Next {
+        if self.cluster().is_some() && spec.mover != self.local_node_id() {
+            return Ok(None);
+        }
+        let hs = self.volume_driver(&disk.datastore).ok_or_else(|| {
+            ImageError::Io(format!("datastore {} isn't on hyperstor", disk.datastore))
+        })?;
+        let Ok((src, guard)) = self.begin_disk_op(&disk.id, "move").await else {
+            return Ok(Some(LATER));
+        };
+        // For as long as the copy's thread runs, and this round.
+        let guard = Arc::new(guard);
+        let dst = self.images.moved_record(&src, &spec);
+        if let Some(why) = dropped(&src) {
+            return self.end_move_off(&spec, hs, src, dst, why).await;
+        }
+        // An earlier run's copy is made again (S51): this node may have lost
+        // the volume since, and with it the proof that nobody wrote to it.
+        let result = match self.clear_move_copy(&spec, &dst).await {
+            Ok(false) => return Ok(Some(LATER)),
+            Ok(true) => {
+                self.run_copy_off(&spec, &hs, &src, &dst, guard.clone())
+                    .await?
+            }
+            Err(e) => Err(e),
+        };
+        let why = {
+            let vms = self.vms.read().await;
+            let latest = match self.images.get_disk(&disk.id) {
+                Ok(d) => d,
+                Err(e) => {
+                    drop(vms);
+                    let_go_now(hs, src).await;
+                    return Err(e.into());
+                }
+            };
+            match (dropped(&latest), after_copy(&latest, &spec, &result)) {
+                (_, MoveNext::LookAgain) => {
+                    drop(vms);
+                    let_go_now(hs, src).await;
+                    return Ok(Some(SOON));
+                }
+                (Some(why), _) => why,
+                (None, MoveNext::Pending(why)) => match self.volume_move_waits(&latest, why)? {
+                    Some(why) => Some(why),
+                    None => return Ok(Some(LATER)),
+                },
+                (None, MoveNext::Failed(why)) => Some(why),
+                (None, _) => {
+                    drop(vms);
+                    match self
+                        .record_switch(&disk.id, &spec, hs.clone(), src.clone())
+                        .await?
+                    {
+                        Switch::Recorded => {
+                            drop(guard);
+                            // Here, since the leader may have named a server
+                            // to remove the volume already, and then the
+                            // round below is nothing of this node's. Not
+                            // before the leader has the switch (S52).
+                            let settled = self.settled_disks();
+                            if settled(&disk.id).is_ok() {
+                                let_go_now(hs, src).await;
+                            }
+                            return self.left_behind_round(&disk.id).await;
+                        }
+                        Switch::Stop(why) => why,
+                        Switch::Again(after) => return Ok(Some(after)),
+                    }
+                }
+            }
+        };
+        self.end_move_off(&spec, hs, src, dst, why).await
+    }
+
+    /// Runs [`copy_off`] on a thread of its own, recording its progress,
+    /// until it ends or the move is to stop.
+    async fn run_copy_off(
+        &self,
+        spec: &MoveSpec,
+        hs: &Arc<HyperstorDriver>,
+        src: &Disk,
+        dst: &Disk,
+        guard: Arc<crate::images::BusyGuard>,
+    ) -> Result<Result<(), ImageError>, VmManagerError> {
+        let stop = Stop::default();
+        let mut copy = {
+            let (images, hs, stop) = (self.images.clone(), hs.clone(), stop.clone());
+            let (src, dst) = (src.clone(), dst.clone());
+            tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                qemu_img::stoppable(&stop, || copy_off(&images, &hs, &src, &dst))
+            })
+        };
+        let mut recorded = tokio::time::Instant::now();
+        loop {
+            tokio::select! {
+                r = &mut copy => return Ok(r.map_err(|e| ImageError::Io(e.to_string()))?),
+                _ = tokio::time::sleep(LOOK) => {
+                    // Its record gone: nothing to copy for.
+                    if self.images.get_disk(&src.id).map_or(true, |d| dropped(&d).is_some()) {
+                        stop.ask();
+                    } else if recorded.elapsed() >= PROGRESS_EVERY {
+                        recorded = tokio::time::Instant::now();
+                        if let Some(written) = self.images.move_copy_written(dst)
+                            // The leader refuses one that crossed its cancel.
+                            && let Err(e) = self.record_move_progress(&src.id, spec, written).await
+                        {
+                            tracing::debug!(disk = %src.name, "recording the move's progress: {e}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Removes what an earlier run of this move put in place at `dst`, if
+    /// anything. `false`: not now.
+    ///
+    /// Never the disk itself, which it is once the switch is recorded, and a
+    /// mover back from a crash may not have heard that. So the cluster has
+    /// to take a write first that says the move still goes on: from then on
+    /// only this node can end it.
+    async fn clear_move_copy(&self, spec: &MoveSpec, dst: &Disk) -> Result<bool, ImageError> {
+        let there = {
+            let (images, dst) = (self.images.clone(), dst.clone());
+            blocking(move || images.move_copy_there(&dst)).await?
+        };
+        if !there {
+            return Ok(true);
+        }
+        let goes_on = |d: &Disk| d.moving.as_ref().is_some_and(|m| m.same_move(spec));
+        let said = {
+            let _vms = self.vms.read().await;
+            self.images
+                .update_stored_disk(&dst.id, |d| goes_on(d).then_some(()))
+        };
+        match said {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(false),
+            Err(e) => {
+                tracing::warn!(disk = %dst.name, "asking whether its move still goes on: {e}");
+                return Ok(false);
+            }
+        }
+        // A write that is only queued says nothing yet.
+        let settled = self.settled_disks();
+        if !settled(&dst.id).is_ok_and(|d| d.as_ref().is_some_and(goes_on)) {
+            return Ok(false);
+        }
+        let (images, dst) = (self.images.clone(), dst.clone());
+        blocking(move || images.remove_move_copy(&dst)).await?;
+        Ok(true)
+    }
+
+    /// The mover ends a move off hyperstor that won't happen, cancelled or
+    /// `failed`: it lets go of the volume, which is still the disk, and
+    /// removes what it made.
+    async fn end_move_off(
+        &self,
+        spec: &MoveSpec,
+        hs: Arc<HyperstorDriver>,
+        src: Disk,
+        dst: Disk,
+        failed: Option<String>,
+    ) -> Next {
+        let id = src.id.clone();
+        let_go_now(hs, src).await;
+        let partial = {
+            let (images, dst) = (self.images.clone(), dst.clone());
+            blocking(move || images.discard_move_copy(&dst)).await
+        };
+        let cleared = self.clear_move_copy(spec, &dst).await;
+        // As S59 for a volume: the disk is usable where it is, and what may
+        // still be there stays named until it is gone, so that no later move
+        // takes it for its own.
+        let left = match cleared.and_then(|c| partial.map(|()| c)) {
+            Ok(true) => None,
+            Ok(false) => return Ok(Some(LATER)),
+            Err(e) => {
+                tracing::warn!(disk = %dst.name, "removing the copy of a move that ended: {e}");
+                Some(LeftBehind {
+                    datastore: spec.datastore.clone(),
+                    node: spec.node.clone(),
+                    by: self.local_node_id(),
+                    format: dst.format,
+                    failed: Some(e.to_string()),
+                    purge: true,
+                })
+            }
+        };
+        let _vms = self.vms.read().await;
+        let mut latest = self.images.get_disk(&id)?;
+        if latest.moving.as_ref().is_some_and(|m| m.same_move(spec)) {
+            latest.left_behind.extend(left);
+            match failed {
+                Some(why) => {
+                    tracing::warn!(disk = %latest.name, "moving the disk: {why}");
+                    self.end_failed_move(latest, &why)?;
+                }
+                None => {
+                    self.end_cancelled_move(latest)?;
+                }
+            }
+        }
+        Ok(Some(SOON))
     }
 
     /// Lets go of the volume `disk` moved onto, should this node, its mover,
@@ -582,3 +856,7 @@ impl VmManager {
 #[cfg(test)]
 #[path = "disk_volume_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "disk_volume_off_tests.rs"]
+mod off_tests;

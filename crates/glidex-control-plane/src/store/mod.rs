@@ -720,6 +720,11 @@ pub fn stored_vms(db: &Db) -> Result<Vec<Vm>, StoreError> {
     Ok(out)
 }
 
+/// Disk `id` as the store has it, `None` when there is no such record.
+pub fn stored_disk(db: &Db, id: &str) -> Result<Option<crate::images::Disk>, StoreError> {
+    stored_disk_and_failure(db, id, 0).map(|(d, _)| d)
+}
+
 /// Disk `id` as the store has it (`None`: no such record), and the message
 /// of its last `MoveFailed` event at or after Unix ms `since_ms`, in one
 /// read: what a disk move's operation follows (spec/34-operations.md D24).

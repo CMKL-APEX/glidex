@@ -1098,6 +1098,26 @@ fn check_left_behind(cur: &Value, new: &Value, node: &str) -> Result<(), String>
     }
 }
 
+/// `new` without what its mover `node` may add as it ends a move that didn't
+/// happen (`ended`): the copy it made and couldn't remove, last in the list,
+/// exactly where the disk was to go (spec/24-storage.md §8.6, S59).
+fn without_failed_moves_copy(cur: &Value, new: &Value, node: &str, ended: bool) -> Value {
+    let m = &cur["moving"];
+    let mut v = new.clone();
+    let Some(list) = v["left_behind"].as_array_mut().filter(|_| ended) else {
+        return v;
+    };
+    if list.last().is_some_and(|l| {
+        datastore_of(l) == datastore_of(m)
+            && l["node"] == m["node"]
+            && l["by"] == node
+            && l["purge"] == true
+    }) {
+        list.pop();
+    }
+    v
+}
+
 pub(crate) fn check_disk_status_only(cur: &Value, new: &Value, node: &str) -> Result<(), String> {
     let mut allowed = vec![
         "size_bytes",
@@ -1130,9 +1150,10 @@ pub(crate) fn check_disk_status_only(cur: &Value, new: &Value, node: &str) -> Re
         check_move_write(cur, new, node)?;
     }
     // A move done was checked with the move: it adds what it left.
-    let moved = mover && new["moving"].is_null() && datastore_of(new) != datastore_of(cur);
+    let ended = mover && new["moving"].is_null();
+    let moved = ended && datastore_of(new) != datastore_of(cur);
     if !moved {
-        check_left_behind(cur, new, node)?;
+        check_left_behind(cur, &without_failed_moves_copy(cur, new, node, ended), node)?;
     }
     // Requests are the API's to make, the node's to complete.
     for f in ["create", "resize", "extend_root"] {
